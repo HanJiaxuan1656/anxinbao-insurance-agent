@@ -1,0 +1,39 @@
+# 环境变量与密钥（含真实 API Key，禁止提交）
+.env
+.env.*
+!frontend/.env.example
+!agentService/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+dist/
+.vite/
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# 应用运行产物
+output/
+agentService/data/cache/
+agentService/data/logs/
+agentService/data/rate_tables_cache/
+*.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy 本地数据（非项目源码）
+.workbuddy/

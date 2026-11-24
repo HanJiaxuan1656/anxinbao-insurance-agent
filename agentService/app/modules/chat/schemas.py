@@ -1,0 +1,26 @@
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+
+class ChatRequest(BaseModel):
+    """基础对话请求：普通消息或对上一次 interrupt 的确认结果"""
+
+    thread_id: UUID
+    message: str | None = Field(default=None, min_length=1)
+    decision: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def require_message_or_decision(self) -> "ChatRequest":
+        if not self.message and not self.decision:
+            raise ValueError("message 或 decision 至少提供一个")
+        if self.decision is not None:
+            action = self.decision.get("action")
+            if action not in ("approve", "reject"):
+                raise ValueError("decision.action 必须是 approve 或 reject")
+            if action == "reject" and not str(
+                self.decision.get("reject_reason") or ""
+            ).strip():
+                raise ValueError("拒绝方案时必须提供 reject_reason")
+        return self

@@ -1,0 +1,301 @@
+# 安心保 · 保险智能顾问系统
+
+一个基于 **FastAPI + LangGraph + RAG** 的保险咨询应用。用户可以用自然语言咨询保险产品、获取带条款引用的回答、让 AI 搭配保险方案，并在保存前人工确认或填写调整意见重新推荐。
+
+后端采用「父图分发 + 两个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
+
+> 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示。
+
+## 功能演示
+
+### 1. 保险产品浏览
+
+按医疗险 / 重疾险 / 寿险 / 意外险分类筛选，展示承保公司、适用人群、保障要点与年缴保费参考。
+
+![保险产品列表](docs/images/01-product-catalog.png)
+
+### 2. 智能咨询与方案推荐
+
+用户用自然语言说明需求，顾问会先询问缺失信息（被保人、险种、预算、社保情况），再检索候选产品生成方案草稿，弹出确认卡片而非直接写库。
+
+![咨询与方案确认](docs/images/02-chat-and-confirm.png)
+
+### 3. 拒绝方案后按原因重新推荐
+
+用户在确认卡片选择「继续调整」并填写原因（例如"再加一个意外险"），系统会把该原因作为新的修改诉求，重新检索候选产品、生成新的方案草稿并再次确认——不会沿用被拒绝的旧方案。
+
+![取消后重新推荐](docs/images/03-reject-and-recommend.png)
+
+### 4. 条款问答与逐句引用
+
+询问具体产品的条款（如"达尔文12号的等待期是多久"），系统会检索该产品的条款、重排后作答，每个事实陈述后带 `[1]` `[2]` 引用标记，回答下方列出对应的条款来源文件。
+
+![条款问答与引用](docs/images/04-clause-citation.png)
+
+点击引用标记会打开抽屉，展示条款原文、所属章节路径与来源 PDF，实现逐句可溯源。
+
+![引用详情抽屉](docs/images/05-citation-detail.png)
+
+## 核心特性
+
+- **多智能体编排**：LangGraph 父图 7 节点（路由 / 闲聊 / 方案推荐 / 方案确认 / 理赔 / 转人工 / 兜底），其中闲聊与方案推荐为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
+- **Human-in-the-loop**：方案保存前通过 `interrupt` 暂停等待用户确认；拒绝时携带原因跳回推荐节点重做，确认通过才写库。
+- **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
+- **逐句引用溯源**：工具层为条款块编号 `ref-001…`，流式推送前端渲染为可点击角标；流结束后按最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
+- **并发一致性**：PostgreSQL advisory lock 实现跨 worker 的同会话互斥；checkpointer 独立连接池避免长 SSE 占满业务池；会话删除在单事务内完成。
+- **流式体验**：SSE 双事件通道（回答文本 + 引用来源），15 秒心跳、断连兜底持久化，中断恢复时推送确认卡片。
+
+## 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 前端 | React 18 + TypeScript + Vite 6 + Ant Design 5 |
+| 网关 | Nginx（生产反代 `/api`） |
+| 服务 | FastAPI + Uvicorn（异步） |
+| Agent | LangGraph 1.x / LangChain 1.5（父图 + `create_agent` 子图 + 中间件 + `interrupt`） |
+| RAG | MinerU（PDF 解析）、Milvus 3.0（向量检索）、DashScope（Embedding / Rerank / LLM） |
+| 数据 | PostgreSQL 16（业务表 + LangGraph checkpointer + 父块） |
+| 基础设施 | Docker Compose（PostgreSQL / etcd / MinIO / Milvus / Attu） |
+| 语言 | Python 3.11+（推荐 3.12）、Node.js 18+ |
+
+## 系统架构
+
+```mermaid
+flowchart TB
+    FE[React 前端] -->|SSE /api/v1/chat| API[FastAPI]
+    API --> ORCH[LangGraph 父图编排]
+    ORCH --> ROUTE[route 意图路由]
+    ROUTE --> CHAT[chitchat 子图]
+    ROUTE --> ADV[recommendation_plan 子图]
+    ROUTE --> OTHER[claim / human / fallback]
+    ADV --> CONF[confirm_plan 中断确认]
+    CONF -->|approve| DB
+    CONF -->|reject + 原因| ADV
+    ADV --> TOOLS[六个业务工具]
+    TOOLS --> RET[retriever 混合检索 + 重排]
+    RET --> MIL[Milvus 向量库]
+    RET --> PG1[(PostgreSQL 父块)]
+    API --> DB[(PostgreSQL 业务表 + checkpointer)]
+```
+
+主图节点流转：
+
+```
+START → route →┬→ chitchat ────────────────→ END
+               ├→ recommendation_plan ─┬→ confirm_plan → END
+               │                       └→ END（无草稿）
+               ├→ claim / human_handoff / fallback → END
+               └→ retry_recommendation → recommendation_plan（拒绝后模型未调用工具时补推）
+```
+
+## 目录结构
+
+```
+hm-insurance/
+├── agentService/                 # 后端
+│   ├── app/
+│   │   ├── agents/               # LangGraph 编排核心
+│   │   │   ├── orchestrator.py   # 父图：节点、条件边、中断确认、重做兜底
+│   │   │   ├── intent_router.py  # 两级意图识别
+│   │   │   ├── insurance_advisor.py # 推荐子图 + 系统提示词
+│   │   │   ├── chitchat.py       # 闲聊子图（连续计数 + 阈值引导）
+│   │   │   ├── tools.py          # 六个业务工具
+│   │   │   ├── middleware.py     # 首轮自动注入用户画像
+│   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
+│   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
+│   │   ├── modules/              # chat / chat_thread / insurance_plan / product
+│   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
+│   │   ├── core/                 # 配置、日志、异常
+│   │   └── main.py               # 应用入口与生命周期
+│   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
+│   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
+│   └── tests/                    # unittest 回归测试
+├── frontend/                     # React 前端
+│   └── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
+├── deploy/
+│   ├── docker-compose.yml        # PostgreSQL / etcd / MinIO / Milvus / Attu
+│   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
+├── docs/images/                  # 本文档中的演示截图
+└── README.md
+```
+
+## 快速开始
+
+### 前置条件
+
+- Docker Desktop（用于启动 PostgreSQL 与 Milvus 依赖服务）
+- Python 3.11+（建议 3.12）与 pip
+- Node.js 18+ 与 npm
+- 一个 DashScope（阿里百炼）API Key，以及 MinerU Token
+
+### 1. 启动基础设施
+
+```bash
+cd deploy
+docker compose up -d
+```
+
+该命令启动 PostgreSQL 16、etcd、MinIO、Milvus 3.0 与 Attu。首次启动时 `postgres/init/*.sql` 会自动建表。
+
+| 服务 | 默认端口 | 说明 |
+| --- | --- | --- |
+| PostgreSQL | 5432 | 业务表 + checkpointer + 父块 |
+| Milvus | 19530 | 向量检索 |
+| Attu | 3000 | Milvus 可视化管理界面 |
+| MinIO API / Console | 9000 / 9001 | Milvus 对象存储 |
+
+### 2. 配置后端环境变量
+
+在 `agentService/.env` 中填写以下键值（可参考下表）：
+
+| 分组 | 变量 | 说明 | 默认值 |
+| --- | --- | --- | --- |
+| 应用 | `APP_NAME` | 应用名称（必填） | — |
+| 应用 | `APP_HOST` / `APP_PORT` | 监听地址与端口 | `127.0.0.1` / `8001` |
+| 应用 | `APP_DEBUG` | 调试模式 | `true` |
+| 日志 | `LOGGING_LEVEL` | DEBUG / INFO / WARNING / ERROR | `INFO` |
+| 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
+| 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
+| 模型 | `DASHSCOPE_API_KEY` | 百炼 API Key（必填） | — |
+| 模型 | `DASHSCOPE_BASE_URL` | 兼容接口地址（必填） | — |
+| 模型 | `CHAT_MODEL` | 对话模型名（必填） | `deepseek-v4.1-flash` |
+| 模型 | `MAX_CHITCHAT_COUNT` | 连续闲聊轮次上限 | `5` |
+| RAG | `MINERU_TOKEN` | MinerU 解析 Token（必填） | — |
+| RAG | `EMBEDDING_MODEL` | Embedding 模型名（必填） | — |
+| RAG | `RERANKER_MODEL` | 语义重排模型名（必填） | — |
+| RAG | `MILVUS_HOST` / `MILVUS_PORT` | 向量库地址 | `127.0.0.1` / `19530` |
+| RAG | `RAG_OPTIMIZATION_MAX_TOKENS` | 整篇条款优化的输出预算 | `65536` |
+
+> **安全提示**：`.env` 含真实密钥，已被 `.gitignore` 忽略，请勿提交到仓库。
+
+### 3. 安装依赖并启动后端
+
+项目当前未提供 `requirements.txt`，可使用下列主要依赖安装（建议放入虚拟环境）：
+
+```bash
+cd agentService
+python -m venv venv
+# Windows
+venv\Scripts\activate
+# macOS / Linux
+source venv/bin/activate
+
+pip install fastapi uvicorn anyio structlog python-dotenv \
+  pydantic pydantic-settings sqlalchemy asyncpg "psycopg[binary]" psycopg-pool \
+  langchain langchain-core langgraph langchain-community \
+  langchain-milvus langchain-text-splitters pymilvus mineru-open-sdk
+```
+
+启动服务：
+
+```bash
+python -m app.main
+# 或：uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+健康检查：<http://127.0.0.1:8001/health> 应返回 `{"status":"ok"}`。
+
+### 4. 导入条款知识库（可选但推荐）
+
+将条款 PDF 放入 `agentService/data/raw/kb/`，然后执行：
+
+```bash
+cd agentService
+python scripts/ingest_rag.py
+```
+
+脚本会按产品状态 `active` 逐份解析 PDF、用 LLM 整理 Markdown、切分父子块，并写入 PostgreSQL 与 Milvus。解析结果按 SHA-256 缓存，重复导入会跳过已解析文件；详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
+
+> 未导入知识库时 API 仍可启动，条款检索会返回空列表；首次导入后无需重启 API。
+
+### 5. 启动前端
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+开发服务器默认运行在 <http://127.0.0.1:5173>，`/api` 请求通过 Vite 代理转发到后端。后端地址可在 `frontend/.env` 中配置（参考 `frontend/.env.example`）：
+
+```env
+VITE_BACKEND_HOST=127.0.0.1
+VITE_BACKEND_PORT=8001
+```
+
+登录页输入任意用户名即可进入 —— 当前身份机制为前端 localStorage 会话，详见「已知限制」。
+
+## API 概览
+
+所有接口均以 `/api/v1` 为前缀，用户身份通过请求头 `x-user-id` 传递。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/health` | 健康检查 |
+| GET | `/api/v1/products` | 产品列表（可按 `category` 过滤） |
+| GET | `/api/v1/products/candidates` | 推荐候选产品（按险种与保费筛选） |
+| POST | `/api/v1/chat-threads` | 创建会话 |
+| GET | `/api/v1/chat-threads` | 当前用户会话列表 |
+| PATCH | `/api/v1/chat-threads/{thread_id}` | 重命名会话 |
+| DELETE | `/api/v1/chat-threads/{thread_id}` | 删除会话 |
+| GET | `/api/v1/chat-threads/{thread_id}/messages` | 会话历史（含引用与待确认卡片） |
+| POST | `/api/v1/chat` | 发送消息 / 提交确认结果（SSE 流式响应） |
+
+`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（引用来源）、`interrupt`（方案确认卡片）、`error`、`done`，另有 `: ping` 心跳。
+
+## 关键实现说明
+
+### 意图路由
+
+`route_node` 先拼接上一轮工作流与最近一条可展示的 AI 回复作为上下文，再做两级识别：
+
+1. 正则完整匹配"你好 / 谢谢 / 再见"等寒暄 → 直接返回固定文案并跳到 END，不调用模型、不进入闲聊子图、不计入闲聊次数；
+2. 其余消息调用 LLM 并通过 `with_structured_output(RouteResult)` 输出 `intent + reason`，再用 `Command(goto=intent)` 分发。
+
+### 方案确认与重做
+
+`save_insurance_plan` 只把方案写成 `pending_plan` 草稿，不写库。父图检测到草稿后进入 `confirm_plan`，`interrupt` 暂停等待用户：
+
+- **approve**：校验草稿后写入 `insurance_plans` 与明细表；
+- **reject**：清空草稿，把原因作为修改诉求跳回推荐子图，重新查询候选产品并生成新草稿；
+- 若模型只回复"我将重新查询"而未实际调用工具，`retry_recommendation` 节点会补推明确指令（最多两次），避免会话无成果地结束。
+
+中断放在父图独立节点而非工具内部，是因为工具内 `interrupt` 在恢复时会重放整个 ReAct 循环，导致重复查询与重复生成方案。
+
+### 引用的双通道
+
+custom 事件流过即走、不进 State，因此同一份引用数据来源走两条路：
+
+- **实时通道**：工具内 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` 捕获 → 转 SSE `additional_info` → 前端渲染可点击角标；
+- **持久通道**：流中累积到局部变量 → 流结束后按最终 `AIMessage.id` 写入 `State.additional_info` → checkpointer 落库 → 刷新后由历史接口按消息 id 恢复。
+
+前端通过正则扫描 `[ref-xxx]` 标记，与来源字典匹配才渲染为角标，未匹配则原样显示文本。
+
+### 并发与一致性
+
+- 每个聊天请求持有一个PostgreSQL session 级 advisory lock，跨 worker 互斥同一会话的并发写入；
+- 锁使用独立连接，长 SSE 请求不占用业务连接池；请求取消时通过 `CancelScope(shield=True)` 保证锁会话正常关闭；
+- 删除会话在 checkpointer 事务内 `SELECT … FOR UPDATE` + `adelete_thread` + 删除业务行，保证原子性。
+
+## 测试
+
+```bash
+cd agentService
+.\venv\Scripts\python.exe -B -m unittest discover -s tests -v
+```
+
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离。覆盖范围包括聊天前置校验、SSE 心跳与断流清理、会话互斥、画像首轮注入、方案删除回滚、RAG 导入失败补偿等。真实 PostgreSQL / Milvus / 模型服务的联调需在独立环境执行。
+
+## 已知限制
+
+为保持诚实，以下功能在当前版本中**尚未落地**，不应视为已实现：
+
+- **认证与权限**：身份完全由前端 localStorage 会话与 `x-user-id` 请求头决定，服务端无 JWT 签名校验。生产环境应接入服务端认证与用户隔离。
+- **理赔 / 转人工 / 兜底节点**：目前返回固定文案，未接入真实业务系统。
+- **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
+- **依赖锁定**：后端暂无 `requirements.txt` / `pyproject.toml`，快速开始中的安装清单为主要的第三方依赖。
+- **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
+
+## License
+
+本项目仅用于个人学习与作品展示。条款 PDF 与产品数据的版权归各保险公司所有，请勿用于商业用途。

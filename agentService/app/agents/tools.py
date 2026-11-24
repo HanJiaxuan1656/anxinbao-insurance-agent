@@ -1,0 +1,201 @@
+import json
+import re
+from typing import Any
+from langgraph.config import get_stream_writer
+from langgraph.types import Command
+from langchain_core.messages import ToolMessage
+from fastapi.encoders import jsonable_encoder
+
+from app.infra.database import AsyncSessionFactory
+from app.modules.product.models import Product
+from app.modules.product.service import ProductService
+from langchain.tools import ToolRuntime, tool
+from langchain_core.tools import ToolException
+from pydantic import ValidationError
+from app.agents.schemas import InsuranceAgentContext
+from app.modules.insurance_plan.schemas import (
+    InsurancePlanDelete,
+    InsurancePlanCreate,
+    InsurancePlanRead,
+)
+from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.product.schemas import CandidateCategories, CandidateLimit, PremiumThreshold
+
+@tool
+async def query_candidate_products(
+    categories: CandidateCategories,
+    premium_min: PremiumThreshold | None = None,
+    limit_per_category: CandidateLimit = 5
+):
+    """
+    根据险种和保费条件查询可用于推荐的候选保险产品。当用户咨询具体保险产品或需要保险产品推荐时使用。
+
+    Args:
+        categories: 产品分类列表，可选值为 medical、critical_illness、life、accident。
+        premium_min: 最低保费上限，可选参数，只返回最低保费小于该值的产品。
+        limit_per_category: 每个险种最多返回的产品数量，范围1至100，可选参数，默认5。
+    """
+
+    async with AsyncSessionFactory() as session:
+        # 1.初始化Service
+        service = ProductService(session)
+        # 2.调用Service，得到候选产品
+        products: list[Product] = await service.list_candidates(
+            categories,
+            premium_min,
+            limit_per_category
+        )
+        # 3.返回给AI，最好把Product处理成json返回
+        return jsonable_encoder(products)
+
+@tool
+async def save_insurance_plan(
+        plan: InsurancePlanCreate,
+        runtime: ToolRuntime[InsuranceAgentContext],
+) -> Command:
+    """
+    生成当前保险推荐方案的草稿，交由用户确认后再保存。
+    当你查询完候选产品后，根据用户画像、候选产品生成保险组合方案，调用本工具提交草稿；
+    本工具不会立即写库，父图会暂停并向用户展示确认卡片。
+    """
+
+    # 产品合法性由父图确认节点在真正写库时校验；此处只负责生成草稿。
+    return Command(
+        update={
+            "pending_plan": plan.model_dump(mode="json"),
+            "pending_user_id": runtime.context.user_id,
+            "messages": [
+                ToolMessage(
+                    content="方案草稿已生成，已提交用户确认，等待确认结果。",
+                    tool_call_id=runtime.tool_call_id,
+                )
+            ],
+        }
+    )
+
+
+@tool
+async def find_insurance_plan(
+        runtime: ToolRuntime[InsuranceAgentContext],
+):
+    """
+    查询已经保存到数据库的当前用户的保险推荐方案。
+    """
+
+    async with AsyncSessionFactory() as session:
+        service = InsurancePlanService(session)
+        plans: list[InsurancePlanRead] = await service.find_plan(
+            user_id=runtime.context.user_id
+        )
+
+    return jsonable_encoder(plans)
+
+
+@tool
+async def find_personal_profile(
+        runtime: ToolRuntime[InsuranceAgentContext],
+) -> dict[str, Any]:
+    """查询当前用户已保存的个人画像，判断是否已有画像后再追问信息。
+
+    返回has_profile及各保险方案的非空画像快照，包含方案来源和时间。
+    多个快照分别返回，不能擅自合并为同一个人的最新画像。
+    只读取已保存的方案画像，不从聊天记录推断，也不查询其他用户。
+    """
+    async with AsyncSessionFactory() as session:
+        service = InsurancePlanService(session)
+        result = await service.find_personal_profile(
+            user_id=runtime.context.user_id
+        )
+
+    return jsonable_encoder(result)
+
+
+@tool
+async def delete_insurance_plan(
+        request: InsurancePlanDelete,
+        runtime: ToolRuntime[InsuranceAgentContext],
+) -> dict[str, Any]:
+    """按用户明确要求，删除其已保存的保险推荐方案及关联明细。
+
+    Args:
+        request: 指定plan_id，或在用户明确要求删除全部方案时设置all_plans=true。
+            不能用于单独清空画像，不清除聊天历史或正式保单。
+    """
+    async with AsyncSessionFactory() as session:
+        service = InsurancePlanService(session)
+        result = await service.delete_plan(
+            user_id=runtime.context.user_id, data=request
+        )
+
+    message = (
+        f"已删除{result.affected_count}个保险方案及关联明细"
+        if result.affected_count
+        else "未找到需要删除的保险方案，可能已删除"
+    )
+    return {**jsonable_encoder(result), "message": message}
+
+
+# MinerU 解析 PDF 时把脚注编号转成 <sup>N</sup>，前端轻量 Markdown
+# 渲染器不解析 HTML，会原样显示标签；在返回前转成可读的脚注文本。
+_SUP_TAG_PATTERN = re.compile(r"<\s*sup\s*>\s*(\d+)\s*<\s*/\s*sup\s*>", re.IGNORECASE)
+
+
+def _normalize_clause_content(content: str) -> str:
+    """把条款文本里的脚注 HTML 标签转成「（注N）」。"""
+    return _SUP_TAG_PATTERN.sub(r"（注\1）", content)
+
+
+@tool
+async def query_product_clause(
+        query: str,
+        k: int,
+        product_id: int,
+) -> str:
+    """查询指定保险产品的条款内容。
+
+    Args:
+        query: 需要从保险条款中查询的问题。
+        product_id: 保险产品ID。
+    """
+    from app.rag import retriever
+
+    chunks = await retriever.retrieve(query, k, product_id)
+    if not chunks:
+        return "没有查询到相关保险条款。"
+
+    # 把model转换字典数据
+    sources = {
+        # 给文档编号，最终格式 {"ref-001": {"content": ""}}
+        f"ref-{i:03d}": {
+            "product_id": chunk.product_id,
+            "clause_name": chunk.clause_name,
+            "section_path": chunk.section_path,
+            "content": _normalize_clause_content(chunk.content),
+        }
+        for i, chunk in enumerate(chunks, start=1)
+    }
+
+    # 把sources写到自定义事件中
+    writer = get_stream_writer()
+    writer({"type": "additional_info", "data": sources})
+
+    # 以JSON格式返回
+    return json.dumps(sources, ensure_ascii=False)
+
+
+def _validation_error_message(error: ValidationError) -> str:
+    details = "；".join(
+        f"{'.'.join(map(str, item['loc'])) or '参数'}：{item['msg']}"
+        for item in error.errors()
+    )
+    return f"工具参数无效，请修正后重试：{details}"
+
+
+for _tool in (
+    query_candidate_products, save_insurance_plan, find_insurance_plan, find_personal_profile,
+    delete_insurance_plan, query_product_clause,
+):
+    _tool.handle_validation_error = _validation_error_message
+
+save_insurance_plan.handle_tool_error = True
