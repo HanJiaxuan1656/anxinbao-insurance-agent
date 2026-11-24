@@ -63,19 +63,19 @@
 ```mermaid
 flowchart TB
     FE[React 前端] -->|SSE /api/v1/chat| API[FastAPI]
-    API --> ORCH[LangGraph 父图编排]
-    ORCH --> ROUTE[route 意图路由]
+    API --> ORCH[LangGraph<br/>父图编排]
+    ORCH --> ROUTE[route<br/>意图路由]
     ROUTE --> CHAT[chitchat 子图]
-    ROUTE --> ADV[recommendation_plan 子图]
-    ROUTE --> OTHER[claim / human / fallback]
-    ADV --> CONF[confirm_plan 中断确认]
+    ROUTE --> ADV[recommendation_plan<br/>子图]
+    ROUTE --> OTHER[claim / human<br/>/ fallback 占位]
+    ADV --> CONF[confirm_plan<br/>中断确认]
     CONF -->|approve| DB
     CONF -->|reject + 原因| ADV
     ADV --> TOOLS[六个业务工具]
-    TOOLS --> RET[retriever 混合检索 + 重排]
+    TOOLS --> RET[retriever<br/>混合检索 + 重排]
     RET --> MIL[Milvus 向量库]
-    RET --> PG1[(PostgreSQL 父块)]
-    API --> DB[(PostgreSQL 业务表 + checkpointer)]
+    RET --> PG1[(PostgreSQL<br/>父块)]
+    API --> DB[(PostgreSQL<br/>业务表 + checkpointer)]
 ```
 
 主图节点流转：
