@@ -4,11 +4,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from langgraph.runtime import Runtime
 from langchain_core.tools import ToolException
 
 from app.agents.intent_router import intent_router
 from app.agents.insurance_advisor import init_insurance_advisor
 from app.agents.schemas import (
+    InsuranceAgentContext,
     InsuranceAgentState,
     RouteResult,
     Intent
@@ -81,15 +83,18 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
 
 
 # 2.人工确认保险方案节点
-async def confirm_plan_node(state: InsuranceAgentState) -> dict[str, Any] | Command:
+async def confirm_plan_node(
+    state: InsuranceAgentState,
+    runtime: Runtime[InsuranceAgentContext],
+) -> dict[str, Any] | Command:
     """把方案草稿交给用户确认；只有 approve 才真正写库。
 
     中断放在父图独立节点，resume 时只重放本节点，不会无端重跑推荐子图。
     用户拒绝时带着原因跳回推荐节点，让模型按原因重新生成方案并再次确认。
     """
     pending_plan = state.get("pending_plan")
-    user_id = state.get("pending_user_id")
-    if not pending_plan or user_id is None:
+    user_id = runtime.context.user_id
+    if not pending_plan:
         return {"messages": [AIMessage("没有待确认的保险方案。")]}
 
     decision = interrupt(
@@ -101,7 +106,7 @@ async def confirm_plan_node(state: InsuranceAgentState) -> dict[str, Any] | Comm
     )
 
     # 恢复后清空草稿，避免刷新后再次弹出确认卡片。
-    cleared: dict[str, Any] = {"pending_plan": None, "pending_user_id": None}
+    cleared: dict[str, Any] = {"pending_plan": None}
 
     if not isinstance(decision, dict) or decision.get("action") != "approve":
         # 用户给出的取消原因其实是新的修改诉求（例如"再加一个重疾险"）。
@@ -184,7 +189,7 @@ def init_insurance_orchestrator(
 ):
     """初始化保险顾问主Graph"""
 
-    builder = StateGraph(InsuranceAgentState )
+    builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
     builder.add_node("route", route_node)
     builder.add_node("chitchat", init_chitchat_agent())
     builder.add_node("recommendation_plan", init_insurance_advisor())

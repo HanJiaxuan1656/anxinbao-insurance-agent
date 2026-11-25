@@ -64,7 +64,6 @@ async def save_insurance_plan(
     return Command(
         update={
             "pending_plan": plan.model_dump(mode="json"),
-            "pending_user_id": runtime.context.user_id,
             "messages": [
                 ToolMessage(
                     content="方案草稿已生成，已提交用户确认，等待确认结果。",

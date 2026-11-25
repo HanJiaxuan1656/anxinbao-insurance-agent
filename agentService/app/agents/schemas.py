@@ -59,9 +59,7 @@ class InsuranceAgentState(MessagesState):
     # 方案草稿：推荐子图生成、父图确认节点消费。
     # 中断从工具内移到父图节点后，避免 resume 重跑整个 ReAct 循环。
     pending_plan: NotRequired[dict[str, Any] | None]
-    # 当前用户 id，由子图工具写入，供父图确认节点写库使用
-    # （父图 StateGraph 不支持 context_schema）。
-    pending_user_id: NotRequired[int | None]
+    # 当前用户 id 属于调用级元数据，由 Runtime Context 提供，不进 State。
     # 拒绝方案后的重做计数：None 表示普通轮次；整数表示已重试次数。
     # 仅用于兜底"模型只说要重做却不调用工具"的情况，由 route 节点清零。
     retry_after_reject: NotRequired[int | None]

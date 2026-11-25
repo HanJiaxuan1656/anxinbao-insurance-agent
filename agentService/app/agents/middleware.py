@@ -17,7 +17,6 @@ from app.modules.insurance_plan.service import InsurancePlanService
 class InsuranceAdvisorState(AgentState):
     personal_profile_checked: NotRequired[bool]
     pending_plan: NotRequired[dict[str, Any] | None]
-    pending_user_id: NotRequired[int | None]
 
 
 @before_agent(state_schema=InsuranceAdvisorState)
