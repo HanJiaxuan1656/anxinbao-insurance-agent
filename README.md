@@ -156,9 +156,10 @@ docker compose up -d
 | 日志 | `LOGGING_LEVEL` | DEBUG / INFO / WARNING / ERROR | `INFO` |
 | 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
-| 模型 | `DASHSCOPE_API_KEY` | 百炼 API Key（必填） | — |
-| 模型 | `DASHSCOPE_BASE_URL` | 兼容接口地址（必填） | — |
-| 模型 | `CHAT_MODEL` | 对话模型名（必填） | `deepseek-v4.1-flash` |
+| 模型 | `CHAT_PROVIDER` | 生成类模型通道开关：`ollama` / `dashscope` | `dashscope` |
+| 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | 205 Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
+| 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
+| 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据，**Embedding 固定依赖，切 Ollama 时仍需保留** | — |
 | 模型 | `MAX_CHITCHAT_COUNT` | 连续闲聊轮次上限 | `5` |
 | RAG | `MINERU_TOKEN` | MinerU 解析 Token（必填） | — |
 | RAG | `EMBEDDING_MODEL` | Embedding 模型名（必填） | — |
@@ -182,7 +183,7 @@ source venv/bin/activate
 
 pip install fastapi uvicorn anyio structlog python-dotenv \
   pydantic pydantic-settings sqlalchemy asyncpg "psycopg[binary]" psycopg-pool \
-  langchain langchain-core langgraph langchain-community \
+  langchain langchain-core langgraph langchain-community langchain-ollama \
   langchain-milvus langchain-text-splitters pymilvus mineru-open-sdk
 ```
 

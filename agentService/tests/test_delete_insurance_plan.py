@@ -307,15 +307,15 @@ class DeleteToolWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('"profile"', encoded)
 
     async def test_delete_tool_is_registered_with_insurance_advisor(self):
-        from app.agents.insurance_advisor import init_insurance_agent
+        from app.agents.insurance_advisor import init_insurance_advisor
 
         model, agent = object(), object()
         with (
-            patch("app.agents.insurance_advisor.init_chat_model", return_value=model),
+            patch("app.agents.insurance_advisor.build_chat_model", return_value=model),
             patch("app.agents.insurance_advisor.create_agent", return_value=agent) as create,
             patch("app.agents.insurance_advisor.logger"),
         ):
-            actual = init_insurance_agent(SimpleNamespace())
+            actual = init_insurance_advisor()
         self.assertIs(actual, agent)
         self.assertIn(delete_insurance_plan, create.call_args.kwargs["tools"])
         self.assertNotIn("delete_insurance_data", [

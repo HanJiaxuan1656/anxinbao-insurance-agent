@@ -17,10 +17,10 @@ class ChatRequest(BaseModel):
             raise ValueError("message 或 decision 至少提供一个")
         if self.decision is not None:
             action = self.decision.get("action")
-            if action not in ("approve", "reject"):
-                raise ValueError("decision.action 必须是 approve 或 reject")
+            if action not in ("approve", "reject", "discard"):
+                raise ValueError("decision.action 必须是 approve、reject 或 discard")
             if action == "reject" and not str(
                 self.decision.get("reject_reason") or ""
             ).strip():
-                raise ValueError("拒绝方案时必须提供 reject_reason")
+                raise ValueError("继续调整方案时必须提供 reject_reason")
         return self

@@ -117,8 +117,10 @@ class ChatService:
                 action = request.decision.get("action")
                 if action == "approve":
                     decision_text = "确认保存保险方案"
+                elif action == "discard":
+                    decision_text = "暂不生成方案，取消本次方案草稿"
                 else:
-                    # 取消原因要作为真实诉求进入历史，模型跳回推荐节点后才能据此重做方案。
+                    # 调整方向要作为真实诉求进入历史，模型跳回推荐节点后才能据此重做方案。
                     reason = request.decision.get("reject_reason")
                     decision_text = (
                         f"取消保存保险方案，原因：{reason}"
@@ -160,7 +162,16 @@ class ChatService:
                         )
                         continue
 
-                    message, _metadata = payload
+                    message, metadata = payload
+                    # route 节点是内部意图识别，不该把它的输出推给前端。
+                    # 百炼走 function_calling 时结构化结果在 tool_calls 里、正文为空；
+                    # Ollama 走 json_schema 时会把 RouteResult 的 JSON 当成正文
+                    # 逐 token 吐出，形成带文本的 AIMessageChunk。下面的过滤
+                    # 挡不住这种形态，所以在这里按来源节点显式排除。
+                    # LangGraph messages 流的 metadata 带 langgraph_node；
+                    # 实测顶层节点的 namespace 是空元组，只能按此字段判断。
+                    if (metadata or {}).get("langgraph_node") == "route":
+                        continue
                     # 工具调用阶段会冒出完整 AIMessage（非 chunk），
                     # 它不是最终回答，也不能用于绑定引用，跳过即可。
                     if isinstance(message, AIMessage) and not isinstance(

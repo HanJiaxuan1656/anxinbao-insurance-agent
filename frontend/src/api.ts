@@ -237,10 +237,10 @@ function parseInterrupt(data: string): PlanInterrupt | null {
     plan: candidate.plan,
     confirm_info: candidate.confirm_info,
     action: Array.isArray(candidate.action)
-      ? candidate.action.filter((item): item is 'approve' | 'reject' =>
-          item === 'approve' || item === 'reject',
+      ? candidate.action.filter((item): item is PlanInterrupt['action'][number] =>
+          item === 'approve' || item === 'reject' || item === 'discard',
         )
-      : ['approve', 'reject'],
+      : ['approve', 'reject', 'discard'],
   };
 }
 

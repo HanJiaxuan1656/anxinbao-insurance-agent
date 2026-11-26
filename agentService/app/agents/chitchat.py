@@ -1,9 +1,8 @@
 from typing import NotRequired
 
-from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
 from langgraph.graph import StateGraph
-
+from app.core.llm import build_chat_model
 from app.agents.schemas import InsuranceAgentState
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -32,12 +31,7 @@ class ChitchatState(InsuranceAgentState):
 class ChitchatAgent:
 
     def __init__(self) -> None:
-        self.model = init_chat_model(
-            model=settings.llm.chat_model,
-            api_key=settings.llm.api_key,
-            base_url=settings.llm.base_url,
-            extra_body={"thinking": {"type": "disabled"}},
-        )
+        self.model = build_chat_model()
 
     async def handle_chitchat(
         self,

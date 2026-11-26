@@ -142,7 +142,7 @@ class VectorStoreTests(unittest.IsolatedAsyncioTestCase):
                     rag=types.SimpleNamespace(
                         embedding_model="fake", milvus_url="http://offline"
                     ),
-                    llm=types.SimpleNamespace(api_key="offline-test"),
+                    dashscope=types.SimpleNamespace(api_key="offline-test"),
                 ),
             ),
         }
@@ -252,8 +252,10 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
     def dependencies(self, engine, open_store):
         return {
-            "langchain.chat_models": fake_module(
-                "langchain.chat_models", init_chat_model=Mock()
+            "app.core.llm": fake_module(
+                "app.core.llm", build_chat_model=Mock(),
+                finish_reason_of=Mock(return_value="stop"),
+                register_client_cleanup=Mock()
             ),
             "langchain_core.documents": fake_module(
                 "langchain_core.documents", Document=object

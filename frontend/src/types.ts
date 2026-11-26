@@ -50,7 +50,7 @@ export interface ChatHistory {
 export interface PlanInterrupt {
   plan: unknown;
   confirm_info: string;
-  action: Array<'approve' | 'reject'>;
+  action: Array<'approve' | 'reject' | 'discard'>;
 }
 
 export interface ClauseSource {

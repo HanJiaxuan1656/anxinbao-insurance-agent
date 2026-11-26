@@ -101,15 +101,26 @@ async def confirm_plan_node(
         {
             "plan": pending_plan,
             "confirm_info": "是否确认保存这份保险推荐方案？",
-            "action": ["approve", "reject"],
+            "action": ["approve", "reject", "discard"],
         }
     )
 
     # 恢复后清空草稿，避免刷新后再次弹出确认卡片。
     cleared: dict[str, Any] = {"pending_plan": None}
 
-    if not isinstance(decision, dict) or decision.get("action") != "approve":
-        # 用户给出的取消原因其实是新的修改诉求（例如"再加一个重疾险"）。
+    action = decision.get("action") if isinstance(decision, dict) else None
+
+    if action == "discard":
+        # 用户明确暂不生成方案：清空草稿并直接结束，不重跑推荐、不再弹确认。
+        # retry_after_reject 置 None，避免下一次普通咨询被误判为重做轮次。
+        return {
+            **cleared,
+            "retry_after_reject": None,
+            "messages": [AIMessage("已取消本次方案草稿，未保存。")],
+        }
+
+    if action != "approve":
+        # 用户给出的调整方向是新的修改诉求（例如"再加一个重疾险"）。
         # 跳回推荐节点让模型据此重新生成。这里不能再写入 AIMessage：
         # 若把"下面按这个意见重新推荐"写成助手消息置于消息末尾，模型会
         # 顺势用一句话复述计划而不发起工具调用，ReAct 随即结束，方案丢失。

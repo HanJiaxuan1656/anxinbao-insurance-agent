@@ -55,12 +55,39 @@ class DatabaseSettings(EnvSettings):
     def checkpoint_url(self) -> str:
         return self.build_url("postgresql")
 
-class LLMSettings(EnvSettings):
-    """模型相关配置"""
+class DashScopeSettings(EnvSettings):
+    """百炼服务凭据：不随 CHAT_PROVIDER 切换。
+
+    知识库向量化（rag/vector_store.py）始终用这里的 api_key；
+    语义重排由 Milvus 服务端读 deploy/milvus/user.yaml，用的是另一份 key(配置在服务器)。
+    """
     api_key: str = Field(alias="DASHSCOPE_API_KEY")
     base_url: str = Field(alias="DASHSCOPE_BASE_URL")
-    chat_model: str = Field(alias="CHAT_MODEL", default="deepseek-v4.1-flash")
+
+
+class LLMSettings(EnvSettings):
+    """生成类模型配置：由 CHAT_PROVIDER 单开关决定走哪条通道。
+
+    覆盖范围：意图识别 / 保险顾问 / 闲聊 / 条款 Markdown 整理。
+    不包含 Embedding 与 Rerank，二者固定走百炼。
+    两条通道的参数分开存放，切换时只改 provider，模型名不会互相串。
+    """
+    # 通道开关：ollama（205 服务器经隧道映射）| dashscope（阿里百炼）
+    provider: str = Field(alias="CHAT_PROVIDER", default="dashscope")
+
+    # 通道 A：原生 Ollama
+    ollama_model: str = Field(alias="OLLAMA_MODEL", default="qwen3.8")
+    ollama_base_url: str = Field(alias="OLLAMA_BASE_URL", default="http://127.0.0.1:11434")
+    # 是否开启思考模式。qwen3.8 默认会思考，关掉可避免 <think> 混入正文
+    ollama_reasoning: bool = Field(alias="OLLAMA_REASONING", default=False)
+
+    # 通道 B：百炼聊天模型（key/地址复用 DashScopeSettings）
+    dashscope_chat_model: str = Field(
+        alias="DASHSCOPE_CHAT_MODEL", default="deepseek-v4.1-flash"
+    )
+
     max_chitchat_count: int = Field(alias="MAX_CHITCHAT_COUNT", default=5)
+
 
 class LoggingSettings(EnvSettings):
     """日志相关配置"""
@@ -89,6 +116,7 @@ class RAGSettings(EnvSettings):
 class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    dashscope: DashScopeSettings = Field(default_factory=DashScopeSettings)  
     llm: LLMSettings = Field(default_factory=LLMSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)

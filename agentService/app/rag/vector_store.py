@@ -28,7 +28,8 @@ async def open_vector_store() -> AsyncIterator[Milvus]:
     """Own partial construction and any async client created during later use."""
     embeddings = DashScopeEmbeddings(
         model=settings.rag.embedding_model,
-        dashscope_api_key=settings.llm.api_key,
+        # 向量化固定走百炼，与 CHAT_PROVIDER 无关
+        dashscope_api_key=settings.dashscope.api_key,
     )
     # Keep the instance if SDK initialization fails after opening a client.
     vector_store = Milvus.__new__(Milvus)

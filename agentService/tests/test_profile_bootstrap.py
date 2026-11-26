@@ -226,15 +226,15 @@ class ProfileBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
 class ProfileBootstrapWiringTests(unittest.TestCase):
     def test_actual_advisor_registers_profile_tool_and_bootstrap_middleware(self):
-        from app.agents.insurance_advisor import init_insurance_agent
+        from app.agents.insurance_advisor import init_insurance_advisor
 
         model, graph = object(), object()
         with (
-            patch("app.agents.insurance_advisor.init_chat_model", return_value=model),
+            patch("app.agents.insurance_advisor.build_chat_model", return_value=model),
             patch("app.agents.insurance_advisor.create_agent", return_value=graph) as create,
             patch("app.agents.insurance_advisor.logger"),
         ):
-            actual = init_insurance_agent(SimpleNamespace())
+            actual = init_insurance_advisor()
         self.assertIs(actual, graph)
         self.assertIs(create.call_args.kwargs["model"], model)
         self.assertIn(find_personal_profile, create.call_args.kwargs["tools"])

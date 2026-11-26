@@ -264,12 +264,17 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     }
   }
 
-  async function submitDecision(action: 'approve' | 'reject', reason?: string) {
+  async function submitDecision(
+    action: 'approve' | 'reject' | 'discard',
+    reason?: string,
+  ) {
     if (!activeThreadId || sending) return;
     const decision =
       action === 'approve'
         ? { action: 'approve' }
-        : { action: 'reject', reject_reason: reason?.trim() || '用户未填写原因' };
+        : action === 'discard'
+          ? { action: 'discard' }
+          : { action: 'reject', reject_reason: reason?.trim() || '未填写调整方向' };
     setPendingInterrupt(null);
     setSending(true);
     setError(null);
@@ -279,7 +284,9 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         role: 'user',
         content: action === 'approve'
           ? '确认保存保险方案'
-          : `取消保存保险方案，原因：${reason?.trim() || '用户未填写原因'}`,
+          : action === 'discard'
+            ? '暂不生成方案'
+            : `继续调整方案，调整方向：${reason?.trim() || '未填写调整方向'}`,
       },
       { role: 'assistant', content: '' },
     ]);
@@ -425,6 +432,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                   setRejectReason('');
                   setRejectReasonOpen(true);
                 }}
+                onDiscard={() => void submitDecision('discard')}
                 onApplyProduct={onApplyProduct}
                 planItemStatuses={planItemStatuses}
               />
@@ -472,7 +480,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       </Modal>
       <Modal
         open={rejectReasonOpen}
-        title="取消保存方案"
+        title="继续调整方案"
         okText="提交"
         cancelText="返回"
         okButtonProps={{ disabled: !rejectReason.trim() }}
@@ -487,7 +495,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
           autoSize={{ minRows: 3, maxRows: 5 }}
           maxLength={200}
           showCount
-          placeholder="请填写取消原因，例如：费用太高了，我想换一个预算更低的方案"
+          placeholder="请填写调整方向，例如：预算降到 2000 元以内，或换成不含轻症责任的方案"
           onChange={(event) => setRejectReason(event.target.value)}
         />
       </Modal>
@@ -513,6 +521,7 @@ interface PlanInterruptCardProps {
   loading: boolean;
   onApprove: () => void;
   onReject: () => void;
+  onDiscard: () => void;
   onApplyProduct: (target: ApplyProductTarget) => void;
   planItemStatuses: Record<string, ProductPlanStatus>;
 }
@@ -950,6 +959,7 @@ function PlanInterruptCard({
   loading,
   onApprove,
   onReject,
+  onDiscard,
   onApplyProduct,
   planItemStatuses,
 }: PlanInterruptCardProps) {
@@ -1012,12 +1022,19 @@ function PlanInterruptCard({
           确认保存方案
         </Button>
         <Button
-          danger
-          icon={<StopOutlined />}
+          icon={<EditOutlined />}
           disabled={loading || !interrupt.action.includes('reject')}
           onClick={onReject}
         >
           继续调整
+        </Button>
+        <Button
+          danger
+          icon={<StopOutlined />}
+          disabled={loading || !interrupt.action.includes('discard')}
+          onClick={onDiscard}
+        >
+          暂不生成方案
         </Button>
       </div>
     </div>

@@ -1,16 +1,12 @@
 from contextlib import AsyncExitStack
-
+from app.core.llm import build_chat_model, register_client_cleanup
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.middleware import load_profile_on_first_turn
 from app.agents.tools import (
     delete_insurance_plan, find_insurance_plan, find_personal_profile, query_candidate_products,
     query_product_clause, save_insurance_plan,
 )
-from app.core.config import settings
 from app.core.logging import get_logger
 logger = get_logger(__name__)
 
@@ -43,19 +39,8 @@ def init_insurance_advisor(
     """初始化保险顾问Agent"""
 
     # 1.初始化模型
-    model = init_chat_model(
-        model=settings.llm.chat_model,
-        api_key=settings.llm.api_key,
-        base_url=settings.llm.base_url,
-        extra_body={"thinking": {"type": "disabled"}},
-    )
-    if resources is not None:
-        model_client = getattr(model, "root_client", None)
-        if model_client is not None:
-            resources.callback(model_client.close)
-        async_model_client = getattr(model, "root_async_client", None)
-        if async_model_client is not None:
-            resources.push_async_callback(async_model_client.close)
+    model = build_chat_model()
+    register_client_cleanup(model, resources)
 
     # 2.创建Agent
     agent = create_agent(

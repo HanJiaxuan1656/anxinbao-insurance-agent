@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+from app.core.llm import build_chat_model, finish_reason_of, register_client_cleanup
 import json
 from contextlib import AsyncExitStack
 from hashlib import sha256
@@ -7,7 +7,6 @@ from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
 
-from langchain.chat_models import init_chat_model
 from langchain_core.documents import Document
 from langchain_milvus import Milvus
 from langchain_text_splitters import (
@@ -66,20 +65,14 @@ class RAGPipeline:
         self._mineru = MinerU(settings.rag.mineru_token)
         self._resources.callback(self._mineru.close)
 
-        self._model = init_chat_model(
-            settings.llm.chat_model,
-            api_key=settings.llm.api_key,
-            base_url=settings.llm.base_url,
-            extra_body={"thinking": {"type": "disabled"}},
-            max_tokens=settings.rag.optimization_max_tokens,
+        # 条款整理是唯一需要大输出预算的节点；
+        # 工厂内部会按通道把它翻译成 max_tokens 或 num_predict。
+        self._model = build_chat_model(
+            max_tokens=settings.rag.optimization_max_tokens
         )
-        # OpenAI 兼容模型会创建同步和异步 HTTP 根客户端。
-        model_client = getattr(self._model, "root_client", None)
-        if model_client is not None:
-            self._resources.callback(model_client.close)
-        async_model_client = getattr(self._model, "root_async_client", None)
-        if async_model_client is not None:
-            self._resources.push_async_callback(async_model_client.close)
+        # 兼容 OpenAI 兼容客户端与原生 Ollama 客户端的字段名
+        register_client_cleanup(self._model, self._resources)
+
         cache_dir = settings.rag.cache_dir
         if not cache_dir.is_absolute():
             cache_dir = APP_ROOT / cache_dir
@@ -150,7 +143,8 @@ class RAGPipeline:
                 {"role": "user", "content": markdown},
             ]
         )
-        finish_reason = response.response_metadata.get("finish_reason")
+        # 百炼给 finish_reason，Ollama 给 done_reason，取到哪个用哪个
+        finish_reason = finish_reason_of(response)
         logger.info(
             "整篇条款模型响应",
             clause_name=clause_name,

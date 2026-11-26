@@ -251,7 +251,7 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return object()
             return run
 
-        def create_agent(saver, *, resources):
+        def create_agent(saver):
             events.append("agent_init")
             return object()
 
@@ -262,7 +262,7 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "close_checkpointer", action("checkpoint_close")),
             patch("app.rag.init_rag", action("rag_init", fail=fail_start)),
             patch("app.rag.close_rag", action("rag_close", fail=fail_close)),
-            patch.object(main, "init_insurance_agent", create_agent),
+            patch.object(main, "init_insurance_orchestrator", create_agent),
             patch.object(main, "logger"),
         ):
             try:
@@ -311,14 +311,14 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                     root_async_client=SimpleNamespace(close=close_async),
                 )
                 with (
-                    patch.object(insurance_advisor, "init_chat_model", return_value=model),
+                    patch.object(insurance_advisor, "build_chat_model", return_value=model),
                     patch.object(insurance_advisor, "create_agent",
                                  side_effect=RuntimeError("build failed") if fail_build else None),
                     patch.object(insurance_advisor, "logger"),
                 ):
                     try:
                         async with AsyncExitStack() as resources:
-                            insurance_advisor.init_insurance_agent(object(), resources=resources)
+                            insurance_advisor.init_insurance_advisor(resources=resources)
                     except RuntimeError:
                         if not fail_build:
                             raise
