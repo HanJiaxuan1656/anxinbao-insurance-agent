@@ -3,6 +3,7 @@ from app.core.llm import build_chat_model, register_client_cleanup
 from langchain.agents import create_agent
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.middleware import load_profile_on_first_turn
+from app.core.config import settings
 from app.agents.tools import (
     delete_insurance_plan, find_insurance_plan, find_personal_profile, query_candidate_products,
     query_product_clause, save_insurance_plan,
@@ -39,7 +40,7 @@ def init_insurance_advisor(
     """初始化保险顾问Agent"""
 
     # 1.初始化模型
-    model = build_chat_model()
+    model = build_chat_model(settings.llm.advisor_provider)
     register_client_cleanup(model, resources)
 
     # 2.创建Agent

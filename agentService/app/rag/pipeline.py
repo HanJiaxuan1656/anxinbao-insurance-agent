@@ -68,7 +68,8 @@ class RAGPipeline:
         # 条款整理是唯一需要大输出预算的节点；
         # 工厂内部会按通道把它翻译成 max_tokens 或 num_predict。
         self._model = build_chat_model(
-            max_tokens=settings.rag.optimization_max_tokens
+            settings.llm.clause_provider,
+            max_tokens=settings.rag.optimization_max_tokens,
         )
         # 兼容 OpenAI 兼容客户端与原生 Ollama 客户端的字段名
         register_client_cleanup(self._model, self._resources)

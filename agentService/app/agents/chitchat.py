@@ -31,7 +31,7 @@ class ChitchatState(InsuranceAgentState):
 class ChitchatAgent:
 
     def __init__(self) -> None:
-        self.model = build_chat_model()
+        self.model = build_chat_model(settings.llm.chitchat_provider)
 
     async def handle_chitchat(
         self,

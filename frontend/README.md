@@ -7,7 +7,8 @@ React + Ant Design 保险商城和智能客服前端。
 ## 本地运行
 
 ```powershell
-docker compose up frontend --build
+npm install
+npm run dev
 ```
 
 访问：

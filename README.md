@@ -113,7 +113,6 @@ hm-insurance/
 ├── frontend/                     # React 前端
 │   └── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
 ├── deploy/
-│   ├── docker-compose.yml        # PostgreSQL / etcd / MinIO / Milvus / Attu
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
 ├── docs/images/                  # 本文档中的演示截图
 └── README.md
@@ -123,19 +122,24 @@ hm-insurance/
 
 ### 前置条件
 
-- Docker Desktop（用于启动 PostgreSQL 与 Milvus 依赖服务）
 - Python 3.11+（建议 3.12）与 pip
 - Node.js 18+ 与 npm
+- 已就绪的 PostgreSQL 16（首次启动需执行 `deploy/postgres/init/*.sql` 建表）
+- 已就绪的 Milvus 2.6+，并通过 SSH 隧道映射到本机 `127.0.0.1:19530`
 - 一个 DashScope（阿里百炼）API Key，以及 MinerU Token
 
-### 1. 启动基础设施
+### 1. 准备基础设施
+
+项目使用实验室服务器上的共享服务，不依赖本机 Docker：
+
+- **PostgreSQL**：在服务端创建数据库后，执行 `deploy/postgres/init/01-init-biz-schema.sql` 与 `02-init-agent-schema.sql` 建表。
+- **Milvus**：在 182 服务器运行 Milvus 2.6.25，本机建立 SSH 隧道：
 
 ```bash
-cd deploy
-docker compose up -d
+ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 hanjiaxuan@172.21.23.182
 ```
 
-该命令启动 PostgreSQL 16、etcd、MinIO、Milvus 3.0 与 Attu。首次启动时 `postgres/init/*.sql` 会自动建表。
+语义重排凭据由 Milvus 服务端的 `MILVUS_DASHSCOPE_API_KEY` 环境变量提供；应用侧只需在 `.env` 配置 `MILVUS_HOST` 与 `MILVUS_PORT`。
 
 | 服务 | 默认端口 | 说明 |
 | --- | --- | --- |
@@ -156,7 +160,8 @@ docker compose up -d
 | 日志 | `LOGGING_LEVEL` | DEBUG / INFO / WARNING / ERROR | `INFO` |
 | 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
-| 模型 | `CHAT_PROVIDER` | 生成类模型通道开关：`ollama` / `dashscope` | `dashscope` |
+| 模型 | `CHAT_PROVIDER` | 生成类模型全局通道开关：`ollama` / `dashscope` | `dashscope` |
+| 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
 | 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | 205 Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
 | 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
 | 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据，**Embedding 固定依赖，切 Ollama 时仍需保留** | — |

@@ -2,7 +2,9 @@
 
 本项目的模型分两类：
 1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 条款整理，
-   可在 205 本机 Ollama 与阿里百炼之间自由切换，只改 CHAT_PROVIDER。
+   可在 205 本机 Ollama 与阿里百炼之间自由切换：全局改 CHAT_PROVIDER，
+   单个节点改 ROUTE_PROVIDER / ADVISOR_PROVIDER / CHITCHAT_PROVIDER /
+   CLAUSE_PROVIDER（留空则跟随全局）。
 2. 检索类（不在本模块）：Embedding、Rerank，固定走百炼，
    见 app/rag/vector_store.py、app/rag/retriever.py。
 """
@@ -18,15 +20,25 @@ from langchain_core.messages import AIMessage
 from app.core.config import settings
 
 
-def build_chat_model(*, max_tokens: int | None = None):
-    """按 CHAT_PROVIDER 构造生成类模型。
+def build_chat_model(
+    provider: str | None = None,
+    *,
+    max_tokens: int | None = None,
+):
+    """构造生成类模型，通道由 provider 或全局 CHAT_PROVIDER 决定。
+
+    provider 为 None 或空字符串时回退到全局 settings.llm.provider，供四个节点
+    分别指定自己的通道（Ollama / 百炼）；.env 里留空即解析为空字符串。
+    传值时只影响本次构造。
 
     max_tokens 仅 RAG 条款整理会传：整篇 PDF 转 Markdown 需要大输出预算。
     其余三个节点不传，使用模型默认输出长度。
     """
     llm = settings.llm
+    # .env 里留空写成 "KEY=" 会得到空字符串，与 None 同样视为跟随全局
+    chosen = provider.strip() if provider and provider.strip() else llm.provider
 
-    if llm.provider == "ollama":
+    if chosen == "ollama":
         # 通道 A：原生 Ollama。
         # model_provider 必须显式给出：init_chat_model 靠模型名前缀推断
         # provider，"qwen3.8" 不匹配任何已知前缀，不指定会抛 ValueError。
@@ -44,7 +56,7 @@ def build_chat_model(*, max_tokens: int | None = None):
             # 且其 Pydantic 配了 extra="ignore"，传错不报错、只会静默失效。
             kwargs["num_predict"] = max_tokens
 
-    elif llm.provider == "dashscope":
+    elif chosen == "dashscope":
         # 通道 B：百炼 OpenAI 兼容端点。
         # 显式 model_provider="deepseek" 锁定原来的行为，不依赖名字推断。
         kwargs = {
@@ -61,7 +73,7 @@ def build_chat_model(*, max_tokens: int | None = None):
     else:
         # 填错开关时立即暴露，避免静默走成别的分支
         raise ValueError(
-            f"CHAT_PROVIDER 只支持 ollama / dashscope，当前为 {llm.provider!r}"
+            f"模型通道只支持 ollama / dashscope，当前为 {chosen!r}"
         )
 
     return init_chat_model(**kwargs)

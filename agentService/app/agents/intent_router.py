@@ -4,6 +4,7 @@ from typing import Literal
 from langchain.messages import HumanMessage, SystemMessage
 from app.core.llm import build_chat_model
 from app.agents.schemas import RouteResult
+from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -23,7 +24,7 @@ intent只能从以下选项中选择：
 class IntentRouter:
 
     def __init__(self) -> None:
-        model = build_chat_model()
+        model = build_chat_model(settings.llm.route_provider)
         # 带有结构化输出的模型
         self.model = model.with_structured_output(RouteResult)
 

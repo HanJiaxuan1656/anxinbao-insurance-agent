@@ -59,7 +59,7 @@ class DashScopeSettings(EnvSettings):
     """百炼服务凭据：不随 CHAT_PROVIDER 切换。
 
     知识库向量化（rag/vector_store.py）始终用这里的 api_key；
-    语义重排由 Milvus 服务端读 deploy/milvus/user.yaml，用的是另一份 key(配置在服务器)。
+    语义重排由 Milvus 服务端通过 MILVUS_DASHSCOPE_API_KEY 环境变量提供凭据，与这里的 key 无关。
     """
     api_key: str = Field(alias="DASHSCOPE_API_KEY")
     base_url: str = Field(alias="DASHSCOPE_BASE_URL")
@@ -72,8 +72,15 @@ class LLMSettings(EnvSettings):
     不包含 Embedding 与 Rerank，二者固定走百炼。
     两条通道的参数分开存放，切换时只改 provider，模型名不会互相串。
     """
-    # 通道开关：ollama（205 服务器经隧道映射）| dashscope（阿里百炼）
+    # 全局通道开关：ollama（205 服务器经隧道映射）| dashscope（阿里百炼）
+    # 下面四个节点级开关留空时跟随此值；填值则本节点单独走指定通道。
     provider: str = Field(alias="CHAT_PROVIDER", default="dashscope")
+
+    # 节点级通道覆盖：None = 跟随 provider；否则为 ollama / dashscope
+    route_provider: str | None = Field(alias="ROUTE_PROVIDER", default=None)
+    advisor_provider: str | None = Field(alias="ADVISOR_PROVIDER", default=None)
+    chitchat_provider: str | None = Field(alias="CHITCHAT_PROVIDER", default=None)
+    clause_provider: str | None = Field(alias="CLAUSE_PROVIDER", default=None)
 
     # 通道 A：原生 Ollama
     ollama_model: str = Field(alias="OLLAMA_MODEL", default="qwen3.8")
