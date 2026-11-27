@@ -1,8 +1,6 @@
 # frontend
 
-React + Ant Design 保险商城和智能客服前端。
-
-当前状态：M0 最小启动骨架。
+React + TypeScript + Ant Design 保险商城和智能顾问前端。
 
 ## 本地运行
 
@@ -15,6 +13,13 @@ npm run dev
 
 ```text
 http://localhost:5173
+```
+
+## 常用脚本
+
+```powershell
+npm run lint   # ESLint 代码检查
+npm run build  # TypeScript 类型检查 + Vite 生产构建
 ```
 
 ## 后端地址配置

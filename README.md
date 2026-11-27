@@ -16,13 +16,13 @@
 
 ### 2. 智能咨询与方案推荐
 
-用户用自然语言说明需求，顾问会先询问缺失信息（被保人、险种、预算、社保情况），再检索候选产品生成方案草稿，弹出确认卡片而非直接写库。
+用户用自然语言说明需求，顾问会先询问缺失信息（被保人、险种、预算、社保情况），再检索候选产品生成方案草稿，弹出确认卡片而非直接写库；确认保存后会推送带“去投保”入口的方案卡片，支持继续进入投保流程并同步各产品投保状态（`uninsured` → `applying` → `insured`）。
 
 ![咨询与方案确认](docs/images/02-chat-and-confirm.png)
 
-### 3. 拒绝方案后按原因重新推荐
+### 3. 拒绝或取消方案
 
-用户在确认卡片选择「继续调整」并填写原因（例如"再加一个意外险"），系统会把该原因作为新的修改诉求，重新检索候选产品、生成新的方案草稿并再次确认——不会沿用被拒绝的旧方案。
+用户在确认卡片选择「继续调整」并填写原因（例如"再加一个意外险"），系统会把该原因作为新的修改诉求，重新检索候选产品、生成新的方案草稿并再次确认——不会沿用被拒绝的旧方案；也可以选择「暂不生成方案」直接取消草稿，或直接输入新问题覆盖未处理的旧草稿。
 
 ![取消后重新推荐](docs/images/03-reject-and-recommend.png)
 
@@ -39,11 +39,11 @@
 ## 核心特性
 
 - **多智能体编排**：LangGraph 父图 7 节点（路由 / 闲聊 / 方案推荐 / 方案确认 / 理赔 / 转人工 / 兜底），其中闲聊与方案推荐为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
-- **Human-in-the-loop**：方案保存前通过 `interrupt` 暂停等待用户确认；拒绝时携带原因跳回推荐节点重做，确认通过才写库。
+- **Human-in-the-loop**：方案保存前通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写库并推送方案卡片。
 - **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
-- **逐句引用溯源**：工具层为条款块编号 `ref-001…`，流式推送前端渲染为可点击角标；流结束后按最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
-- **并发一致性**：PostgreSQL advisory lock 实现跨 worker 的同会话互斥；checkpointer 独立连接池避免长 SSE 占满业务池；会话删除在单事务内完成。
-- **流式体验**：SSE 双事件通道（回答文本 + 引用来源），15 秒心跳、断连兜底持久化，中断恢复时推送确认卡片。
+- **逐句引用溯源**：工具层为条款块编号 `ref-001…`，流式推送前端渲染为可点击角标；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
+- **并发一致性**：PostgreSQL advisory lock 实现跨 worker 的同会话互斥；checkpointer 独立连接池避免长 SSE 占满业务池；会话删除在单事务内完成；前端切换会话或主动停止时通过 `AbortController` 中止在途请求。
+- **流式体验**：SSE 双事件通道（回答文本 + `additional_info` 结构化数据），15 秒心跳、断连兜底持久化，中断恢复时推送确认卡片。
 
 ## 技术栈
 
@@ -55,7 +55,7 @@
 | Agent | LangGraph 1.x / LangChain 1.5（父图 + `create_agent` 子图 + 中间件 + `interrupt`） |
 | RAG | MinerU（PDF 解析）、Milvus 3.0（向量检索）、DashScope（Embedding / Rerank / LLM） |
 | 数据 | PostgreSQL 16（业务表 + LangGraph checkpointer + 父块） |
-| 基础设施 | Docker Compose（PostgreSQL / etcd / MinIO / Milvus / Attu） |
+| 基础设施 | 独立部署的 PostgreSQL 与 Milvus（可选 Attu / MinIO） |
 | 语言 | Python 3.11+（推荐 3.12）、Node.js 18+ |
 
 ## 系统架构
@@ -105,13 +105,16 @@ hm-insurance/
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
 │   │   ├── modules/              # chat / chat_thread / insurance_plan / product
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
-│   │   ├── core/                 # 配置、日志、异常
+│   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   └── tests/                    # unittest 回归测试
+│   ├── tests/                    # unittest 离线回归测试（117 项）
+│   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
-│   └── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
+│   ├── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
+│   ├── src/ApplicationPage.tsx   # 投保流程演示页
+│   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
 ├── docs/images/                  # 本文档中的演示截图
@@ -130,13 +133,13 @@ hm-insurance/
 
 ### 1. 准备基础设施
 
-项目使用实验室服务器上的共享服务，不依赖本机 Docker：
+项目依赖独立运行的共享 PostgreSQL 与 Milvus 服务，不强制依赖本机 Docker：
 
 - **PostgreSQL**：在服务端创建数据库后，执行 `deploy/postgres/init/01-init-biz-schema.sql` 与 `02-init-agent-schema.sql` 建表。
-- **Milvus**：在 182 服务器运行 Milvus 2.6.25，本机建立 SSH 隧道：
+- **Milvus**：若 Milvus 运行在远端服务器，可通过 SSH 隧道映射到本地端口：
 
 ```bash
-ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 hanjiaxuan@172.21.23.182
+ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 ```
 
 语义重排凭据由 Milvus 服务端的 `MILVUS_DASHSCOPE_API_KEY` 环境变量提供；应用侧只需在 `.env` 配置 `MILVUS_HOST` 与 `MILVUS_PORT`。
@@ -162,7 +165,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 hanjiaxuan@172.21.23.182
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
 | 模型 | `CHAT_PROVIDER` | 生成类模型全局通道开关：`ollama` / `dashscope` | `dashscope` |
 | 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
-| 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | 205 Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
+| 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
 | 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
 | 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据，**Embedding 固定依赖，切 Ollama 时仍需保留** | — |
 | 模型 | `MAX_CHITCHAT_COUNT` | 连续闲聊轮次上限 | `5` |
@@ -176,7 +179,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 hanjiaxuan@172.21.23.182
 
 ### 3. 安装依赖并启动后端
 
-项目当前未提供 `requirements.txt`，可使用下列主要依赖安装（建议放入虚拟环境）：
+建议使用虚拟环境，通过 `requirements.txt` 安装后端依赖：
 
 ```bash
 cd agentService
@@ -186,10 +189,7 @@ venv\Scripts\activate
 # macOS / Linux
 source venv/bin/activate
 
-pip install fastapi uvicorn anyio structlog python-dotenv \
-  pydantic pydantic-settings sqlalchemy asyncpg "psycopg[binary]" psycopg-pool \
-  langchain langchain-core langgraph langchain-community langchain-ollama \
-  langchain-milvus langchain-text-splitters pymilvus mineru-open-sdk
+pip install -r requirements.txt
 ```
 
 启动服务：
@@ -229,7 +229,7 @@ VITE_BACKEND_HOST=127.0.0.1
 VITE_BACKEND_PORT=8001
 ```
 
-登录页输入任意用户名即可进入 —— 当前身份机制为前端 localStorage 会话，详见「已知限制」。
+登录弹窗已预填演示账号，点击「登录」即可写入前端 localStorage 会话进入 —— 当前身份机制不含服务端鉴权，详见「已知限制」。
 
 ## API 概览
 
@@ -245,9 +245,11 @@ VITE_BACKEND_PORT=8001
 | PATCH | `/api/v1/chat-threads/{thread_id}` | 重命名会话 |
 | DELETE | `/api/v1/chat-threads/{thread_id}` | 删除会话 |
 | GET | `/api/v1/chat-threads/{thread_id}/messages` | 会话历史（含引用与待确认卡片） |
+| GET | `/api/v1/insurance-plans/{plan_id}` | 查询指定保险方案详情与明细状态 |
+| PATCH | `/api/v1/insurance-plans/{plan_id}/items/{item_id}/insured` | 标记方案内产品已投保并联动主方案状态 |
 | POST | `/api/v1/chat` | 发送消息 / 提交确认结果（SSE 流式响应） |
 
-`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（引用来源）、`interrupt`（方案确认卡片）、`error`、`done`，另有 `: ping` 心跳。
+`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源 / 候选产品 / 已保存方案明细卡片）、`interrupt`（方案确认卡片）、`error`、`done`，另有 `: ping` 心跳。
 
 ## 关键实现说明
 
@@ -262,18 +264,19 @@ VITE_BACKEND_PORT=8001
 
 `save_insurance_plan` 只把方案写成 `pending_plan` 草稿，不写库。父图检测到草稿后进入 `confirm_plan`，`interrupt` 暂停等待用户：
 
-- **approve**：校验草稿后写入 `insurance_plans` 与明细表；
+- **approve**：校验草稿后写入 `insurance_plans` 与明细表并实时推送方案产品卡片；若校验发现产品无效或已下架，则清空草稿并引导重新推荐；
 - **reject**：清空草稿，把原因作为修改诉求跳回推荐子图，重新查询候选产品并生成新草稿；
+- **discard**：清空草稿并直接结束本轮，不再重跑推荐或弹出确认卡片；
 - 若模型只回复"我将重新查询"而未实际调用工具，`retry_recommendation` 节点会补推明确指令（最多两次），避免会话无成果地结束。
 
-中断放在父图独立节点而非工具内部，是因为工具内 `interrupt` 在恢复时会重放整个 ReAct 循环，导致重复查询与重复生成方案。
+若确认卡片展示期间用户未点击按钮而在输入框直接发出新消息，路由节点会主动清空残留草稿，防止后续普通咨询后重复弹出旧方案卡片。中断放在父图独立节点而非工具内部，是因为工具内 `interrupt` 在恢复时会重放整个 ReAct 循环，导致重复查询与重复生成方案。
 
-### 引用的双通道
+### 附加信息与引用的双通道
 
-custom 事件流过即走、不进 State，因此同一份引用数据来源走两条路：
+custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）与结构化产品/方案卡片（`candidate_products` / `plan_items`）走两条路：
 
-- **实时通道**：工具内 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` 捕获 → 转 SSE `additional_info` → 前端渲染可点击角标；
-- **持久通道**：流中累积到局部变量 → 流结束后按最终 `AIMessage.id` 写入 `State.additional_info` → checkpointer 落库 → 刷新后由历史接口按消息 id 恢复。
+- **实时通道**：工具与确认节点内安全调用 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` 捕获 → 转 SSE `additional_info` → 前端同步渲染可点击角标或方案卡片；
+- **持久通道**：流中累积到局部变量 → 流结束后仅按**本轮新产生**的最终 `AIMessage.id` 写入 `State.additional_info`（避免未产出新回复的 `interrupt` 误覆上一轮消息）→ checkpointer 落库 → 刷新后由历史接口按消息 id 恢复。
 
 前端通过正则扫描 `[ref-xxx]` 标记，与来源字典匹配才渲染为角标，未匹配则原样显示文本。
 
@@ -283,14 +286,24 @@ custom 事件流过即走、不进 State，因此同一份引用数据来源走�
 - 锁使用独立连接，长 SSE 请求不占用业务连接池；请求取消时通过 `CancelScope(shield=True)` 保证锁会话正常关闭；
 - 删除会话在 checkpointer 事务内 `SELECT … FOR UPDATE` + `adelete_thread` + 删除业务行，保证原子性。
 
-## 测试
+## 测试与构建
+
+后端离线回归测试（117 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离。覆盖范围包括聊天前置校验、SSE 心跳与断流清理、会话互斥、画像首轮注入、方案删除回滚、RAG 导入失败补偿等。真实 PostgreSQL / Milvus / 模型服务的联调需在独立环境执行。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储测试基于内存 SQLite）。覆盖范围包括聊天前置校验、SSE 心跳与断流清理、会话互斥、画像首轮注入、方案查询与投保状态联动、方案删除回滚、RAG 并发锁与导入失败补偿等。
+
+前端代码检查与构建：
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
 
 ## 已知限制
 
@@ -299,7 +312,6 @@ cd agentService
 - **认证与权限**：身份完全由前端 localStorage 会话与 `x-user-id` 请求头决定，服务端无 JWT 签名校验。生产环境应接入服务端认证与用户隔离。
 - **理赔 / 转人工 / 兜底节点**：目前返回固定文案，未接入真实业务系统。
 - **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
-- **依赖锁定**：后端暂无 `requirements.txt` / `pyproject.toml`，快速开始中的安装清单为主要的第三方依赖。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License
