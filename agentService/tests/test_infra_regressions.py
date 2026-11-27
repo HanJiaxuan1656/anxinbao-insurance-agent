@@ -251,8 +251,9 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return object()
             return run
 
-        def create_agent(saver):
+        def create_agent(saver, *, resources=None):
             events.append("agent_init")
+            self.assertIsNotNone(resources)
             return object()
 
         with (
@@ -325,6 +326,47 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertFalse(fail_build)
                 self.assertEqual(closed, ["async", "sync"])
+
+    async def test_orchestrator_closes_route_chitchat_and_advisor_clients(self):
+        from app.agents import chitchat, insurance_advisor, intent_router, orchestrator
+
+        closed = []
+
+        def new_model(name):
+            async def close_async():
+                closed.append(f"{name}:async")
+
+            model = SimpleNamespace(
+                root_client=SimpleNamespace(close=lambda: closed.append(f"{name}:sync")),
+                root_async_client=SimpleNamespace(close=close_async),
+            )
+            model.with_structured_output = lambda *args, **kwargs: model
+            return model
+
+        fake_node = lambda state: state
+        with (
+            patch.object(intent_router, "build_chat_model", return_value=new_model("route")),
+            patch.object(chitchat, "build_chat_model", return_value=new_model("chitchat")),
+            patch.object(insurance_advisor, "build_chat_model", return_value=new_model("advisor")),
+            patch.object(insurance_advisor, "create_agent", return_value=fake_node),
+            patch.object(chitchat.ChitchatAgent, "build", return_value=fake_node),
+            patch.object(orchestrator.StateGraph, "compile", return_value=object()),
+            patch.object(insurance_advisor, "logger"),
+        ):
+            async with AsyncExitStack() as resources:
+                orchestrator.init_insurance_orchestrator(
+                    checkpointer=object(),
+                    resources=resources,
+                )
+
+        self.assertEqual(
+            set(closed),
+            {
+                "route:sync", "route:async",
+                "chitchat:sync", "chitchat:async",
+                "advisor:sync", "advisor:async",
+            },
+        )
 
 
 if __name__ == "__main__":

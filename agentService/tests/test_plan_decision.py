@@ -1,14 +1,28 @@
 """confirm_plan_node 三种决策分支的离线测试：approve / reject / discard。"""
 
-import unittest
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
+import unittest
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    HumanMessage,
+    ToolMessage,
+)
 from langgraph.types import Command
 
-from app.agents import orchestrator
+from app.agents import chitchat, orchestrator
+from app.agents.schemas import RouteResult
+from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.insurance_plan.schemas import (
+    InsurancePlanItemRead,
+    InsurancePlanRead,
+)
 
 
 def pending_plan() -> dict:
@@ -73,6 +87,137 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["retry_after_reject"])
         self.assertIn("plan-1", result["messages"][0].text)
         service.create_plan.assert_awaited_once()
+
+    async def test_approve_emits_plan_items_when_get_plan_is_available(self):
+        state = {"pending_plan": pending_plan(), "retry_after_reject": None}
+        plan_id = uuid4()
+        item_id = uuid4()
+        now = datetime.now(timezone.utc)
+        saved_plan = InsurancePlanRead(
+            id=plan_id,
+            plan_name="测试方案",
+            summary="说明",
+            insured_profile={},
+            annual_premium_budget=Decimal("500.00"),
+            status="uninsured",
+            created_at=now,
+            updated_at=now,
+            items=[
+                InsurancePlanItemRead(
+                    id=item_id,
+                    product_id=1,
+                    product_name="测试医疗险",
+                    category="medical",
+                    priority=1,
+                    recommendation_reason="基础医疗",
+                    annual_premium_budget=Decimal("500.00"),
+                    status="uninsured",
+                )
+            ],
+        )
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield object()
+
+        service = SimpleNamespace(
+            create_plan=AsyncMock(return_value=plan_id),
+            get_plan=AsyncMock(return_value=saved_plan),
+        )
+        with (
+            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+            patch.object(orchestrator, "emit_additional_info") as emit,
+        ):
+            result = await orchestrator.confirm_plan_node(state, runtime())
+
+        self.assertIn(str(plan_id), result["messages"][0].text)
+        emit.assert_called_once()
+        payload = emit.call_args.args[0]
+        self.assertEqual(payload["plan_items"][0]["plan_id"], str(plan_id))
+        self.assertEqual(payload["plan_items"][0]["id"], str(item_id))
+        self.assertEqual(payload["plan_items"][0]["status"], "uninsured")
+
+    async def test_approve_invalid_products_returns_fallback_message_when_retry_exhausted(self):
+        state = {
+            "pending_plan": pending_plan(),
+            "retry_after_reject": orchestrator.MAX_REJECT_RETRY,
+        }
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield object()
+
+        service = SimpleNamespace(
+            create_plan=AsyncMock(side_effect=InvalidPlanProductsError("产品已下架"))
+        )
+        with (
+            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+        ):
+            result = await orchestrator.confirm_plan_node(state, runtime())
+
+        self.assertIsInstance(result, dict)
+        self.assertIsNone(result["pending_plan"])
+        self.assertIsNone(result["retry_after_reject"])
+        self.assertIn("保存方案失败", result["messages"][0].text)
+
+    async def test_route_node_clears_stale_pending_plan_for_both_rule_and_llm_routes(self):
+        rule_router = SimpleNamespace(route=AsyncMock(return_value="您好，请问需要什么帮助？"))
+        rule_cmd = await orchestrator.route_node(
+            {
+                "messages": [HumanMessage(content="你好")],
+                "active_workflow": "recommendation_plan",
+                "pending_plan": pending_plan(),
+            },
+            router=rule_router,
+        )
+        self.assertIn("pending_plan", rule_cmd.update)
+        self.assertIsNone(rule_cmd.update["pending_plan"])
+
+        llm_router = SimpleNamespace(
+            route=AsyncMock(return_value=RouteResult(intent="recommendation_plan", reason="条款咨询"))
+        )
+        llm_cmd = await orchestrator.route_node(
+            {
+                "messages": [HumanMessage(content="达尔文12号等待期多久")],
+                "active_workflow": "recommendation_plan",
+                "pending_plan": pending_plan(),
+            },
+            router=llm_router,
+        )
+        self.assertIn("pending_plan", llm_cmd.update)
+        self.assertIsNone(llm_cmd.update["pending_plan"])
+
+    async def test_chitchat_filters_out_tool_calls_and_tool_messages(self):
+        seen_inputs = []
+
+        class FakeModel:
+            async def astream(self, messages):
+                seen_inputs.append(messages)
+                yield AIMessageChunk(content="我们可以聊聊保险。")
+
+        with patch.object(chitchat, "build_chat_model", return_value=FakeModel()):
+            agent = chitchat.ChitchatAgent()
+
+        result = await agent.handle_chitchat({
+            "previous_workflow": "recommendation_plan",
+            "messages": [
+                HumanMessage(content="查方案"),
+                AIMessage(
+                    content="调用中",
+                    tool_calls=[{"name": "find_insurance_plan", "args": {}, "id": "c1"}],
+                ),
+                ToolMessage(content="[]", tool_call_id="c1", name="find_insurance_plan"),
+                AIMessage(content="暂无方案"),
+                HumanMessage(content="今天天气真好"),
+            ],
+        })
+        self.assertEqual(result["chitchat_count"], 1)
+        sent = seen_inputs[0]
+        self.assertEqual([m.content for m in sent[1:]], ["查方案", "暂无方案", "今天天气真好"])
 
 
 if __name__ == "__main__":

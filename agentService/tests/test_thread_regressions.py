@@ -108,6 +108,33 @@ class ThreadServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service.rename(self.thread_id, 7, "after")
         self.assertFalse(self.held)
 
+    async def test_get_history_skips_tool_call_messages_and_returns_interrupt(self):
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        self.service.repository.find_owned.return_value = SimpleNamespace(id=self.thread_id)
+        snapshot = SimpleNamespace(
+            values={
+                "messages": [
+                    HumanMessage(content="查等待期"),
+                    AIMessage(
+                        id="ai-tool",
+                        content="我先为您查一下条款。",
+                        tool_calls=[{"name": "query_product_clause", "args": {}, "id": "call-1"}],
+                    ),
+                    AIMessage(id="ai-final", content="等待期为180天。[ref-001]"),
+                ],
+                "additional_info": {"ai-final": {"ref-001": {"content": "等待期180日"}}},
+            },
+            interrupts=(SimpleNamespace(value={"confirm_info": "确认保存？", "plan": {}}),),
+            tasks=(),
+        )
+        self.service.agent.aget_state = AsyncMock(return_value=snapshot)
+        history = await self.service.get_history(self.thread_id, 7)
+        self.assertEqual([m.role for m in history.messages], ["user", "assistant"])
+        self.assertEqual(history.messages[1].content, "等待期为180天。[ref-001]")
+        self.assertIn("ref-001", history.messages[1].additional_info)
+        self.assertEqual(history.interrupt["confirm_info"], "确认保存？")
+
 
 class ThreadHttpValidationTests(unittest.TestCase):
     def setUp(self):

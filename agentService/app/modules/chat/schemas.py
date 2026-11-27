@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ChatRequest(BaseModel):
@@ -10,6 +10,11 @@ class ChatRequest(BaseModel):
     thread_id: UUID
     message: str | None = Field(default=None, min_length=1)
     decision: dict[str, Any] | None = None
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def normalize_message(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def require_message_or_decision(self) -> "ChatRequest":

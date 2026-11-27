@@ -105,10 +105,15 @@ export function markPlanItemInsured(
   );
 }
 
-export function getInsurancePlan(userId: number, planId: string): Promise<unknown> {
+export function getInsurancePlan(
+  userId: number,
+  planId: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
   return authorizedBusinessRequest<unknown>(
     `/insurance-plans/${encodeURIComponent(planId)}`,
     userId,
+    { signal },
   );
 }
 
@@ -123,8 +128,12 @@ export function createChatThread(userId: number, title = '保险咨询'): Promis
   });
 }
 
-export function getChatHistory(userId: number, threadId: string): Promise<ChatHistory> {
-  return agentRequest<ChatHistory>(`/chat-threads/${threadId}/messages`, userId);
+export function getChatHistory(
+  userId: number,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<ChatHistory> {
+  return agentRequest<ChatHistory>(`/chat-threads/${threadId}/messages`, userId, { signal });
 }
 
 export function renameChatThread(
@@ -153,9 +162,11 @@ export async function streamChat(
     onAdditionalInfo?: (info: unknown) => void;
     onInterrupt?: (interrupt: PlanInterrupt) => void;
   },
+  signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'x-user-id': String(userId),

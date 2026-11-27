@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, AIMessageChunk
 from starlette.requests import ClientDisconnect
 
 from app.core.exceptions import ApplicationError
@@ -72,30 +73,109 @@ class MemorySession:
 
 
 class Model:
-    def __init__(self, sessions, *, fail=False, wait_before=False):
+    def __init__(
+        self,
+        sessions,
+        *,
+        fail=False,
+        wait_before=False,
+        emit_custom=False,
+        route_leak_text=None,
+        interrupt_value=None,
+        fallback_only_text=None,
+    ):
         self.sessions = sessions
         self.fail = fail
         self.wait_before = wait_before
+        self.emit_custom = emit_custom
+        self.route_leak_text = route_leak_text
+        self.interrupt_value = interrupt_value
+        self.fallback_only_text = fallback_only_text
+        self.pre_messages = []
+        self.emit_new_final_on_interrupt = True
+        self.emit_tool_call_chunk = False
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.closed = False
         self.calls = 0
+        self.updated_states = []
+        self.final_message = AIMessage(id="ai-final-1", content="你好\n世界")
 
-    async def astream_events(self, *args, **kwargs):
+    async def astream(self, *args, **kwargs):
         self.calls += 1
         assert self.sessions.active == 0, "DB session leaked into model stream"
         self.started.set()
         try:
             if self.wait_before:
                 await self.release.wait()
-            yield {
-                "event": "on_chat_model_stream",
-                "data": {"chunk": SimpleNamespace(text="你好\n世界")},
-            }
+            if self.route_leak_text:
+                yield (
+                    (),
+                    "messages",
+                    (
+                        AIMessageChunk(content=self.route_leak_text),
+                        {"langgraph_node": "route"},
+                    ),
+                )
+            if self.emit_tool_call_chunk:
+                yield (
+                    (),
+                    "messages",
+                    (
+                        AIMessageChunk(
+                            content="我来查一下",
+                            tool_call_chunks=[{"name": "query_product_clause", "args": "{}", "id": "tc-1", "index": 0}],
+                        ),
+                        {"langgraph_node": "recommendation_plan"},
+                    ),
+                )
+            if self.emit_custom:
+                yield (
+                    (),
+                    "custom",
+                    {
+                        "type": "additional_info",
+                        "data": {"ref-001": {"clause_name": "条款.pdf", "content": "等待期90天"}},
+                    },
+                )
+            if self.interrupt_value is None and self.fallback_only_text is None:
+                yield (
+                    (),
+                    "messages",
+                    (
+                        AIMessageChunk(content="你好\n世界"),
+                        {"langgraph_node": "recommendation_plan"},
+                    ),
+                )
             if self.fail:
                 raise RuntimeError("simulated model failure")
         finally:
             self.closed = True
+
+    async def aget_state(self, config):
+        if self.calls == 0:
+            return SimpleNamespace(values={"messages": list(self.pre_messages)}, interrupts=(), tasks=())
+        final_msg = (
+            AIMessage(id="ai-final-1", content=self.fallback_only_text)
+            if self.fallback_only_text is not None
+            else self.final_message
+        )
+        messages = list(self.pre_messages)
+        if self.interrupt_value is None or self.emit_new_final_on_interrupt:
+            messages.append(final_msg)
+        interrupts = (
+            (SimpleNamespace(value=self.interrupt_value),)
+            if self.interrupt_value is not None
+            else ()
+        )
+        return SimpleNamespace(
+            values={"messages": messages},
+            interrupts=interrupts,
+            tasks=(),
+        )
+
+    async def aupdate_state(self, config, values):
+        self.updated_states.append((config, values))
 
 
 class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -224,6 +304,55 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.model.closed)
         self.assertFalse(self.operations.held)
 
+    async def test_route_output_is_filtered_and_fallback_message_is_pushed(self):
+        self.model.route_leak_text = '{"intent":"recommendation_plan"}'
+        self.model.fallback_only_text = "固定兜底回复"
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["message", "done"])
+        self.assertEqual(result[0].data, "固定兜底回复")
+
+    async def test_interrupt_emits_interrupt_and_persists_custom_info(self):
+        self.model.emit_custom = True
+        self.model.interrupt_value = {"confirm_info": "是否确认保存？", "plan": {"items": []}}
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual(
+            [event.event for event in result],
+            ["additional_info", "interrupt", "done"],
+        )
+        self.assertEqual(
+            self.model.updated_states[0][1]["additional_info"]["ai-final-1"]["ref-001"]["content"],
+            "等待期90天",
+        )
+
+    async def test_interrupt_without_new_final_message_does_not_overwrite_previous_message(self):
+        self.model.pre_messages = [AIMessage(id="old-ai-1", content="上一轮回答")]
+        self.model.emit_custom = True
+        self.model.interrupt_value = {"confirm_info": "是否确认保存？", "plan": {"items": []}}
+        self.model.emit_new_final_on_interrupt = False
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["additional_info", "interrupt", "done"])
+        self.assertEqual(self.model.updated_states, [])
+
+    async def test_tool_call_chunks_are_not_streamed_to_client(self):
+        self.model.emit_tool_call_chunk = True
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["message", "done"])
+        self.assertEqual(result[0].data, "你好\n世界")
+
+    async def test_disconnect_after_custom_event_persists_additional_info_in_finally(self):
+        self.model.emit_custom = True
+        events = await self.service.prepare_chat(7, self.request)
+        first = await anext(events)
+        self.assertEqual(first.event, "additional_info")
+        await self.service.aclose()
+        self.assertEqual(len(self.model.updated_states), 1)
+        self.assertIn("ref-001", self.model.updated_states[0][1]["additional_info"]["ai-final-1"])
+        self.assertFalse(self.operations.held)
+
     async def test_receive_disconnect_cancels_pending_model(self):
         self.model.wait_before = True
         events = await self.service.prepare_chat(7, self.request)
@@ -311,4 +440,13 @@ class ChatHttpTests(unittest.TestCase):
         self.assertIn("event: error", response.text)
         self.assertIn("CHAT_STREAM_ERROR", response.text)
         self.assertNotIn("event: done", response.text)
+        self.assertFalse(self.operations.held)
+
+    def test_whitespace_only_message_is_422_before_lock(self):
+        response = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={"thread_id": str(self.thread_id), "message": "   \t\n "},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.sessions.opens, 0)
         self.assertFalse(self.operations.held)

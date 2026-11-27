@@ -1,8 +1,9 @@
 import re
+from contextlib import AsyncExitStack
 from typing import Literal
 
 from langchain.messages import HumanMessage, SystemMessage
-from app.core.llm import build_chat_model
+from app.core.llm import build_chat_model, register_client_cleanup
 from app.agents.schemas import RouteResult
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -23,8 +24,9 @@ intent只能从以下选项中选择：
 
 class IntentRouter:
 
-    def __init__(self) -> None:
+    def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
         model = build_chat_model(settings.llm.route_provider)
+        register_client_cleanup(model, resources)
         # 带有结构化输出的模型
         self.model = model.with_structured_output(RouteResult)
 
@@ -110,4 +112,6 @@ def response_by_social_intent(intent: SocialIntent):
     return SOCIAL_RESPONSES.get(intent)
 
 
-intent_router = IntentRouter()
+def init_intent_router(*, resources: AsyncExitStack | None = None) -> IntentRouter:
+    """构造意图路由器，并将模型底层客户端注册到生命周期资源栈。"""
+    return IntentRouter(resources=resources)

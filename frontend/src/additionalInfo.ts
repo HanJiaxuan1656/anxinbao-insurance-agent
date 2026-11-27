@@ -1,5 +1,15 @@
 import type { AdditionalInfo, AdditionalPolicy, AdditionalProduct, ClauseSource } from './types';
 
+const RESERVED_OBJECT_KEYS = new Set([
+  'clause_sources',
+  'sources',
+  'plan_items',
+  'candidate_products',
+  'candidates_products',
+  'policies',
+  'policy_items',
+]);
+
 export function normalizeAdditionalInfo(raw: unknown): AdditionalInfo[] {
   if (!raw) return [];
   if (Array.isArray(raw)) {
@@ -9,26 +19,39 @@ export function normalizeAdditionalInfo(raw: unknown): AdditionalInfo[] {
   if (typeof raw !== 'object') return [];
 
   const record = raw as Record<string, unknown>;
+  const items: AdditionalInfo[] = [];
+
   const wrappedSources = record.clause_sources ?? record.sources;
   if (wrappedSources) {
-    return sourceInfo(wrappedSources);
+    items.push(...sourceInfo(wrappedSources));
   }
 
-  const wrappedProducts = record.plan_items ?? record.candidate_products ?? record.candidates_products;
-  if (wrappedProducts) {
-    return productInfo(wrappedProducts, record.plan_items ? '推荐方案产品' : '候选产品');
+  if (record.plan_items) {
+    items.push(...productInfo(record.plan_items, '推荐方案产品'));
+  }
+
+  const wrappedCandidates = record.candidate_products ?? record.candidates_products;
+  if (wrappedCandidates) {
+    items.push(...productInfo(wrappedCandidates, '候选产品'));
   }
 
   const wrappedPolicies = record.policies ?? record.policy_items;
   if (wrappedPolicies) {
-    return policyInfo(wrappedPolicies);
+    items.push(...policyInfo(wrappedPolicies));
   }
 
   if (looksLikePolicy(record)) {
-    return policyInfo([record]);
+    items.push(...policyInfo([record]));
+  } else {
+    const looseSourceEntries = Object.fromEntries(
+      Object.entries(record).filter(([key]) => !RESERVED_OBJECT_KEYS.has(key)),
+    );
+    if (Object.keys(looseSourceEntries).length > 0) {
+      items.push(...sourceInfo(looseSourceEntries));
+    }
   }
 
-  return sourceInfo(record);
+  return items;
 }
 
 function sourceInfo(raw: unknown): AdditionalInfo[] {
@@ -100,10 +123,27 @@ export function attachInfoToLastAssistantMessage<T extends { role: string; addit
       const next = [...messages];
       next[index] = {
         ...messages[index],
-        additionalInfo: [...(messages[index].additionalInfo ?? []), ...info],
+        additionalInfo: mergeAdditionalInfo(messages[index].additionalInfo ?? [], info),
       };
       return next;
     }
   }
   return messages;
+}
+
+function mergeAdditionalInfo(existing: AdditionalInfo[], incoming: AdditionalInfo[]): AdditionalInfo[] {
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (item.type === 'products') {
+      const idx = merged.findIndex(
+        (entry) => entry.type === 'products' && entry.title === item.title,
+      );
+      if (idx >= 0) {
+        merged[idx] = item;
+        continue;
+      }
+    }
+    merged.push(item);
+  }
+  return merged;
 }

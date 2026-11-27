@@ -248,6 +248,75 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(store.search_params), 2)
             self.assertEqual(store.asimilarity_search.await_args.kwargs["fetch_k"], 10)
 
+    async def test_missing_parent_chunk_is_skipped_and_schema_refresh_is_serialized(self):
+        import asyncio
+
+        parent = types.SimpleNamespace(id="parent-1")
+        repository = types.SimpleNamespace(list_by_ids=AsyncMock(return_value=[parent]))
+
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        dependencies = {
+            "langchain_milvus": fake_module("langchain_milvus", Milvus=object),
+            "pymilvus": fake_module(
+                "pymilvus",
+                Function=lambda **kwargs: types.SimpleNamespace(**kwargs),
+                FunctionType=types.SimpleNamespace(RERANK="rerank"),
+            ),
+            "app.core.config": fake_module(
+                "app.core.config", settings=types.SimpleNamespace(
+                    rag=types.SimpleNamespace(reranker_model="fake")
+                ),
+            ),
+            "app.infra.database": fake_module(
+                "app.infra.database", AsyncSessionFactory=Session
+            ),
+            "app.rag.models": fake_module("app.rag.models", ParentChunk=object),
+            "app.rag.repository": fake_module(
+                "app.rag.repository", ParentChunkRepository=lambda _: repository
+            ),
+            "app.core.logging": logging_dependency(),
+        }
+
+        extract_calls = 0
+
+        class Store:
+            fields = []
+            search_params = None
+            _vector_field = ["dense", "sparse"]
+            collection_name = "insurance_collection"
+            client = types.SimpleNamespace(has_collection=lambda _: True)
+
+            def _extract_fields(self):
+                nonlocal extract_calls
+                extract_calls += 1
+                self.fields = ["text", "dense", "sparse", "parent_id", "product_id"]
+
+            def _create_search_params(self):
+                self.search_params = [{}, {}]
+
+        store = Store()
+        store.asimilarity_search = AsyncMock(return_value=[
+            types.SimpleNamespace(metadata={"parent_id": "parent-missing"}),
+            types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+        ])
+        with load_source(
+            "offline_retriever_safe", "app/rag/retriever.py", dependencies
+        ) as module:
+            retriever = module.ParentChunkRetriever(store)
+            first, second = await asyncio.gather(
+                retriever.retrieve("q1", 3, 1),
+                retriever.retrieve("q2", 3, 1),
+            )
+            self.assertEqual(extract_calls, 1)
+            self.assertEqual(first, [parent])
+            self.assertEqual(second, [parent])
+
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
     def dependencies(self, engine, open_store):

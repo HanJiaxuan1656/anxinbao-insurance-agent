@@ -8,15 +8,24 @@ import {
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Steps } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import { ApiError, markPlanItemInsured } from './api';
-import type { AuthSession } from './types';
+import { ApiError, getInsurancePlan, listProducts, markPlanItemInsured } from './api';
+import { formatCategoryLabel } from './categoryLabels';
+import type { AuthSession, Product } from './types';
 
 interface ApplicationPageProps {
   session: AuthSession;
   onBack: () => void;
   onSessionExpired: () => void;
+}
+
+interface ApplicationItemSummary {
+  productName: string;
+  category?: string;
+  insurer?: string;
+  budget?: string | number | null;
+  reason?: string | null;
 }
 
 const APPLICATION_STEPS = [
@@ -36,6 +45,51 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
   const [paying, setPaying] = useState(false);
   const [paid, setPaid] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<ApplicationItemSummary | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadItemSummary() {
+      if (!productId && !planId) return;
+      try {
+        const [products, planRaw] = await Promise.all([
+          listProducts('all', controller.signal).catch(() => [] as Product[]),
+          planId
+            ? getInsurancePlan(session.user.id, planId, controller.signal).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (controller.signal.aborted) return;
+
+        const product = products.find((p) => String(p.id) === String(productId));
+        const planItems = extractPlanItems(planRaw);
+        const planItem = planItems.find(
+          (item) =>
+            (itemId && String(item.id) === itemId) ||
+            (productId && String(item.product_id) === productId),
+        );
+
+        if (product || planItem) {
+          setSummary({
+            productName: String(planItem?.product_name ?? product?.name ?? `产品 ${productId ?? ''}`),
+            category: String(planItem?.category ?? product?.category ?? '') || undefined,
+            insurer: product?.insurer,
+            budget: (planItem?.annual_premium_budget as string | number | null | undefined) ?? product?.min_premium,
+            reason: (planItem?.recommendation_reason as string | null | undefined) ?? product?.description,
+          });
+          if (String(planItem?.status ?? '').toLowerCase() === 'insured') {
+            setPaid(true);
+          }
+        }
+      } catch (reason) {
+        if (reason instanceof DOMException && reason.name === 'AbortError') return;
+        if (reason instanceof ApiError && reason.status === 401) {
+          onSessionExpired();
+        }
+      }
+    }
+    void loadItemSummary();
+    return () => controller.abort();
+  }, [itemId, onSessionExpired, planId, productId, session.user.id]);
 
   async function pay() {
     if (!planId || !itemId || paying || paid) return;
@@ -73,9 +127,13 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
       <main className="application-shell">
         <section className="application-header">
           <div>
-            <span>当前产品</span>
-            <h1>{productId ? `产品 ID：${productId}` : '未选择产品'}</h1>
-            <p>投保以页面流程为主，顾问负责解释条款、填写项和注意事项。</p>
+            <span>当前产品{summary?.category ? ` · ${formatCategoryLabel(summary.category)}` : ''}</span>
+            <h1>{summary?.productName ?? (productId ? `产品 ID：${productId}` : '未选择产品')}</h1>
+            <p>
+              {summary?.insurer ? `${summary.insurer}承保` : '投保以页面流程为主，顾问负责解释条款、填写项和注意事项。'}
+              {summary?.budget ? ` · 年缴参考 ¥${summary.budget}` : ''}
+            </p>
+            {summary?.reason ? <p>{summary.reason}</p> : null}
           </div>
         </section>
 
@@ -87,7 +145,7 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
               showIcon
               type="success"
               message="投保成功"
-              description="保单状态已更新为投保成功，后续可以在理赔演示中查询到这份保单。"
+              description="保单状态已更新为投保成功，返回智能顾问页面后方案状态将同步为已投保。"
             />
           ) : (
             <div className="application-step-body">
@@ -127,4 +185,12 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
       </main>
     </div>
   );
+}
+
+function extractPlanItems(plan: unknown): Array<Record<string, unknown>> {
+  if (!plan || typeof plan !== 'object') return [];
+  const items = (plan as Record<string, unknown>).items;
+  return Array.isArray(items)
+    ? items.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    : [];
 }

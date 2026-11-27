@@ -1,3 +1,4 @@
+from contextlib import AsyncExitStack
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -5,10 +6,10 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from langgraph.runtime import Runtime
-from langchain_core.tools import ToolException
 
-from app.agents.intent_router import intent_router
+from app.agents.intent_router import IntentRouter
 from app.agents.insurance_advisor import init_insurance_advisor
+from app.agents.tools import emit_additional_info, flatten_plan_items
 from app.agents.schemas import (
     InsuranceAgentContext,
     InsuranceAgentState,
@@ -32,8 +33,11 @@ MAX_REJECT_RETRY = 2
 # 1.路由节点
 async def route_node(
     state: InsuranceAgentState,
+    *,
+    router: IntentRouter | None = None,
 ) -> Command[Intent]:
     """意图识别节点，后续再完善"""
+    active_router = router or IntentRouter()
     # 1.获取active_workflow，也就是上一轮会话的工作流
     previous_workflow = state.get("active_workflow", "")
     # 2.获取上轮AI消息
@@ -41,7 +45,7 @@ async def route_node(
     # 3.拼接上下文
     context = f"上轮对话工作流:{previous_workflow}\n上轮对话AI回复:{previous_ai_message}"
     # 4.意图识别
-    result = await intent_router.route(state['messages'][-1].content, context)
+    result = await active_router.route(state['messages'][-1].content, context)
 
     # 4.1.返回str，说明是寒暄，直接返回固定回复，跳至END
     if isinstance(result, str):
@@ -50,16 +54,18 @@ async def route_node(
                 "messages": [AIMessage(content=result)],
                 "previous_workflow": previous_workflow,
                 "active_workflow": "chitchat",
+                "pending_plan": None,
                 "retry_after_reject": None,
             },
             goto=END,
         )
 
-    # 4.2.返回RouteResult，记录上轮工作流、本轮工作流
+    # 4.2.返回RouteResult，记录上轮工作流、本轮工作流，并清理上一轮未确认的旧草稿
     return Command(
         update={
             "previous_workflow": previous_workflow,
             "active_workflow": result.intent,
+            "pending_plan": None,
             "retry_after_reject": None,
         },
         goto=result.intent,
@@ -133,12 +139,47 @@ async def confirm_plan_node(
     plan = InsurancePlanCreate.model_validate(pending_plan)
     try:
         async with AsyncSessionFactory() as session:
-            plan_id = await InsurancePlanService(session).create_plan(
+            service = InsurancePlanService(session)
+            plan_id = await service.create_plan(
                 user_id=user_id,
                 data=plan,
             )
+            saved_plan = (
+                await service.get_plan(user_id=user_id, plan_id=plan_id)
+                if callable(getattr(service, "get_plan", None))
+                else None
+            )
     except (InvalidPlanProductsError, ValueError) as error:
-        raise ToolException(str(error)) from error
+        count = state.get("retry_after_reject", 0) or 0
+        if count < MAX_REJECT_RETRY:
+            return Command(
+                update={
+                    **cleared,
+                    "retry_after_reject": count + 1,
+                    "messages": [
+                        HumanMessage(
+                            content=(
+                                f"刚才确认的方案校验未通过（{error}）。"
+                                "请重新调用 query_candidate_products 查询有效产品，"
+                                "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
+                            )
+                        )
+                    ],
+                },
+                goto="recommendation_plan",
+            )
+        return {
+            **cleared,
+            "retry_after_reject": None,
+            "messages": [
+                AIMessage(f"保存方案失败：{error}。请告诉我您的需求，我为您重新推荐。")
+            ],
+        }
+
+    if saved_plan is not None:
+        plan_items = flatten_plan_items([saved_plan])
+        if plan_items:
+            emit_additional_info({"plan_items": plan_items})
 
     return {
         **cleared,
@@ -196,14 +237,20 @@ def fallback_node(state: InsuranceAgentState) -> dict:
 
 # 二、定义主Graph
 def init_insurance_orchestrator(
-        checkpointer: AsyncPostgresSaver,
+    checkpointer: AsyncPostgresSaver,
+    *,
+    resources: AsyncExitStack | None = None,
 ):
     """初始化保险顾问主Graph"""
+    router = IntentRouter(resources=resources)
+
+    async def bound_route_node(state: InsuranceAgentState) -> Command[Intent]:
+        return await route_node(state, router=router)
 
     builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
-    builder.add_node("route", route_node)
-    builder.add_node("chitchat", init_chitchat_agent())
-    builder.add_node("recommendation_plan", init_insurance_advisor())
+    builder.add_node("route", bound_route_node)
+    builder.add_node("chitchat", init_chitchat_agent(resources=resources))
+    builder.add_node("recommendation_plan", init_insurance_advisor(resources=resources))
     builder.add_node("retry_recommendation", retry_recommendation_node)
     builder.add_node("confirm_plan", confirm_plan_node)
     builder.add_node("claim", claim_node)

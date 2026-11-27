@@ -17,7 +17,11 @@ from app.modules.insurance_plan.schemas import (
     PersonalProfileRead,
 )
 from app.modules.product.models import Product
-from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanItemNotFoundError,
+    InsurancePlanNotFoundError,
+    InvalidPlanProductsError,
+)
 
 
 class InsurancePlanRepository:
@@ -125,53 +129,111 @@ class InsurancePlanRepository:
         rows = await self.session.execute(statement)
         return [PersonalProfileRead.model_validate(row) for row in rows.mappings()]
 
-    async def find(self, user_id: int) -> list[InsurancePlanRead]:
-        async with self.session.begin():
-            plans_orm: list[InsurancePlan] = (
+    @staticmethod
+    def _to_item_read(item: InsurancePlanItem, product: Product) -> InsurancePlanItemRead:
+        return InsurancePlanItemRead(
+            id=item.id,
+            product_id=item.product_id,
+            product_name=product.name,
+            category=product.category,
+            priority=item.priority,
+            recommendation_reason=item.recommendation_reason,
+            annual_premium_budget=item.annual_premium_budget,
+            status=item.status,
+        )
+
+    async def _load_plan_read(self, plan_orm: InsurancePlan) -> InsurancePlanRead:
+        rows = (
+            await self.session.execute(
+                select(InsurancePlanItem, Product)
+                .join(Product, Product.id == InsurancePlanItem.product_id)
+                .where(InsurancePlanItem.plan_id == plan_orm.id)
+                .order_by(InsurancePlanItem.priority)
+            )
+        ).all()
+        items = [self._to_item_read(item, product) for item, product in rows]
+        return InsurancePlanRead(
+            id=plan_orm.id,
+            plan_name=plan_orm.plan_name,
+            summary=plan_orm.summary,
+            insured_profile=plan_orm.insured_profile,
+            annual_premium_budget=plan_orm.annual_premium_budget,
+            status=plan_orm.status,
+            created_at=plan_orm.created_at,
+            updated_at=plan_orm.updated_at,
+            items=items,
+        )
+
+    async def find_by_id(
+        self,
+        user_id: int,
+        plan_id: UUID,
+    ) -> InsurancePlanRead | None:
+        plan_orm = await self.session.scalar(
+            select(InsurancePlan).where(
+                InsurancePlan.id == plan_id,
+                InsurancePlan.user_id == user_id,
+            )
+        )
+        if plan_orm is None:
+            return None
+        return await self._load_plan_read(plan_orm)
+
+    async def mark_item_insured(
+        self,
+        user_id: int,
+        plan_id: UUID,
+        item_id: UUID,
+    ) -> InsurancePlanItemRead:
+        plan_orm = await self.session.scalar(
+            select(InsurancePlan)
+            .where(
+                InsurancePlan.id == plan_id,
+                InsurancePlan.user_id == user_id,
+            )
+            .with_for_update()
+        )
+        if plan_orm is None:
+            raise InsurancePlanNotFoundError
+
+        items = list(
+            (
                 await self.session.scalars(
-                    select(InsurancePlan)
-                    .where(InsurancePlan.user_id == user_id)
-                    .order_by(InsurancePlan.created_at.desc())
+                    select(InsurancePlanItem)
+                    .where(InsurancePlanItem.plan_id == plan_id)
+                    .order_by(InsurancePlanItem.priority)
+                    .with_for_update()
                 )
             ).all()
+        )
+        target_item = next((item for item in items if item.id == item_id), None)
+        if target_item is None:
+            raise InsurancePlanItemNotFoundError
 
-            plans: list[InsurancePlanRead] = []
-            for plan_orm in plans_orm:
-                rows = (
-                    await self.session.execute(
-                        select(InsurancePlanItem, Product)
-                        .join(Product, Product.id == InsurancePlanItem.product_id)
-                        .where(InsurancePlanItem.plan_id == plan_orm.id)
-                        .order_by(InsurancePlanItem.priority)
-                    )
-                ).all()
+        target_item.status = "insured"
+        plan_orm.status = (
+            "insured"
+            if all(item.status == "insured" for item in items)
+            else "applying"
+        )
+        await self.session.flush()
 
-                items = [
-                    InsurancePlanItemRead(
-                        id=item.id,
-                        product_id=item.product_id,
-                        product_name=product.name,
-                        category=product.category,
-                        priority=item.priority,
-                        recommendation_reason=item.recommendation_reason,
-                        annual_premium_budget=item.annual_premium_budget,
-                        status=item.status,
-                    )
-                    for item, product in rows
-                ]
+        product = await self.session.scalar(
+            select(Product).where(Product.id == target_item.product_id)
+        )
+        if product is None:
+            raise InvalidPlanProductsError(
+                f"方案关联的产品不存在：{target_item.product_id}"
+            )
+        return self._to_item_read(target_item, product)
 
-                plans.append(
-                    InsurancePlanRead(
-                        id=plan_orm.id,
-                        plan_name=plan_orm.plan_name,
-                        summary=plan_orm.summary,
-                        insured_profile=plan_orm.insured_profile,
-                        annual_premium_budget=plan_orm.annual_premium_budget,
-                        status=plan_orm.status,
-                        created_at=plan_orm.created_at,
-                        updated_at=plan_orm.updated_at,
-                        items=items,
-                    )
-                )
+    async def find(self, user_id: int) -> list[InsurancePlanRead]:
+        plans_orm: list[InsurancePlan] = (
+            await self.session.scalars(
+                select(InsurancePlan)
+                .where(InsurancePlan.user_id == user_id)
+                .order_by(InsurancePlan.created_at.desc())
+            )
+        ).all()
 
-            return plans
+        return [await self._load_plan_read(plan_orm) for plan_orm in plans_orm]

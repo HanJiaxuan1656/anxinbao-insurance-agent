@@ -1,10 +1,16 @@
-import { useEffect, useState } from 'react';
+import { Spin } from 'antd';
+import { Suspense, lazy, useEffect, useState } from 'react';
 
-import { AdvisorPage } from './AdvisorPage';
-import { ApplicationPage } from './ApplicationPage';
 import { clearSession, readSession, saveSession } from './auth';
 import { HomePage } from './HomePage';
 import type { AuthSession } from './types';
+
+const AdvisorPage = lazy(() =>
+  import('./AdvisorPage').then((module) => ({ default: module.AdvisorPage })),
+);
+const ApplicationPage = lazy(() =>
+  import('./ApplicationPage').then((module) => ({ default: module.ApplicationPage })),
+);
 
 function navigate(path: string) {
   window.history.pushState({}, '', path);
@@ -47,24 +53,34 @@ export default function App() {
     navigate('/');
   }
 
+  const pageFallback = (
+    <div className="chat-loading" style={{ minHeight: '100vh' }}>
+      <Spin />
+    </div>
+  );
+
   if (path === '/advisor' && session) {
     return (
-      <AdvisorPage
-        session={session}
-        onBack={() => navigate('/')}
-        onSessionExpired={sessionExpired}
-        onApplyProduct={(target) => navigate(applyPath(target))}
-      />
+      <Suspense fallback={pageFallback}>
+        <AdvisorPage
+          session={session}
+          onBack={() => navigate('/')}
+          onSessionExpired={sessionExpired}
+          onApplyProduct={(target) => navigate(applyPath(target))}
+        />
+      </Suspense>
     );
   }
 
   if (path === '/apply' && session) {
     return (
-      <ApplicationPage
-        session={session}
-        onBack={() => navigate('/advisor')}
-        onSessionExpired={sessionExpired}
-      />
+      <Suspense fallback={pageFallback}>
+        <ApplicationPage
+          session={session}
+          onBack={() => navigate('/advisor')}
+          onSessionExpired={sessionExpired}
+        />
+      </Suspense>
     );
   }
 

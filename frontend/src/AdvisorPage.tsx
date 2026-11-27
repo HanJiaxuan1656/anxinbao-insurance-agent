@@ -61,38 +61,72 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(null);
   const [planItemStatuses, setPlanItemStatuses] = useState<Record<string, ProductPlanStatus>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const historySeqRef = useRef(0);
   const userId = session.user.id;
   const planIdsKey = useMemo(
     () => collectPlanIds(messages, pendingInterrupt).join('|'),
     [messages, pendingInterrupt],
   );
 
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  const stopGeneration = useCallback(() => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+  }, []);
+
+  const abortAllRequests = useCallback(() => {
+    stopGeneration();
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+  }, [stopGeneration]);
+
+  useEffect(() => abortAllRequests, [abortAllRequests]);
+
   const loadMessages = useCallback(async (threadId: string) => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const requestSeq = ++historySeqRef.current;
+
     setLoadingMessages(true);
     setError(null);
     try {
-      const history = await getChatHistory(userId, threadId);
+      const history = await getChatHistory(userId, threadId, controller.signal);
+      if (controller.signal.aborted || requestSeq !== historySeqRef.current) return;
       setMessages(normalizeHistoryMessages(history.messages));
       setPendingInterrupt(history.interrupt);
     } catch (reason) {
+      if (isAbortError(reason) || controller.signal.aborted) return;
       if (isUnauthorized(reason)) {
         onSessionExpired();
         return;
       }
       setError(reason instanceof Error ? reason.message : '会话历史加载失败');
     } finally {
-      setLoadingMessages(false);
+      if (requestSeq === historySeqRef.current) {
+        setLoadingMessages(false);
+      }
     }
   }, [onSessionExpired, userId]);
 
   const openThread = useCallback(async (threadId: string) => {
+    stopGeneration();
+    setSending(false);
+    activeThreadIdRef.current = threadId;
     setActiveThreadId(threadId);
     await loadMessages(threadId);
-  }, [loadMessages]);
+  }, [loadMessages, stopGeneration]);
 
   const createThread = useCallback(async () => {
     const thread = await createChatThread(userId);
     setThreads((current) => [thread, ...current]);
+    activeThreadIdRef.current = thread.id;
     setActiveThreadId(thread.id);
     setMessages([]);
     setPendingInterrupt(null);
@@ -100,6 +134,9 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   }, [userId]);
 
   async function startNewThread() {
+    stopGeneration();
+    historyAbortRef.current?.abort();
+    setSending(false);
     setError(null);
     try {
       await createThread();
@@ -135,12 +172,17 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
 
   async function deleteThread(threadId: string) {
     setError(null);
+    if (activeThreadId === threadId) {
+      abortAllRequests();
+      setSending(false);
+    }
     try {
       await deleteChatThread(userId, threadId);
       const nextThreads = threads.filter((thread) => thread.id !== threadId);
       setThreads(nextThreads);
       if (activeThreadId === threadId) {
         const nextActive = nextThreads[0];
+        activeThreadIdRef.current = nextActive?.id ?? null;
         setActiveThreadId(nextActive?.id ?? null);
         setMessages([]);
         setPendingInterrupt(null);
@@ -167,12 +209,14 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
           const thread = await createChatThread(userId);
           if (ignore) return;
           setThreads([thread]);
+          activeThreadIdRef.current = thread.id;
           setActiveThreadId(thread.id);
           setMessages([]);
           setPendingInterrupt(null);
           return;
         }
         setThreads(loaded);
+        activeThreadIdRef.current = loaded[0].id;
         setActiveThreadId(loaded[0].id);
         await loadMessages(loaded[0].id);
       } catch (reason) {
@@ -191,7 +235,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     return () => {
       ignore = true;
     };
-  }, [loadMessages, onSessionExpired, userId]);
+  }, [createThread, loadMessages, onSessionExpired, userId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -204,13 +248,15 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       return;
     }
 
-    let ignore = false;
+    const controller = new AbortController();
     async function refreshPlanItemStatuses() {
       try {
-        const plans = await Promise.all(planIds.map((planId) => getInsurancePlan(userId, planId)));
-        if (!ignore) setPlanItemStatuses(mergePlanItemStatuses(plans));
+        const plans = await Promise.all(
+          planIds.map((planId) => getInsurancePlan(userId, planId, controller.signal)),
+        );
+        if (!controller.signal.aborted) setPlanItemStatuses(mergePlanItemStatuses(plans));
       } catch (reason) {
-        if (ignore) return;
+        if (isAbortError(reason) || controller.signal.aborted) return;
         if (isUnauthorized(reason)) {
           onSessionExpired();
         }
@@ -219,7 +265,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
 
     void refreshPlanItemStatuses();
     return () => {
-      ignore = true;
+      controller.abort();
     };
   }, [onSessionExpired, planIdsKey, userId]);
 
@@ -230,29 +276,66 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     setSending(true);
     setError(null);
     setPendingInterrupt(null);
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     try {
       const threadId = activeThreadId ?? (await createThread()).id;
+      const existingThread = threads.find((thread) => thread.id === threadId);
+      const autoTitle =
+        !existingThread || existingThread.title === '保险咨询'
+          ? content.slice(0, 20)
+          : null;
+
       setMessages((current) => [
         ...current,
         { role: 'user', content },
         { role: 'assistant', content: '' },
       ]);
-      await streamChat(userId, threadId, { message: content }, {
-        onMessage: appendAssistantChunk,
-        onAdditionalInfo: appendAdditionalInfo,
-        onInterrupt: (interrupt) => {
-          setPendingInterrupt(interrupt);
-          removeEmptyAssistantMessage();
+      await streamChat(
+        userId,
+        threadId,
+        { message: content },
+        {
+          onMessage: (chunk) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              appendAssistantChunk(chunk);
+            }
+          },
+          onAdditionalInfo: (info) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              appendAdditionalInfo(info);
+            }
+          },
+          onInterrupt: (interrupt) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              setPendingInterrupt(interrupt);
+              removeEmptyAssistantMessage();
+            }
+          },
         },
-      });
-      setThreads((current) =>
-        current.map((thread) =>
-          thread.id === threadId
-            ? { ...thread, title: thread.title === '保险咨询' ? content.slice(0, 20) : thread.title }
-            : thread,
-        ),
+        controller.signal,
       );
+      if (autoTitle) {
+        setThreads((current) =>
+          current.map((thread) =>
+            thread.id === threadId && thread.title === '保险咨询'
+              ? { ...thread, title: autoTitle }
+              : thread,
+          ),
+        );
+        void renameChatThread(userId, threadId, autoTitle)
+          .then((updated) => {
+            setThreads((current) =>
+              current.map((thread) => (thread.id === updated.id ? updated : thread)),
+            );
+          })
+          .catch(() => undefined);
+      }
     } catch (reason) {
+      if (isAbortError(reason) || controller.signal.aborted) {
+        removeEmptyAssistantMessage();
+        return;
+      }
       if (isUnauthorized(reason)) {
         onSessionExpired();
         return;
@@ -260,6 +343,9 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       setError(reason instanceof Error ? reason.message : '消息发送失败');
       setMessages((current) => current.filter((item) => item.content !== ''));
     } finally {
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+      }
       setSending(false);
     }
   }
@@ -269,6 +355,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     reason?: string,
   ) {
     if (!activeThreadId || sending) return;
+    const threadId = activeThreadId;
     const decision =
       action === 'approve'
         ? { action: 'approve' }
@@ -278,6 +365,8 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     setPendingInterrupt(null);
     setSending(true);
     setError(null);
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     setMessages((current) => [
       ...current,
       {
@@ -291,15 +380,35 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       { role: 'assistant', content: '' },
     ]);
     try {
-      await streamChat(userId, activeThreadId, { decision }, {
-        onMessage: appendAssistantChunk,
-        onAdditionalInfo: appendAdditionalInfo,
-        onInterrupt: (interrupt) => {
-          setPendingInterrupt(interrupt);
-          removeEmptyAssistantMessage();
+      await streamChat(
+        userId,
+        threadId,
+        { decision },
+        {
+          onMessage: (chunk) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              appendAssistantChunk(chunk);
+            }
+          },
+          onAdditionalInfo: (info) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              appendAdditionalInfo(info);
+            }
+          },
+          onInterrupt: (interrupt) => {
+            if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              setPendingInterrupt(interrupt);
+              removeEmptyAssistantMessage();
+            }
+          },
         },
-      });
+        controller.signal,
+      );
     } catch (reason) {
+      if (isAbortError(reason) || controller.signal.aborted) {
+        removeEmptyAssistantMessage();
+        return;
+      }
       if (isUnauthorized(reason)) {
         onSessionExpired();
         return;
@@ -307,6 +416,9 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       setError(reason instanceof Error ? reason.message : '操作提交失败');
       removeEmptyAssistantMessage();
     } finally {
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+      }
       setSending(false);
     }
   }
@@ -453,9 +565,15 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                 }
               }}
             />
-            <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={() => void sendMessage()}>
-              发送
-            </Button>
+            {sending ? (
+              <Button danger icon={<StopOutlined />} onClick={stopGeneration}>
+                停止
+              </Button>
+            ) : (
+              <Button type="primary" icon={<SendOutlined />} onClick={() => void sendMessage()}>
+                发送
+              </Button>
+            )}
           </div>
         </section>
       </main>
@@ -1197,6 +1315,10 @@ function normalizeHistoryMessages(messages: ChatMessage[]): ChatMessage[] {
 
 function isUnauthorized(reason: unknown): boolean {
   return reason instanceof ApiError && reason.status === 401;
+}
+
+function isAbortError(reason: unknown): boolean {
+  return reason instanceof DOMException && reason.name === 'AbortError';
 }
 
 function formatThreadTime(value: string): string {

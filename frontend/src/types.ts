@@ -7,11 +7,11 @@ export interface Product {
   category: InsuranceCategory;
   insurer: string;
   image_url: string | null;
-  description: string;
-  min_premium: number;
+  description: string | null;
+  min_premium: number | null;
   max_premium: number | null;
-  target_group: string;
-  highlights: string[];
+  target_group: string | null;
+  highlights: string[] | null;
   status: string;
 }
 

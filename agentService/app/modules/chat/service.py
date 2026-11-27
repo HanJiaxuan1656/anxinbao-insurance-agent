@@ -72,14 +72,20 @@ class ChatService:
             await self._operation.aclose()
 
     async def _final_message(
-        self, config: dict[str, Any], snapshot: Any | None = None
+        self,
+        config: dict[str, Any],
+        snapshot: Any | None = None,
+        *,
+        baseline_count: int = 0,
     ) -> AIMessage | None:
-        """取最终落库、可展示的 AI 消息：有文本且不是工具调用消息。"""
+        """取本轮新产生且可展示的 AI 消息：有文本且不是工具调用消息。"""
         if snapshot is None:
             snapshot = await self.agent.aget_state(config)
+        messages = snapshot.values.get("messages", [])
+        scoped = messages[baseline_count:] if baseline_count else messages
         return next(
             (
-                m for m in reversed(snapshot.values.get("messages", []))
+                m for m in reversed(scoped)
                 if isinstance(m, AIMessage) and m.text and not m.tool_calls
             ),
             None,
@@ -90,12 +96,16 @@ class ChatService:
         config: dict[str, Any],
         collected_info: AdditionalInfo,
         final_message: AIMessage | None = None,
+        *,
+        baseline_count: int = 0,
     ) -> None:
         """按最终回答的消息 id 写入引用信息；同一 id 重复写入是幂等的。"""
         if not collected_info:
             return
         if final_message is None:
-            final_message = await self._final_message(config)
+            final_message = await self._final_message(
+                config, baseline_count=baseline_count
+            )
         if final_message is None or not final_message.id:
             return
         await self.agent.aupdate_state(
@@ -111,7 +121,11 @@ class ChatService:
         }
         collected_info: AdditionalInfo = {}
         info_persisted = False
+        baseline_count = 0
         try:
+            pre_snapshot = await self.agent.aget_state(config)
+            baseline_count = len(pre_snapshot.values.get("messages", []))
+
             if request.decision is not None:
                 # 恢复中断：同时把用户确认写进历史，保证刷新后与前端一致。
                 action = request.decision.get("action")
@@ -180,13 +194,15 @@ class ChatService:
                         continue
                     if not isinstance(message, AIMessageChunk):
                         continue
+                    if getattr(message, "tool_call_chunks", None):
+                        continue
                     text = message.text
                     if text:
                         streamed_text += text
                         yield ServerSentEvent(data=text, event="message")
 
             # interrupt 时本轮没有新的可展示回答：先把中断交给前端，
-            # 并跳过无 token 兜底与引用写入，避免重推上一轮回答或污染历史引用。
+            # 只在本轮确实生成过新 AIMessage 时才绑定引用，避免误绑到上一轮旧消息。
             snapshot = await self.agent.aget_state(config)
             interrupts = getattr(snapshot, "interrupts", None) or ()
             if not interrupts:
@@ -198,10 +214,16 @@ class ChatService:
             if interrupts:
                 for item in interrupts:
                     yield ServerSentEvent(data=item.value, event="interrupt")
-                # 本轮若检索过条款，引用仍按方案回答的消息 id 持久化；
-                # 否则刷新后确认卡片虽在，条款来源会丢失。
-                final_message = await self._final_message(config, snapshot)
-                await self._persist_additional_info(config, collected_info, final_message)
+                # 仅绑定本轮新增的 AI 消息 id，防止无新消息时覆盖上一轮历史引用。
+                final_message = await self._final_message(
+                    config, snapshot, baseline_count=baseline_count
+                )
+                await self._persist_additional_info(
+                    config,
+                    collected_info,
+                    final_message,
+                    baseline_count=baseline_count,
+                )
                 info_persisted = True
                 async with self.session_factory() as session:
                     async with session.begin():
@@ -212,9 +234,11 @@ class ChatService:
                 return
 
             # messages 流里的 chunk id 是模型运行 id，工具调用阶段的完整
-            # AIMessage 也不是最终回答；只有最终 State 里那条有文本且非
-            # 工具调用的 AI 消息，其 id 才能与历史接口返回的消息匹配。
-            final_message = await self._final_message(config, snapshot)
+            # AIMessage 也不是最终回答；只有最终 State 里本轮新生成且有文本
+            # 非工具调用的 AI 消息，其 id 才能与历史接口返回的消息匹配。
+            final_message = await self._final_message(
+                config, snapshot, baseline_count=baseline_count
+            )
 
             # 本轮没有流式 token（规则寒暄、固定回复节点等），
             # 把最终落库的 AI 消息补推一次，否则前端气泡一直空白。
@@ -222,7 +246,12 @@ class ChatService:
                 yield ServerSentEvent(data=final_message.text, event="message")
 
             # 把本轮引用按最终落库 AI 消息 id 写入 State，供刷新后恢复。
-            await self._persist_additional_info(config, collected_info, final_message)
+            await self._persist_additional_info(
+                config,
+                collected_info,
+                final_message,
+                baseline_count=baseline_count,
+            )
             info_persisted = True
 
             # This short transaction runs after the model releases its stream.
@@ -248,7 +277,9 @@ class ChatService:
             if collected_info and not info_persisted:
                 with anyio.CancelScope(shield=True):
                     try:
-                        await self._persist_additional_info(config, collected_info)
+                        await self._persist_additional_info(
+                            config, collected_info, baseline_count=baseline_count
+                        )
                     except Exception:
                         logger.exception(
                             "兜底写入引用信息失败", thread_id=str(request.thread_id)

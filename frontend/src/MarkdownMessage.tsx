@@ -253,11 +253,16 @@ function renderInline(
     const token = match[0];
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
     if (link) {
-      nodes.push(
-        <a key={match.index} href={resolveDownloadUrl(link[2])} target="_blank" rel="noreferrer">
-          {resolveDownloadUrl(link[1])}
-        </a>,
-      );
+      const resolvedHref = resolveDownloadUrl(link[2]);
+      if (isSafeHref(resolvedHref)) {
+        nodes.push(
+          <a key={match.index} href={resolvedHref} target="_blank" rel="noreferrer">
+            {resolveDownloadUrl(link[1])}
+          </a>,
+        );
+      } else {
+        nodes.push(resolveDownloadUrl(link[1]));
+      }
     } else if (token.startsWith('**')) {
       nodes.push(
         <strong key={match.index}>
@@ -298,6 +303,14 @@ function resolveDownloadUrl(content: string): string {
 }
 
 const CLAIM_FORM_DOWNLOAD_URL = `${API_BASE}/claim-guides/application-form`;
+
+function isSafeHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return true;
+  }
+  return /^https?:\/\//i.test(trimmed);
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

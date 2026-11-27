@@ -1,8 +1,15 @@
+from contextlib import AsyncExitStack
 from typing import NotRequired
 
-from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from langgraph.graph import StateGraph
-from app.core.llm import build_chat_model
+from app.core.llm import build_chat_model, register_client_cleanup
 from app.agents.schemas import InsuranceAgentState
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -30,8 +37,9 @@ class ChitchatState(InsuranceAgentState):
 
 class ChitchatAgent:
 
-    def __init__(self) -> None:
+    def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
         self.model = build_chat_model(settings.llm.chitchat_provider)
+        register_client_cleanup(self.model, resources)
 
     async def handle_chitchat(
         self,
@@ -52,11 +60,12 @@ class ChitchatAgent:
                 ]
             }
 
-        # 用 astream 而非 ainvoke：astream_events(v2) 只会在模型流式调用时
-        # 产出 on_chat_model_stream，前端才能逐字收到 message 事件。
+        # 过滤工具调用链与空消息，避免未绑定 tools 的闲聊模型收到 tool_calls/ToolMessage 报错；
+        # 用 astream 而非 ainvoke：astream 才能产出 chunk 供前端流式接收。
+        dialogue_messages = _plain_dialogue_messages(state["messages"])
         merged: AIMessageChunk | None = None
         async for chunk in self.model.astream(
-            [SystemMessage(content=SYSTEM_MESSAGE), *state["messages"]]
+            [SystemMessage(content=SYSTEM_MESSAGE), *dialogue_messages]
         ):
             merged = chunk if merged is None else merged + chunk
         # 合并后的 chunk 要还原成一条完整 AIMessage 再写入 state，
@@ -81,5 +90,15 @@ class ChitchatAgent:
         return builder.compile(checkpointer=True)
 
 
-def init_chitchat_agent():
-    return ChitchatAgent().build()
+def _plain_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """仅保留纯文本对话消息，过滤推荐分支残留的工具调用与工具结果。"""
+    return [
+        message
+        for message in messages
+        if isinstance(message, HumanMessage)
+        or (isinstance(message, AIMessage) and not message.tool_calls and message.text)
+    ]
+
+
+def init_chitchat_agent(*, resources: AsyncExitStack | None = None):
+    return ChitchatAgent(resources=resources).build()

@@ -33,26 +33,34 @@ export function ProductCard({ product, onView }: ProductCardProps) {
         <div className="product-card__summary">
           <h3 title={product.name}>{product.name}</h3>
           <p className="product-card__insurer">{product.insurer}</p>
-          <p className="product-card__description">{product.description}</p>
+          {product.description ? (
+            <p className="product-card__description">{product.description}</p>
+          ) : null}
         </div>
       </div>
       <div className="product-card__audience">
         <TeamOutlined />
-        <span>适合人群：{product.target_group}</span>
+        <span>适合人群：{product.target_group ?? '以保险条款及投保须知为准'}</span>
       </div>
-      <ul className="product-card__highlights">
-        {product.highlights.slice(0, 3).map((highlight) => (
-          <li key={highlight}>
-            <CheckCircleOutlined />
-            <span>{highlight}</span>
-          </li>
-        ))}
-      </ul>
+      {product.highlights && product.highlights.length > 0 ? (
+        <ul className="product-card__highlights">
+          {product.highlights.slice(0, 3).map((highlight) => (
+            <li key={highlight}>
+              <CheckCircleOutlined />
+              <span>{highlight}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <div className="product-card__footer">
         <div>
           <span>年缴保费参考</span>
-          <strong>¥{product.min_premium.toLocaleString('zh-CN')}</strong>
-          <small>起</small>
+          <strong>
+            {product.min_premium !== null && product.min_premium !== undefined
+              ? `¥${product.min_premium.toLocaleString('zh-CN')}`
+              : '按方案试算'}
+          </strong>
+          {product.min_premium !== null && product.min_premium !== undefined ? <small>起</small> : null}
         </div>
         <Button type="link" onClick={() => onView(product)}>
           查看详情 <RightOutlined />

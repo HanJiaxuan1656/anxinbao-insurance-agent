@@ -196,15 +196,29 @@ export function HomePage({
       >
         {selectedProduct ? (
           <div className="product-detail">
-            <p>{selectedProduct.description}</p>
+            {selectedProduct.description ? <p>{selectedProduct.description}</p> : null}
             <dl>
               <div><dt>承保公司</dt><dd>{selectedProduct.insurer}</dd></div>
               <div><dt>保险类型</dt><dd>{CATEGORY_LABELS[selectedProduct.category]}</dd></div>
-              <div><dt>适合人群</dt><dd>{selectedProduct.target_group}</dd></div>
-              <div><dt>保费参考</dt><dd>¥{selectedProduct.min_premium.toLocaleString('zh-CN')} 起/年</dd></div>
+              <div>
+                <dt>适合人群</dt>
+                <dd>{selectedProduct.target_group ?? '以保险条款及投保须知为准'}</dd>
+              </div>
+              <div>
+                <dt>保费参考</dt>
+                <dd>
+                  {selectedProduct.min_premium !== null && selectedProduct.min_premium !== undefined
+                    ? `¥${selectedProduct.min_premium.toLocaleString('zh-CN')} 起/年`
+                    : '以实际试算结果为准'}
+                </dd>
+              </div>
             </dl>
-            <h4>产品亮点</h4>
-            <ul>{selectedProduct.highlights.map((item) => <li key={item}>{item}</li>)}</ul>
+            {selectedProduct.highlights && selectedProduct.highlights.length > 0 ? (
+              <>
+                <h4>产品亮点</h4>
+                <ul>{selectedProduct.highlights.map((item) => <li key={item}>{item}</li>)}</ul>
+              </>
+            ) : null}
           </div>
         ) : null}
       </Modal>

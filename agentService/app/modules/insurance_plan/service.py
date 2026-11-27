@@ -2,11 +2,13 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.insurance_plan.exceptions import InsurancePlanNotFoundError
 from app.modules.insurance_plan.repository import InsurancePlanRepository
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
     InsurancePlanDeleteResult,
     InsurancePlanCreate,
+    InsurancePlanItemRead,
     InsurancePlanRead,
     PersonalProfileQueryResult,
 )
@@ -58,3 +60,31 @@ class InsurancePlanService:
         user_id: int,
     ) -> list[InsurancePlanRead]:
         return await self.repository.find(user_id=user_id)
+
+    async def get_plan(
+        self,
+        user_id: int,
+        plan_id: UUID,
+    ) -> InsurancePlanRead:
+        plan = await self.repository.find_by_id(user_id=user_id, plan_id=plan_id)
+        if plan is None:
+            raise InsurancePlanNotFoundError
+        return plan
+
+    async def mark_item_insured(
+        self,
+        user_id: int,
+        plan_id: UUID,
+        item_id: UUID,
+    ) -> InsurancePlanItemRead:
+        try:
+            item = await self.repository.mark_item_insured(
+                user_id=user_id,
+                plan_id=plan_id,
+                item_id=item_id,
+            )
+            await self.session.commit()
+            return item
+        except Exception:
+            await self.session.rollback()
+            raise

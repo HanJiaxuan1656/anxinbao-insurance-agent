@@ -1,5 +1,6 @@
 """Offline regression tests for product queries and insurance-plan persistence."""
 
+from contextlib import asynccontextmanager
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
@@ -9,11 +10,18 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain.tools import ToolRuntime
+from langgraph.types import Command
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
+from app.agents import orchestrator
 from app.agents.schemas import InsuranceAgentContext
-from app.agents.tools import query_candidate_products, save_insurance_plan
+from app.agents.tools import (
+    find_insurance_plan,
+    query_candidate_products,
+    query_product_clause,
+    save_insurance_plan,
+)
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
@@ -183,22 +191,88 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("修正", result.content)
         factory.assert_not_called()
 
-    async def test_save_tool_returns_invalid_products_to_model_as_error(self):
+    async def test_save_tool_creates_draft_and_confirm_rejects_invalid_products(self):
         runtime = ToolRuntime(
             state={}, context=InsuranceAgentContext(user_id=1), config={},
             stream_writer=lambda _: None, tool_call_id="save-plan", store=None,
         )
-        session = FakeSession([])
-        with patch("app.agents.tools.AsyncSessionFactory", return_value=session):
-            result = await save_insurance_plan.ainvoke({
+        payload = plan_payload({"product_id": 1})
+        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+            command = await save_insurance_plan.ainvoke({
                 "type": "tool_call", "name": save_insurance_plan.name, "id": "save-plan",
-                "args": {"plan": plan_payload({"product_id": 1}), "runtime": runtime},
+                "args": {"plan": payload, "runtime": runtime},
             })
-        self.assertEqual(result.status, "error")
-        self.assertIn("产品不存在", result.content)
-        self.assertIn("重新查询", result.content)
+        factory.assert_not_called()
+        self.assertIn("pending_plan", command.update)
+
+        session = FakeSession([])
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield session
+
+        with (
+            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+        ):
+            decision_result = await orchestrator.confirm_plan_node(
+                {"pending_plan": command.update["pending_plan"], "retry_after_reject": 0},
+                SimpleNamespace(context=InsuranceAgentContext(user_id=1)),
+            )
+        self.assertIsInstance(decision_result, Command)
+        self.assertEqual(decision_result.goto, "recommendation_plan")
+        self.assertIsNone(decision_result.update["pending_plan"])
+        self.assertEqual(decision_result.update["retry_after_reject"], 1)
+        self.assertIn("产品不存在", decision_result.update["messages"][0].content)
         self.assertEqual(session.added, [])
         session.rollback.assert_awaited_once()
+
+    async def test_clause_tool_validates_k_range(self):
+        for bad_k in (0, -1, 11):
+            with self.subTest(k=bad_k):
+                result = await query_product_clause.ainvoke({
+                    "type": "tool_call", "name": query_product_clause.name,
+                    "id": f"bad-k-{bad_k}",
+                    "args": {"query": "等待期", "product_id": 1, "k": bad_k},
+                })
+                self.assertEqual(result.status, "error")
+                self.assertIn("k", result.content)
+
+    async def test_candidate_and_find_tools_safe_outside_stream_context(self):
+        fake_session = FakeSession([])
+
+        @asynccontextmanager
+        async def session_factory():
+            yield fake_session
+
+        product_service = SimpleNamespace(list_candidates=AsyncMock(return_value=[
+            Product(
+                id=1, name="产品A", clause_name="a.pdf", category="medical",
+                insurer="保险A", image_url=None, description=None, highlights=None,
+                min_premium=None, max_premium=None, target_group=None, status="active",
+            )
+        ]))
+        plan_service = SimpleNamespace(find_plan=AsyncMock(return_value=[]))
+        runtime = ToolRuntime(
+            state={}, context=InsuranceAgentContext(user_id=1), config={},
+            stream_writer=lambda _: None, tool_call_id="find-plan", store=None,
+        )
+        with (
+            patch("app.agents.tools.AsyncSessionFactory", session_factory),
+            patch("app.agents.tools.ProductService", return_value=product_service),
+            patch("app.agents.tools.InsurancePlanService", return_value=plan_service),
+        ):
+            candidates = await query_candidate_products.ainvoke({
+                "type": "tool_call", "name": query_candidate_products.name, "id": "cand",
+                "args": {"categories": ["medical"]},
+            })
+            plans = await find_insurance_plan.ainvoke({
+                "type": "tool_call", "name": find_insurance_plan.name, "id": "find",
+                "args": {"runtime": runtime},
+            })
+        self.assertEqual(len(json_loads := __import__("json").loads(candidates.content)), 1)
+        self.assertEqual(json_loads[0]["name"], "产品A")
+        self.assertEqual(plans.content, [])
 
     async def test_duplicate_plan_tool_input_is_recoverable_without_database(self):
         runtime = ToolRuntime(

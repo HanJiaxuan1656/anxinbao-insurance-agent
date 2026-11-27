@@ -46,8 +46,11 @@ async def lifespan(app: FastAPI):
         resources.push_async_callback(close_rag)
         app.state.rag_retriever = await init_rag()
 
-        # 4.初始化保险顾问Agent
-        app.state.agent = init_insurance_orchestrator(checkpointer)
+        # 4.初始化保险顾问Agent，并把模型 HTTP 客户端清理挂入应用退出栈
+        app.state.agent = init_insurance_orchestrator(
+            checkpointer,
+            resources=resources,
+        )
 
         try:
             yield
@@ -61,7 +64,19 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 from app.modules.product.router import router as product_router
+from app.modules.insurance_plan.router import router as insurance_plan_router
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息
 @app.exception_handler(ApplicationError)
@@ -79,6 +94,7 @@ async def handle_application_error(
 
 # 创建 app 后注册路由
 app.include_router(product_router)
+app.include_router(insurance_plan_router)
 app.include_router(chat_thread_router)
 app.include_router(chat_router)
 

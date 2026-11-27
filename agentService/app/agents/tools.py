@@ -1,6 +1,6 @@
 import json
 import re
-from typing import Any
+from typing import Annotated, Any
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
@@ -10,8 +10,7 @@ from app.infra.database import AsyncSessionFactory
 from app.modules.product.models import Product
 from app.modules.product.service import ProductService
 from langchain.tools import ToolRuntime, tool
-from langchain_core.tools import ToolException
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from app.agents.schemas import InsuranceAgentContext
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
@@ -19,8 +18,34 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanRead,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.product.schemas import CandidateCategories, CandidateLimit, PremiumThreshold
+
+ClauseTopK = Annotated[int, Field(ge=1, le=10)]
+
+
+def emit_additional_info(data: dict[str, Any]) -> None:
+    """在 LangGraph 流式运行上下文内安全推送结构化附加信息。"""
+    if not data:
+        return
+    try:
+        writer = get_stream_writer()
+    except (RuntimeError, KeyError):
+        # 脱离 LangGraph Pregel 流上下文（如直接单测节点或 tool.ainvoke）时跳过推送
+        return
+    writer({"type": "additional_info", "data": data})
+
+
+def flatten_plan_items(plans: list[InsurancePlanRead]) -> list[dict[str, Any]]:
+    """将方案列表展平为前端方案卡片所需的结构化明细列表。"""
+    items: list[dict[str, Any]] = []
+    for plan in plans:
+        for item in plan.items:
+            items.append({
+                **item.model_dump(mode="json"),
+                "plan_id": str(plan.id),
+                "plan_name": plan.plan_name,
+            })
+    return items
 
 @tool
 async def query_candidate_products(
@@ -46,8 +71,11 @@ async def query_candidate_products(
             premium_min,
             limit_per_category
         )
-        # 3.返回给AI，最好把Product处理成json返回
-        return jsonable_encoder(products)
+        # 3.返回给AI并向前端推送候选产品卡片数据
+        encoded = jsonable_encoder(products)
+        if encoded:
+            emit_additional_info({"candidate_products": encoded})
+        return encoded
 
 @tool
 async def save_insurance_plan(
@@ -87,6 +115,10 @@ async def find_insurance_plan(
         plans: list[InsurancePlanRead] = await service.find_plan(
             user_id=runtime.context.user_id
         )
+
+    plan_items = flatten_plan_items(plans)
+    if plan_items:
+        emit_additional_info({"plan_items": plan_items})
 
     return jsonable_encoder(plans)
 
@@ -148,14 +180,15 @@ def _normalize_clause_content(content: str) -> str:
 @tool
 async def query_product_clause(
         query: str,
-        k: int,
         product_id: int,
+        k: ClauseTopK = 5,
 ) -> str:
     """查询指定保险产品的条款内容。
 
     Args:
         query: 需要从保险条款中查询的问题。
         product_id: 保险产品ID。
+        k: 返回最相关的条款父块数量，范围1至10，默认5。
     """
     from app.rag import retriever
 
@@ -176,8 +209,7 @@ async def query_product_clause(
     }
 
     # 把sources写到自定义事件中
-    writer = get_stream_writer()
-    writer({"type": "additional_info", "data": sources})
+    emit_additional_info(sources)
 
     # 以JSON格式返回
     return json.dumps(sources, ensure_ascii=False)
