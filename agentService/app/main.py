@@ -77,6 +77,7 @@ app.add_middleware(
 
 from app.modules.product.router import router as product_router
 from app.modules.insurance_plan.router import router as insurance_plan_router
+from app.modules.human_ticket.router import router as human_ticket_router
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息
 @app.exception_handler(ApplicationError)
@@ -97,6 +98,7 @@ app.include_router(product_router)
 app.include_router(insurance_plan_router)
 app.include_router(chat_thread_router)
 app.include_router(chat_router)
+app.include_router(human_ticket_router)
 
 @app.get("/health", summary="健康检测接口")
 async def health_check() -> dict[str, str]:
