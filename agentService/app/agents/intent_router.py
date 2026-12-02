@@ -3,8 +3,12 @@ from contextlib import AsyncExitStack
 from typing import Literal
 
 from langchain.messages import HumanMessage, SystemMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from app.core.llm import build_chat_model, register_client_cleanup
 from app.agents.schemas import RouteResult
+from app.agents.context_window import (
+    ContextBudgetConfigurationError, ContextBudgetExceededError, estimate_context_tokens,
+)
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -21,6 +25,47 @@ intent只能从以下选项中选择：
 - chitchat：与保险业务无关的普通聊天
 - fallback：无法判断用户意图
 """.strip()
+
+ROUTE_TOOLS = [convert_to_openai_tool(RouteResult)]
+
+
+def _bounded_route_messages(message: str, context: str) -> list:
+    system = SystemMessage(content=SYSTEM_PROMPT)
+    llm = settings.llm
+
+    def build(history):
+        return [HumanMessage(f"历史对话信息：{history}\n用户本轮消息：{message}\n")]
+
+    def count(messages):
+        return estimate_context_tokens(
+            messages, system_message=system, tools=ROUTE_TOOLS,
+            chars_per_token=llm.context_chars_per_token,
+        )
+
+    if count([]) > llm.route_context_tokens:
+        raise ContextBudgetConfigurationError
+    minimal = build("")
+    if count(minimal) > llm.route_context_tokens:
+        raise ContextBudgetExceededError
+    complete = build(context)
+    if count(complete) <= llm.route_context_tokens:
+        return [system, *complete]
+    marker = "（历史上下文已截短）"
+    if count(build(marker)) > llm.route_context_tokens:
+        return [system, *minimal]
+    low, high = 0, len(context)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if count(build(context[:middle] + marker)) <= llm.route_context_tokens:
+            low = middle
+        else:
+            high = middle - 1
+    return [system, *build(context[:low] + marker)]
+
+
+def validate_user_message(message: str) -> None:
+    """Reject impossible user inputs before they enter checkpoint history."""
+    _bounded_route_messages(message, "")
 
 class IntentRouter:
 
@@ -40,14 +85,11 @@ class IntentRouter:
         if social_intent:
             return response_by_social_intent(social_intent) #注意返回的是字符串
 
+        # Budget errors must propagate rather than being disguised as fallback.
+        model_messages = _bounded_route_messages(message, context)
         # 2.非寒暄消息，交给模型识别
         try:
-            result = await self.model.ainvoke(
-                [
-                    SystemMessage(content=SYSTEM_PROMPT),
-                    HumanMessage(f"历史对话信息：{context}\n用户本轮消息：{message}\n"),
-                ]
-            )
+            result = await self.model.ainvoke(model_messages)
             logger.info("模型意图识别完成", route_result=result)
             return result #已经设置模型结构化输出，返回的是RouteResult
         except Exception:

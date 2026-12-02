@@ -1,34 +1,40 @@
-主 Graph 共七个节点：路由节点、闲聊节点、保险方案推荐节点、方案确认节点、理赔节点、人工服务节点、意图识别失败兜底节点。
-其中理赔、人工服务和兜底节点目前只返回固定文案，属于占位实现。
+安心保运行流程（对应当前工作树实现；完整约束见 README.md 与 docs/ 下的说明文档）
 
-路由节点是唯一入口。它先把上一轮的工作流类型和最近一条可展示的 AI 回复拼成上下文，再对当前消息做两级意图识别。
-第一级是规则匹配：用正则完整匹配"你好""谢谢""再见"等简单寒暄，命中后直接在路由节点内返回固定文案并跳到 END，不调用大模型、也不进入闲聊子图，
-从而节省 token。第二级是模型识别：规则未命中时调用大模型并启用结构化输出，得到"意图 + 判断理由"，再通过 Command 跳转到对应节点。
-需要区分的是，只有模型判定为 chitchat 的消息才进入闲聊子图，规则命中的寒暄不会走这一步。
+一、父图与意图路由
+父图 orchestrator.py 共九个节点：route、chitchat、recommendation_plan、retry_recommendation、confirm_plan、claim、human_handoff、confirm_handoff、fallback。START 只进 route；claim 与 fallback 仍返回固定文案，属于占位实现，human_handoff 已是完整的工单流程。
+route 是唯一入口。它先把上一轮工作流类型和最近一条可展示的 AI 回复拼成辅助上下文，再做两级意图识别：正则完整匹配"你好""谢谢""再见"等寒暄时，直接在路由节点返回固定文案并跳到 END，不调用模型、不进闲聊子图、不计闲聊次数；其余消息调用 LLM 的 with_structured_output(RouteResult) 得到 intent + reason，通过 Command(goto=...) 分发。确认卡展示期间用户不点按钮而直接发新消息时，路由节点主动清空残留草稿，避免后续普通咨询重复弹出旧卡片。
 
+二、闲聊子图
+维护连续闲聊计数：上一轮工作流不是 chitchat 时归零，每轮回复后加一，达到 MAX_CHITCHAT_COUNT（默认 5）后不再调用模型，直接返回固定文案引导回保险话题。回复流式生成后合并成一条完整 AIMessage 写回 State，保证历史接口可读。上下文预算按 CHITCHAT_CONTEXT_TOKENS / CHITCHAT_CONTEXT_TURNS 移除最旧的完整对话轮次；当前轮无法容纳时明确报错，不静默截断。
 
-闲聊子图维护一个连续闲聊计数：若上一轮工作流不是 chitchat，计数归零；每轮回复后计数加一，达到阈值（默认 5）后不再调用模型，直接返回固定文案，
-引导用户回到保险话题。系统提示词要求闲聊回复简短自然、不虚构个人经历或实时信息，并自然引导回保险业务。
-子图用流式调用生成回复，再把片段合并成一条完整 AI 消息写回 State，保证历史接口能正确读取。
+三、推荐路径：三个真实 Agent 协作
+recommendation_plan 子图是方案顾问，工具只有 research_products、submit_plan_proposal、find_insurance_plan、find_personal_profile、delete_insurance_plan。顾问不再直接绑定候选产品查询、条款查询或保存工具。
+- research_products 接收 Pydantic 校验的 ResearchRequest，交给只读产品研究员 product_researcher（checkpointer=False，仅 query_candidate_products / query_product_clause，每次从新任务开始）。代码从成功且匹配 tool_call_id 的真实工具结果汇总 EvidenceBundle，校验产品 ID、来源归属、完整 PDF 原文身份和连续逐字引文，并生成 claim_id。
+- 顾问据此提交 PlanProposal（submit_plan_proposal）。代码先做产品、金额、预算分配、版本与 evidence_refs 的确定性校验，再交只读独立复核员 plan_reviewer 对所选主张逐条返回 claim_checks（supported / unsupported / needs_info），结论为 PASS / RETURN / NEED_USER。
+- 只有所选主张全部且恰好被检查、每条均 supported 且无遗留 issues，代码才生成带新 _draft_id 的 pending_plan 草稿与 review_approval 版本封印；封印绑定用户版本、证据版本、提案版本、草稿 ID 及各产物的 SHA-256 指纹。父图随后进入 confirm_plan。
+- 一次研究与一次方案提交必须分开调用，同一条模型消息并行调用两个协作工具会被拒绝。单个需求周期研究最多 3 次，提交/复核最多 3 次，每个专员单次最多 12 次工具调用，超限停止并说明未解决问题。
+用户事实按被保险人写入 case_facts，含逐字 source_quote、真实用户消息的 source_turn、服务端 fact_id 与 confirmed / conflict / superseded 状态。推荐必须指定 insured_subject_id，该对象要有可核实记录和无冲突的已确认年缴预算，否则协作返回 needs_info / NEED_USER 先追问。case_facts 在新研究、用户拒绝返修和协作重置时保留，不替代或截断原始用户原话。
+source_cache 最多 40 条带 chunk_id 与 content_hash 的来源快照。只有 ResearchRequest 显式 reuse_verified_sources=true 并列出 product_ids，且服务端从当前数据库重读块、比较完整 canonical 快照、按文件哈希核对归档 PDF 字节通过后，才能沿用原 source_id；旧 PASS、旧确认草稿和旧卡片不能复用。
 
+四、方案确认（confirm_plan）
+interrupt 放在父图独立节点而非工具内部：工具内 interrupt 恢复时会重放整个 ReAct 循环，导致重复查询和重复生成方案。确认卡片顶层必须原样带回服务端 32 位 draft_id，支持 approve / reject / discard：approve 校验草稿、复核状态、证据封印与产品有效性后写入业务表并推送方案卡片；reject 清空草稿，把原因作为新需求跳回 recommendation_plan 重新研究和复核；discard 直接结束本轮。旧卡片、已完成确认和缺失标识在 SSE 开始前返回 JSON 409 / STALE_PLAN_DECISION。模型只回复"我将重新查询"而未实际调用工具时，retry_recommendation 节点最多补推两次。
+展示确认卡前、恢复确认重放时和正式保存前，父图都重新读取全部证据块并核对原始 PDF 归档与当前活动修订，不受 40 条缓存上限限制；正式保存时产品锁与方案写入位于同一事务。保险方案尚无业务幂等键，业务提交成功但 checkpoint 未写入的故障窗口内重试仍可能重复创建方案。
 
-保险方案推荐节点是最核心的子图，基于 ReAct 模式驱动大模型调用六个工具：查询候选保险产品、生成方案草稿、查询已保存方案、查询个人画像、
-删除方案、查询保险条款。用户画像不需要模型主动查询——在子图首次运行前，before_agent 中间件会自动查询当前用户已保存的画像，
-并以工具消息形式注入上下文，每个会话只注入一次，查询失败则下次重试。
-推荐方案时，模型先参考画像调用候选产品查询工具，再据此搭配保险组合。
-方案不直接写库：模型调用保存工具时只生成一份草稿写入 State（含方案内容和用户 id），父图检测到草稿后进入独立的方案确认节点，
-通过 interrupt 暂停并向用户展示确认卡片。中断特意放在父图独立节点而非工具内部，因为放在工具里 resume 会重放整个 ReAct 循环，
-导致重复查询和重复生成方案。用户拒绝时可填写原因，确认节点将原因作为修改诉求，通过 Command 跳回推荐节点让模型重新生成方案；
-用户同意时才对草稿做校验并写入数据库。恢复中断的同时，后端会向对话历史补写一条用户消息（"确认保存保险方案"或"取消保存保险方案，原因：…"），
-保证模型能看到该诉求、刷新后界面也一致。
+五、人工服务（human_handoff / confirm_handoff）
+子图收集服务类别、具体问题和一个可回拨手机号，其中具体问题和电话必填，姓名、保单号、方便联系时间选填。prepare_handoff_ticket 只生成带 _draft_id 的 pending_handoff 草稿，不写工单表。confirm_handoff 在父图中断，预览中的电话和保单号均已脱敏；确认请求必须带 human_handoff_confirmation 类型和当前 draft_id，过期、已完成和跨流程确认在 SSE 开始前返回 JSON 409。
+确认通过后按 (thread_id, draft_id) 唯一键幂等创建状态为 open 的工单，覆盖业务提交成功但 checkpoint 未写入的重放。客服通过 /operator 工作台和 OPERATOR_API_TOKEN（未配置时客服 API 返回 503）查看完整联系方式、人工拨号并记录联系结果：未接通或仍需跟进保持 in_progress，用户撤回 withdrawn，问题解决 resolved，需要客服代表 pending_representative（只进入待接手队列）。状态变化与联系记录在同一事务提交，时间线可回看；旧的笼统"关闭工单"操作已移除。普通用户 GET 接口按用户归属查询，联系方式和保单号仍脱敏。系统不自动外呼、不发送通知、不保证回电时限。
 
-用户询问保险条款时，模型先确定具体产品（条款检索工具强制要求 product_id 参数），再调用检索工具。
-检索限定在指定产品范围内：由问题生成稠密向量做语义检索，同时生成稀疏向量做 BM25 关键词检索，两路召回共 10 个子块；
-随后调用 DashScope 语义重排模型排序，取前 k 个；再按 parent_id 去重，回到 PostgreSQL 查询父块全文，按召回顺序组装。
-工具层为每块编号（ref-001、ref-002…），将内容和来源信息一并交给大模型；系统提示词强制要求模型在每个事实陈述后紧跟引用标记，
-且每轮必须重新检索，禁止复用历史引用。
+六、条款检索与引用
+检索限定在指定 product_id 范围内：稠密向量与 BM25 稀疏向量两路召回，DashScope 语义重排后按 parent_id 去重，回 PostgreSQL 取权威父块。默认导入用 pypdf 7.0.1 按物理页逐页提取原文，每页一个父块、页内切分子块；来源带 PDF 文件 SHA-256、从 1 开始的物理页号、页文本 SHA-256，以及 pdf_text_v1 / pypdf:7.0.1 身份。活动修订由 PostgreSQL 指针控制，发布前核验原文页清单与新向量数量，失败保留旧活动版本。加密 PDF、任一空文本页或提取 warning 均拒绝发布，当前没有 OCR 兜底。
+工具层用 UUID 十进制前缀生成 ref-纯数字 编号，推送前还会校验归档 PDF 字节；缺少完整新原文身份的旧引用仅供历史查看，不能支持新的研究、复核、复用或确认。引用有两条出口：工具与确认节点内 get_stream_writer() 写 custom 事件 → astream(stream_mode=["messages","custom"], subgraphs=True) 捕获 → SSE additional_info → 前端渲染可点击角标；流结束后按本轮最终 AIMessage.id 写入 State.additional_info → checkpointer 落库 → 历史接口按消息 id 恢复。前端只把能匹配来源字典的 [ref-xxx] 渲染为角标，未匹配则原样显示文本。
 
-引用结果有两条出口：一条通过 stream writer 写成自定义事件，经后端转换为 SSE 推送前端，
-前端把回答中的 [ref-001] 渲染为可点击角标并展示来源条款；
-另一条在流结束后由后端按最终 AI 消息的 id 写入 State 的 additional_info 字段，由 checkpointer 持久化到 PostgreSQL，
-刷新页面后仍能通过历史接口按消息 id 恢复引用。流式通道负责实时展示，State 通道负责持久化，两者职责分离、互不替代。
+七、上下文预算与流式通道
+checkpoint 保存完整会话，模型输入预算只作用于每次调用的临时视图，不删除历史消息、消息 ID、引用映射或待确认草稿。ROUTE_CONTEXT_TOKENS、CHITCHAT_CONTEXT_TOKENS、ADVISOR_CONTEXT_TOKENS、HANDOFF_CONTEXT_TOKENS 分别约束四个入口，按 CONTEXT_CHARS_PER_TOKEN 估算，系统提示、工具定义和结构化输出 schema 一并计入；超限时明确报错，不靠截断当前用户需求凑预算。专员不截断当前任务和证据，超过 ADVISOR_CONTEXT_TOKENS 直接失败。顾问额外看到带来源的 case_facts 数据视图，该视图计入预算且不具有指令权限。
+SSE 双通道：message 回答文本 + additional_info（条款引用来源、candidate_products、plan_items、handoff_ticket、workflow_stage），另有 interrupt 确认卡片、error、done、15 秒心跳与断连兜底持久化。workflow_stage 只发送公开阶段（research / planning / review / revision / awaiting_confirmation / needs_info / stopped），不发送隐藏推理；专员运行带 insurance_internal 标签，公开 token 流据此过滤，历史接口过滤 context_internal 控制消息。
+
+八、并发一致性
+每个聊天请求持有一个 PostgreSQL session 级 advisory lock，跨 worker 互斥同一会话的并发写入；锁使用独立连接，长 SSE 请求不占用业务连接池；请求取消时通过 CancelScope(shield=True) 保证锁会话正常关闭；会话删除在 checkpointer 事务内 SELECT ... FOR UPDATE + adelete_thread + 删除业务行，保证原子性。前端切换会话或主动停止时用 AbortController 中止在途请求。
+
+九、模型通道
+生成类模型共七个使用点，各自用独立的 *_PROVIDER 指定 ollama 或 dashscope，没有全局开关；build_chat_model() 收到空值直接报错，避免漏配节点静默走成别的厂商。七个点分别是意图路由、方案顾问、转人工收集、只读产品研究员、只读独立复核员、闲聊和回答质量评测脚本。生成模型名按通道共享 OLLAMA_MODEL / DASHSCOPE_CHAT_MODEL。
+Embedding 由 EMBEDDING_PROVIDER 单独决定：ollama 走 OllamaEmbeddings（本机模型名 qwen3-embedding8:latest，即 Qwen3-Embedding-8B，4096 维；名字必须与 Ollama /api/tags 的 name 一致），dashscope 走 DashScopeEmbeddings（text-embedding-v3，1024 维）。切换通道必须同步改 EMBEDDING_MODEL 与 EMBEDDING_DIM，并通过 MILVUS_COLLECTION_NAME 指向对应维度的集合（本机 4096 维空集合为 insurance_qwen3_embedding_v1），再从 PDF 重新导入；新旧向量不能混用，维度不同的集合不能复用。Rerank 由 Milvus 服务端提供，不随这些开关变化。

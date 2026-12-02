@@ -1,9 +1,11 @@
+import asyncio
 import json
-import re
 from typing import Annotated, Any
+from uuid import uuid4
 from langgraph.config import get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import ToolException
 from fastapi.encoders import jsonable_encoder
 
 from app.infra.database import AsyncSessionFactory
@@ -11,16 +13,39 @@ from app.modules.product.models import Product
 from app.modules.product.service import ProductService
 from langchain.tools import ToolRuntime, tool
 from pydantic import Field, ValidationError
-from app.agents.schemas import InsuranceAgentContext
+from app.agents.schemas import HandoffDraftRequest, InsuranceAgentContext
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
     InsurancePlanCreate,
     InsurancePlanRead,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.product.schemas import CandidateCategories, CandidateLimit, PremiumThreshold
+from app.agents.evidence import source_snapshot, require_original_source
 
 ClauseTopK = Annotated[int, Field(ge=1, le=10)]
+
+
+@tool
+async def prepare_handoff_ticket(
+    request: HandoffDraftRequest,
+    runtime: ToolRuntime[InsuranceAgentContext],
+) -> Command:
+    """收集转人工原因和用户自愿提供的联系方式后生成工单草稿，等待用户确认。
+
+    只收集用户提供的事实，不编造联系资料；本工具不创建正式工单或安排人工接入。
+    """
+    request = HandoffDraftRequest.model_validate(request)
+    draft = request.model_dump(mode="json")
+    draft["_draft_id"] = uuid4().hex
+    return Command(update={
+        "pending_handoff": draft,
+        "messages": [ToolMessage(
+            content="人工服务工单草稿已生成，请等待用户确认；尚未提交正式工单。",
+            tool_call_id=runtime.tool_call_id,
+        )],
+    })
 
 
 def emit_additional_info(data: dict[str, Any]) -> None:
@@ -88,10 +113,19 @@ async def save_insurance_plan(
     本工具不会立即写库，父图会暂停并向用户展示确认卡片。
     """
 
-    # 产品合法性由父图确认节点在真正写库时校验；此处只负责生成草稿。
+    # 确认卡片只能展示按产品 ID 查到的权威名称和险种，不能信任模型自行配对。
+    try:
+        async with AsyncSessionFactory() as session:
+            plan = await InsurancePlanService(session).prepare_draft(plan)
+    except InvalidPlanProductsError as error:
+        raise ToolException(str(error)) from error
+
+    draft = plan.model_dump(mode="json")
+    # 身份在模型参数校验完成后由服务端生成，模型不能指定或复用它。
+    draft["_draft_id"] = uuid4().hex
     return Command(
         update={
-            "pending_plan": plan.model_dump(mode="json"),
+            "pending_plan": draft,
             "messages": [
                 ToolMessage(
                     content="方案草稿已生成，已提交用户确认，等待确认结果。",
@@ -167,16 +201,6 @@ async def delete_insurance_plan(
     return {**jsonable_encoder(result), "message": message}
 
 
-# MinerU 解析 PDF 时把脚注编号转成 <sup>N</sup>，前端轻量 Markdown
-# 渲染器不解析 HTML，会原样显示标签；在返回前转成可读的脚注文本。
-_SUP_TAG_PATTERN = re.compile(r"<\s*sup\s*>\s*(\d+)\s*<\s*/\s*sup\s*>", re.IGNORECASE)
-
-
-def _normalize_clause_content(content: str) -> str:
-    """把条款文本里的脚注 HTML 标签转成「（注N）」。"""
-    return _SUP_TAG_PATTERN.sub(r"（注\1）", content)
-
-
 @tool
 async def query_product_clause(
         query: str,
@@ -191,22 +215,38 @@ async def query_product_clause(
         k: 返回最相关的条款父块数量，范围1至10，默认5。
     """
     from app.rag import retriever
+    from app.agents.source_reuse import archived_pdf_path
 
     chunks = await retriever.retrieve(query, k, product_id)
     if not chunks:
         return "没有查询到相关保险条款。"
 
+    # 每次检索独立命名，防止同一轮多产品查询覆盖前一次的引用。
+    # UUID 使用十进制表示，继续兼容前端 ref-纯数字 的引用解析。
+    reference_prefix = uuid4().int
     # 把model转换字典数据
-    sources = {
-        # 给文档编号，最终格式 {"ref-001": {"content": ""}}
-        f"ref-{i:03d}": {
-            "product_id": chunk.product_id,
-            "clause_name": chunk.clause_name,
-            "section_path": chunk.section_path,
-            "content": _normalize_clause_content(chunk.content),
-        }
-        for i, chunk in enumerate(chunks, start=1)
-    }
+    sources = {}
+    for i, chunk in enumerate(chunks, start=1):
+        try:
+            snapshot = require_original_source(source_snapshot(chunk))
+        except (ValueError, TypeError):
+            # Legacy/corrupt sources must not become normal citation events
+            # before the researcher gets a chance to validate them.
+            continue
+        sources[f"ref-{reference_prefix}{i:03d}"] = snapshot
+    # Ordinary clause questions may never enter plan confirmation. Check the
+    # original archive here as well, before either the model or UI sees a ref.
+    available_hashes = set()
+    for digest in dict.fromkeys(source["source_sha256"] for source in sources.values()):
+        try:
+            await asyncio.to_thread(archived_pdf_path, digest)
+        except (OSError, ValueError):
+            continue
+        available_hashes.add(digest)
+    sources = {reference: source for reference, source in sources.items()
+               if source["source_sha256"] in available_hashes}
+    if not sources:
+        return "没有查询到具有已核验 PDF 原文定位的相关保险条款，请重新导入条款。"
 
     # 把sources写到自定义事件中
     emit_additional_info(sources)
@@ -225,7 +265,7 @@ def _validation_error_message(error: ValidationError) -> str:
 
 for _tool in (
     query_candidate_products, save_insurance_plan, find_insurance_plan, find_personal_profile,
-    delete_insurance_plan, query_product_clause,
+    delete_insurance_plan, query_product_clause, prepare_handoff_ticket,
 ):
     _tool.handle_validation_error = _validation_error_message
 

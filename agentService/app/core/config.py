@@ -1,6 +1,5 @@
 from pathlib import Path
-
-from pydantic import Field, computed_field, PostgresDsn
+from pydantic import Field, SecretStr, computed_field, PostgresDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 以当前文件为基准，找向上2级的父目录，也就是项目的根目录
@@ -20,6 +19,12 @@ class AppSettings(EnvSettings):
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8001)
     debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启FastAPI的DEBUG模式")
+
+
+class OperatorSettings(EnvSettings):
+    """Shared bearer credential for the small demo operator console."""
+
+    api_token: SecretStr | None = Field(alias="OPERATOR_API_TOKEN", default=None)
 
 class DatabaseSettings(EnvSettings):
     """数据库相关设置"""
@@ -56,31 +61,34 @@ class DatabaseSettings(EnvSettings):
         return self.build_url("postgresql")
 
 class DashScopeSettings(EnvSettings):
-    """百炼服务凭据：不随 CHAT_PROVIDER 切换。
+    """百炼服务凭据：只有选择 dashscope 通道的使用点才需要。
 
-    知识库向量化（rag/vector_store.py）始终用这里的 api_key；
-    语义重排由 Milvus 服务端通过 MILVUS_DASHSCOPE_API_KEY 环境变量提供凭据，与这里的 key 无关。
+    生成类模型与 Embedding 的 dashscope 分支使用这里的 api_key / base_url；
+    语义重排由 Milvus 服务端通过 MILVUS_DASHSCOPE_API_KEY 单独提供凭据。
+    纯 ollama 部署下这两项可以留空，应用仍能启动。
     """
-    api_key: str = Field(alias="DASHSCOPE_API_KEY")
-    base_url: str = Field(alias="DASHSCOPE_BASE_URL")
+    api_key: str | None = Field(alias="DASHSCOPE_API_KEY", default=None)
+    base_url: str = Field(
+        alias="DASHSCOPE_BASE_URL",
+        default="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    )
 
 
 class LLMSettings(EnvSettings):
-    """生成类模型配置：由 CHAT_PROVIDER 单开关决定走哪条通道。
+    """生成类模型配置：每个使用点各自指定通道，没有全局开关。
 
-    覆盖范围：意图识别 / 保险顾问 / 闲聊 / 条款 Markdown 整理。
-    不包含 Embedding 与 Rerank，二者固定走百炼。
-    两条通道的参数分开存放，切换时只改 provider，模型名不会互相串。
+    覆盖：意图识别 / 方案顾问 / 转人工收集 / 产品研究员 / 方案复核员 /
+    闲聊 / 回答质量评测。
+    Embedding 由 RAGSettings 的 EMBEDDING_PROVIDER 单独控制，Rerank 在 Milvus 服务端。
+    两条通道的模型名按通道共享，切换单个节点只改对应的 *_PROVIDER。
     """
-    # 全局通道开关：ollama（205 服务器经隧道映射）| dashscope（阿里百炼）
-    # 下面四个节点级开关留空时跟随此值；填值则本节点单独走指定通道。
-    provider: str = Field(alias="CHAT_PROVIDER", default="dashscope")
-
-    # 节点级通道覆盖：None = 跟随 provider；否则为 ollama / dashscope
-    route_provider: str | None = Field(alias="ROUTE_PROVIDER", default=None)
-    advisor_provider: str | None = Field(alias="ADVISOR_PROVIDER", default=None)
-    chitchat_provider: str | None = Field(alias="CHITCHAT_PROVIDER", default=None)
-    clause_provider: str | None = Field(alias="CLAUSE_PROVIDER", default=None)
+    route_provider: str = Field(alias="ROUTE_PROVIDER", default="ollama")
+    advisor_provider: str = Field(alias="ADVISOR_PROVIDER", default="ollama")
+    handoff_provider: str = Field(alias="HANDOFF_PROVIDER", default="ollama")
+    researcher_provider: str = Field(alias="RESEARCHER_PROVIDER", default="ollama")
+    reviewer_provider: str = Field(alias="REVIEWER_PROVIDER", default="ollama")
+    chitchat_provider: str = Field(alias="CHITCHAT_PROVIDER", default="ollama")
+    evaluation_provider: str = Field(alias="EVALUATION_PROVIDER", default="ollama")
 
     # 通道 A：原生 Ollama
     ollama_model: str = Field(alias="OLLAMA_MODEL", default="qwen3.8")
@@ -94,6 +102,15 @@ class LLMSettings(EnvSettings):
     )
 
     max_chitchat_count: int = Field(alias="MAX_CHITCHAT_COUNT", default=5)
+    # Approximate total input budgets (system prompt and tool schemas included).
+    # Leave room for model output and provider-specific tokenization overhead.
+    route_context_tokens: int = Field(alias="ROUTE_CONTEXT_TOKENS", default=8192, ge=1024)
+    chitchat_context_tokens: int = Field(alias="CHITCHAT_CONTEXT_TOKENS", default=4096, ge=256)
+    chitchat_context_turns: int = Field(alias="CHITCHAT_CONTEXT_TURNS", default=6, ge=1)
+    advisor_context_tokens: int = Field(alias="ADVISOR_CONTEXT_TOKENS", default=32768, ge=1024)
+    advisor_tool_history_turns: int = Field(alias="ADVISOR_TOOL_HISTORY_TURNS", default=2, ge=1)
+    handoff_context_tokens: int = Field(alias="HANDOFF_CONTEXT_TOKENS", default=12288, ge=1024)
+    context_chars_per_token: float = Field(alias="CONTEXT_CHARS_PER_TOKEN", default=1.0, gt=0, le=4)
 
 
 class LoggingSettings(EnvSettings):
@@ -102,19 +119,24 @@ class LoggingSettings(EnvSettings):
 
 class RAGSettings(EnvSettings):
     """RAG相关配置"""
-    mineru_token: str = Field(alias="MINERU_TOKEN")
     milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)
-    embedding_model: str = Field(alias="EMBEDDING_MODEL")
+    milvus_collection_name: str = Field(
+        alias="MILVUS_COLLECTION_NAME", default="insurance_collection",
+        min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
+    )
+    embedding_provider: str = Field(alias="EMBEDDING_PROVIDER", default="ollama")
+    # 当前通道下的向量模型名；切换 provider 时必须同步改成该通道的模型名。
+    # 必须与 Ollama /api/tags 的 name 一致：本机 GGUF 导入名为 qwen3-embedding8:latest，
+    # 标准官方标签为 qwen3-embedding:8b（均 4096 维）；dashscope 用 text-embedding-v3（1024 维）。
+    embedding_model: str = Field(alias="EMBEDDING_MODEL", default="qwen3-embedding8:latest")
+    # 稠密向量维度，用于评测元数据与配置核对。Milvus collection 的 dim 在首次建表时固定，
+    # 切换 provider 后必须重建 collection 并从 PDF 重新导入，不能与旧向量混用。
+    embedding_dim: int = Field(alias="EMBEDDING_DIM", default=4096, ge=32, le=8192)
     reranker_model: str = Field(alias="RERANKER_MODEL")
     cache_dir: Path = Field(
         alias="RAG_CACHE_DIR", default=APP_ROOT / "data" / "cache" / "rag"
     )
-    parse_timeout: int = Field(alias="RAG_PARSE_TIMEOUT", default=900, gt=0)
-    optimization_max_tokens: int = Field(
-        alias="RAG_OPTIMIZATION_MAX_TOKENS", default=65_536, ge=1024
-    )
-
     @computed_field
     @property
     def milvus_url(self) -> str:
@@ -122,6 +144,7 @@ class RAGSettings(EnvSettings):
 
 class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
+    operator: OperatorSettings = Field(default_factory=OperatorSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     dashscope: DashScopeSettings = Field(default_factory=DashScopeSettings)  
     llm: LLMSettings = Field(default_factory=LLMSettings)

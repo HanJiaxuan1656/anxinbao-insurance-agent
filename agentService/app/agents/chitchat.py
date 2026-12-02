@@ -4,13 +4,12 @@ from typing import NotRequired
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
-    BaseMessage,
-    HumanMessage,
     SystemMessage,
 )
 from langgraph.graph import StateGraph
 from app.core.llm import build_chat_model, register_client_cleanup
 from app.agents.schemas import InsuranceAgentState
+from app.agents.context_window import build_chitchat_messages
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -62,7 +61,12 @@ class ChitchatAgent:
 
         # 过滤工具调用链与空消息，避免未绑定 tools 的闲聊模型收到 tool_calls/ToolMessage 报错；
         # 用 astream 而非 ainvoke：astream 才能产出 chunk 供前端流式接收。
-        dialogue_messages = _plain_dialogue_messages(state["messages"])
+        dialogue_messages = build_chitchat_messages(
+            state["messages"], system_message=SystemMessage(content=SYSTEM_MESSAGE),
+            max_tokens=settings.llm.chitchat_context_tokens,
+            max_turns=settings.llm.chitchat_context_turns,
+            chars_per_token=settings.llm.context_chars_per_token,
+        )
         merged: AIMessageChunk | None = None
         async for chunk in self.model.astream(
             [SystemMessage(content=SYSTEM_MESSAGE), *dialogue_messages]
@@ -88,16 +92,6 @@ class ChitchatAgent:
 
         # 使用父Graph提供的Checkpointer，保存子图私有状态
         return builder.compile(checkpointer=True)
-
-
-def _plain_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """仅保留纯文本对话消息，过滤推荐分支残留的工具调用与工具结果。"""
-    return [
-        message
-        for message in messages
-        if isinstance(message, HumanMessage)
-        or (isinstance(message, AIMessage) and not message.tool_calls and message.text)
-    ]
 
 
 def init_chitchat_agent(*, resources: AsyncExitStack | None = None):

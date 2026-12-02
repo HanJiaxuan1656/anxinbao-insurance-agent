@@ -1,12 +1,14 @@
 """生成类模型的统一入口。
 
 本项目的模型分两类：
-1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 条款整理，
-   可在 205 本机 Ollama 与阿里百炼之间自由切换：全局改 CHAT_PROVIDER，
-   单个节点改 ROUTE_PROVIDER / ADVISOR_PROVIDER / CHITCHAT_PROVIDER /
-   CLAUSE_PROVIDER（留空则跟随全局）。
-2. 检索类（不在本模块）：Embedding、Rerank，固定走百炼，
-   见 app/rag/vector_store.py、app/rag/retriever.py。
+1. 生成类（本模块负责）：意图识别 / 方案顾问 / 转人工收集 / 产品研究员 /
+   方案复核员 / 闲聊 / 回答质量评测。每个使用点通过独立的
+   *_PROVIDER 显式指定通道，没有全局开关：
+   ROUTE_PROVIDER、ADVISOR_PROVIDER、HANDOFF_PROVIDER、
+   RESEARCHER_PROVIDER、REVIEWER_PROVIDER、CHITCHAT_PROVIDER、
+   EVALUATION_PROVIDER。
+2. 检索类（不在本模块）：Embedding 由 app/rag/vector_store.py 按
+   EMBEDDING_PROVIDER 构造；Rerank 由 Milvus 服务端提供。
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import AIMessage
 
 from app.core.config import settings
 
@@ -24,19 +25,25 @@ def build_chat_model(
     provider: str | None = None,
     *,
     max_tokens: int | None = None,
+    max_retries: int | None = None,
 ):
-    """构造生成类模型，通道由 provider 或全局 CHAT_PROVIDER 决定。
+    """构造生成类模型，通道由调用点显式传入的 provider 决定。
 
-    provider 为 None 或空字符串时回退到全局 settings.llm.provider，供四个节点
-    分别指定自己的通道（Ollama / 百炼）；.env 里留空即解析为空字符串。
-    传值时只影响本次构造。
+    没有全局回退：provider 为 None 或空字符串时直接报错，避免漏配的
+    节点静默走成别的厂商。每个使用点在 config.LLMSettings 里有独立字段。
 
     max_tokens 仅 RAG 条款整理会传：整篇 PDF 转 Markdown 需要大输出预算。
-    其余三个节点不传，使用模型默认输出长度。
+    其余节点不传，使用模型默认输出长度。
+
+    max_retries 可限制 OpenAI 兼容端点的 SDK 自动重试次数；受控评测传 0，
+    确保每题最多发起一次供应商请求。
     """
     llm = settings.llm
-    # .env 里留空写成 "KEY=" 会得到空字符串，与 None 同样视为跟随全局
-    chosen = provider.strip() if provider and provider.strip() else llm.provider
+    chosen = provider.strip() if isinstance(provider, str) else ""
+    if not chosen:
+        raise ValueError(
+            "生成类模型通道未配置：每个使用点必须显式传入对应的 *_PROVIDER"
+        )
 
     if chosen == "ollama":
         # 通道 A：原生 Ollama。
@@ -59,6 +66,10 @@ def build_chat_model(
     elif chosen == "dashscope":
         # 通道 B：百炼 OpenAI 兼容端点。
         # 显式 model_provider="deepseek" 锁定原来的行为，不依赖名字推断。
+        if not settings.dashscope.api_key or not settings.dashscope.base_url:
+            raise ValueError(
+                "dashscope 通道需要 DASHSCOPE_API_KEY 与 DASHSCOPE_BASE_URL"
+            )
         kwargs = {
             "model": llm.dashscope_chat_model,
             "model_provider": "deepseek",
@@ -67,6 +78,10 @@ def build_chat_model(
             # 百炼专用：关闭思考。原生 Ollama 不认识该字段，故只在此分支传。
             "extra_body": {"thinking": {"type": "disabled"}},
         }
+        if max_retries is not None:
+            if type(max_retries) is not int or max_retries < 0:
+                raise ValueError("max_retries must be a nonnegative integer")
+            kwargs["max_retries"] = max_retries
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
@@ -77,17 +92,6 @@ def build_chat_model(
         )
 
     return init_chat_model(**kwargs)
-
-
-def finish_reason_of(response: AIMessage) -> str | None:
-    """
-    "本次生成是否正常结束"的字段。
-    百炼(OpenAI 兼容)在 response_metadata 里放 finish_reason；
-    原生 Ollama 放 done_reason。两条通道取值统一后，
-    pipeline.py 用 == "stop" 判断整篇条款是否完整才不会误判。
-    """
-    metadata = response.response_metadata or {}
-    return metadata.get("finish_reason") or metadata.get("done_reason")
 
 
 def register_client_cleanup(model: Any, resources: AsyncExitStack | None) -> None:

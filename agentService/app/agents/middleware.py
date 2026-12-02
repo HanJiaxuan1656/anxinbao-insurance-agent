@@ -10,11 +10,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.runtime import Runtime
 
 from app.agents.schemas import InsuranceAgentContext
+from app.agents.contracts import CollaborationState
 from app.infra.database import AsyncSessionFactory
 from app.modules.insurance_plan.service import InsurancePlanService
 
 
-class InsuranceAdvisorState(AgentState):
+class InsuranceAdvisorState(AgentState, CollaborationState):
     personal_profile_checked: NotRequired[bool]
     pending_plan: NotRequired[dict[str, Any] | None]
 

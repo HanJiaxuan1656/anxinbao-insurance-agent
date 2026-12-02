@@ -28,5 +28,5 @@ langgraph-checkpoint-postgres==3.2.0
 
 # RAG & Providers
 pymilvus==3.0.3
-mineru-open-sdk==0.2.5
+pypdf[fonts]==7.0.1
 dashscope==2.0.4
