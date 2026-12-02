@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { API_BASE } from './api';
 
 interface MarkdownMessageProps {
   content: string;
@@ -254,7 +253,13 @@ function renderInline(
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
     if (link) {
       const resolvedHref = resolveDownloadUrl(link[2]);
-      if (isSafeHref(resolvedHref)) {
+      if (resolvedHref === CLAIM_FORM_UNAVAILABLE) {
+        nodes.push(
+          <span key={match.index}>
+            {resolveDownloadUrl(link[1])}（理赔申请表下载功能尚未接入）
+          </span>,
+        );
+      } else if (isSafeHref(resolvedHref)) {
         nodes.push(
           <a key={match.index} href={resolvedHref} target="_blank" rel="noreferrer">
             {resolveDownloadUrl(link[1])}
@@ -297,12 +302,12 @@ function renderInline(
 
 function resolveDownloadUrl(content: string): string {
   return content
-    .replace(/\\?\{\s*\\?\{\s*download_(?:url|uri)\s*\\?\}\s*\\?\}/g, CLAIM_FORM_DOWNLOAD_URL)
-    .replace(/\\?\{\s*download_(?:url|uri)\s*\\?\}/g, CLAIM_FORM_DOWNLOAD_URL)
-    .replace(/%7Bdownload_(?:url|uri)%7D/gi, CLAIM_FORM_DOWNLOAD_URL);
+    .replace(/\\?\{\s*\\?\{\s*download_(?:url|uri)\s*\\?\}\s*\\?\}/g, CLAIM_FORM_UNAVAILABLE)
+    .replace(/\\?\{\s*download_(?:url|uri)\s*\\?\}/g, CLAIM_FORM_UNAVAILABLE)
+    .replace(/%7Bdownload_(?:url|uri)%7D/gi, CLAIM_FORM_UNAVAILABLE);
 }
 
-const CLAIM_FORM_DOWNLOAD_URL = `${API_BASE}/claim-guides/application-form`;
+const CLAIM_FORM_UNAVAILABLE = '__claim_form_download_unavailable__';
 
 function isSafeHref(href: string): boolean {
   const trimmed = href.trim();

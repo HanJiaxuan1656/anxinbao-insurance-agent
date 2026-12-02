@@ -298,21 +298,26 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_agent_model_clients_close_after_normal_use_and_build_failure(self):
-        from app.agents import insurance_advisor
+        from app.agents import insurance_advisor, specialists
 
         for fail_build in (False, True):
             with self.subTest(fail_build=fail_build):
                 closed = []
 
-                async def close_async():
-                    closed.append("async")
+                def new_model(name):
+                    async def close_async():
+                        closed.append(f"{name}:async")
 
-                model = SimpleNamespace(
-                    root_client=SimpleNamespace(close=lambda: closed.append("sync")),
-                    root_async_client=SimpleNamespace(close=close_async),
-                )
+                    return SimpleNamespace(
+                        root_client=SimpleNamespace(close=lambda: closed.append(f"{name}:sync")),
+                        root_async_client=SimpleNamespace(close=close_async),
+                    )
+
+                fake_node = lambda state: state
                 with (
-                    patch.object(insurance_advisor, "build_chat_model", return_value=model),
+                    patch.object(insurance_advisor, "build_chat_model", return_value=new_model("advisor")),
+                    patch.object(specialists, "build_chat_model", side_effect=[new_model("researcher"), new_model("reviewer")]),
+                    patch.object(specialists, "create_agent", return_value=fake_node),
                     patch.object(insurance_advisor, "create_agent",
                                  side_effect=RuntimeError("build failed") if fail_build else None),
                     patch.object(insurance_advisor, "logger"),
@@ -325,10 +330,14 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                             raise
                     else:
                         self.assertFalse(fail_build)
-                self.assertEqual(closed, ["async", "sync"])
+                self.assertEqual(closed, [
+                    "reviewer:async", "reviewer:sync",
+                    "researcher:async", "researcher:sync",
+                    "advisor:async", "advisor:sync",
+                ])
 
     async def test_orchestrator_closes_route_chitchat_and_advisor_clients(self):
-        from app.agents import chitchat, insurance_advisor, intent_router, orchestrator
+        from app.agents import chitchat, insurance_advisor, intent_router, orchestrator, specialists
 
         closed = []
 
@@ -347,7 +356,9 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(intent_router, "build_chat_model", return_value=new_model("route")),
             patch.object(chitchat, "build_chat_model", return_value=new_model("chitchat")),
-            patch.object(insurance_advisor, "build_chat_model", return_value=new_model("advisor")),
+            patch.object(insurance_advisor, "build_chat_model", side_effect=[new_model("advisor"), new_model("handoff")]),
+            patch.object(specialists, "build_chat_model", side_effect=[new_model("researcher"), new_model("reviewer")]),
+            patch.object(specialists, "create_agent", return_value=fake_node),
             patch.object(insurance_advisor, "create_agent", return_value=fake_node),
             patch.object(chitchat.ChitchatAgent, "build", return_value=fake_node),
             patch.object(orchestrator.StateGraph, "compile", return_value=object()),
@@ -365,8 +376,12 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                 "route:sync", "route:async",
                 "chitchat:sync", "chitchat:async",
                 "advisor:sync", "advisor:async",
+                "handoff:sync", "handoff:async",
+                "researcher:sync", "researcher:async",
+                "reviewer:sync", "reviewer:async",
             },
         )
+        self.assertEqual(len(closed), 12, "each of six model clients must be closed exactly once")
 
 
 if __name__ == "__main__":

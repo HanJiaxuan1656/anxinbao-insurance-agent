@@ -140,12 +140,90 @@ class VectorStoreTests(unittest.IsolatedAsyncioTestCase):
                 "app.core.config",
                 settings=types.SimpleNamespace(
                     rag=types.SimpleNamespace(
-                        embedding_model="fake", milvus_url="http://offline"
+                        embedding_provider="dashscope",
+                        embedding_model="fake", milvus_url="http://offline",
+                        milvus_collection_name="offline_embedding_v2",
                     ),
                     dashscope=types.SimpleNamespace(api_key="offline-test"),
                 ),
             ),
         }
+
+    def test_embedding_factory_selects_configured_provider(self):
+        ollama_embeddings = Mock()
+        dashscope_embeddings = Mock()
+        base = self.dependencies()
+        base["langchain_community.embeddings"] = fake_module(
+            "langchain_community.embeddings", DashScopeEmbeddings=dashscope_embeddings
+        )
+        base["langchain_ollama"] = fake_module(
+            "langchain_ollama", OllamaEmbeddings=ollama_embeddings
+        )
+        rag_settings = types.SimpleNamespace(
+            embedding_provider="dashscope",
+            embedding_model="text-embedding-v3",
+            milvus_url="http://offline",
+        )
+        base["app.core.config"] = fake_module(
+            "app.core.config",
+            settings=types.SimpleNamespace(
+                rag=rag_settings,
+                llm=types.SimpleNamespace(ollama_base_url="http://offline:11434"),
+                dashscope=types.SimpleNamespace(api_key="offline-test"),
+            ),
+        )
+        with load_source("offline_embedding", "app/rag/vector_store.py", base) as module:
+            module.build_embeddings()
+            dashscope_embeddings.assert_called_once_with(
+                model="text-embedding-v3", dashscope_api_key="offline-test"
+            )
+
+            rag_settings.embedding_provider = "ollama"
+            rag_settings.embedding_model = "qwen3-embedding:8b"
+            module.build_embeddings()
+            ollama_embeddings.assert_called_once_with(
+                model="qwen3-embedding:8b", base_url="http://offline:11434"
+            )
+
+            rag_settings.embedding_provider = "unknown"
+            with self.assertRaises(ValueError):
+                module.build_embeddings()
+
+    async def test_factory_uses_configured_collection_in_both_modes(self):
+        for read_only in (False, True):
+            with self.subTest(read_only=read_only):
+                with load_source(
+                    "offline_vector", "app/rag/vector_store.py", self.dependencies(),
+                ) as module:
+                    async with module.open_vector_store(read_only=read_only) as store:
+                        self.assertEqual(
+                            store.options["collection_name"], "offline_embedding_v2"
+                        )
+
+    async def test_embedding_clients_are_closed_on_exit(self):
+        closed = []
+
+        class SyncClient:
+            def close(self):
+                closed.append("embedding_sync")
+
+        class AsyncClient:
+            async def close(self):
+                closed.append("embedding_async")
+
+        embedding = types.SimpleNamespace(
+            _client=SyncClient(), _async_client=AsyncClient(),
+        )
+        deps = self.dependencies()
+        deps["langchain_community.embeddings"] = fake_module(
+            "langchain_community.embeddings",
+            DashScopeEmbeddings=Mock(return_value=embedding),
+        )
+        with load_source("offline_vector_embedding_close", "app/rag/vector_store.py", deps) as module:
+            async with module.open_vector_store():
+                pass
+        self.assertIn("embedding_sync", closed)
+        self.assertIn("embedding_async", closed)
 
     async def test_partial_sdk_initialization_closes_both_clients(self):
         with load_source(
@@ -181,7 +259,7 @@ class VectorStoreTests(unittest.IsolatedAsyncioTestCase):
 class RetrieverTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_created_after_api_start_refreshes_schema(self):
         state = {"exists": False, "indexes_ready": False}
-        parent = types.SimpleNamespace(id="parent-1")
+        parent = types.SimpleNamespace(id="parent-1", product_id=1)
 
         class Session:
             async def __aenter__(self):
@@ -191,7 +269,8 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
                 pass
 
         repository = types.SimpleNamespace(
-            list_by_ids=AsyncMock(return_value=[parent])
+            list_active_parent_ids=AsyncMock(return_value=["parent-1"]),
+            list_current_by_ids=AsyncMock(return_value=[parent]),
         )
         dependencies = {
             "langchain_milvus": fake_module("langchain_milvus", Milvus=object),
@@ -244,15 +323,18 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             store.asimilarity_search.assert_not_awaited()
             state["indexes_ready"] = True
             self.assertEqual(await retriever.retrieve("question", 3, 1), [parent])
-            repository.list_by_ids.assert_awaited_once_with(["parent-1"])
+            repository.list_current_by_ids.assert_awaited_once_with(["parent-1"])
             self.assertEqual(len(store.search_params), 2)
             self.assertEqual(store.asimilarity_search.await_args.kwargs["fetch_k"], 10)
 
     async def test_missing_parent_chunk_is_skipped_and_schema_refresh_is_serialized(self):
         import asyncio
 
-        parent = types.SimpleNamespace(id="parent-1")
-        repository = types.SimpleNamespace(list_by_ids=AsyncMock(return_value=[parent]))
+        parent = types.SimpleNamespace(id="parent-1", product_id=1)
+        repository = types.SimpleNamespace(
+            list_active_parent_ids=AsyncMock(return_value=["parent-1", "parent-missing"]),
+            list_current_by_ids=AsyncMock(return_value=[parent]),
+        )
 
         class Session:
             async def __aenter__(self):
@@ -319,22 +401,22 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def original_document():
+        from hashlib import sha256
+        page = types.SimpleNamespace(number=1, text="body", text_sha256=sha256(b"body").hexdigest())
+        return types.SimpleNamespace(source_sha256="a" * 64, pages=(page,),
+                                     extractor_version="pypdf:7.0.1")
+
     def dependencies(self, engine, open_store):
         return {
-            "app.core.llm": fake_module(
-                "app.core.llm", build_chat_model=Mock(),
-                finish_reason_of=Mock(return_value="stop"),
-                register_client_cleanup=Mock()
-            ),
             "langchain_core.documents": fake_module(
-                "langchain_core.documents", Document=object
+                "langchain_core.documents", Document=lambda **kwargs: types.SimpleNamespace(**kwargs)
             ),
             "langchain_milvus": fake_module("langchain_milvus", Milvus=object),
             "langchain_text_splitters": fake_module(
-                "langchain_text_splitters", MarkdownHeaderTextSplitter=Mock(),
-                RecursiveCharacterTextSplitter=Mock(),
+                "langchain_text_splitters", RecursiveCharacterTextSplitter=Mock(),
             ),
-            "mineru": fake_module("mineru", MinerU=Mock()),
             "sqlalchemy": fake_module("sqlalchemy", text=lambda value: value),
             "app.core.config": fake_module(
                 "app.core.config", APP_ROOT=ROOT, settings=types.SimpleNamespace()
@@ -345,12 +427,17 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             "app.modules.product.models": fake_module(
                 "app.modules.product.models", Product=object
             ),
-            "app.rag.models": fake_module("app.rag.models", ParentChunk=object),
+            "app.rag.models": fake_module("app.rag.models", ParentChunk=object, ClauseRevision=lambda **kwargs: types.SimpleNamespace(**kwargs)),
             "app.rag.repository": fake_module(
                 "app.rag.repository", ParentChunkRepository=Mock()
             ),
             "app.rag.vector_store": fake_module(
                 "app.rag.vector_store", open_vector_store=open_store
+            ),
+            "app.rag.pdf_provenance": fake_module(
+                "app.rag.pdf_provenance", extract_pdf_pages=Mock(), PdfDocument=object,
+                ORIGINAL_PROVENANCE_VERSION="pdf_text_v1",
+                archived_pdf_path=Mock(),
             ),
             "app.core.logging": logging_dependency(),
         }
@@ -380,7 +467,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 events.append("store_closed")
 
-        async def save_parents(_):
+        async def save_parents(_, *, revision):
             events.append("parents_committed")
 
         def save_children(product_id, children, actual_store):
@@ -392,14 +479,17 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.dependencies(Engine(), open_store),
         ) as module:
             pipeline = module.RAGPipeline()
-            pipeline._parse_and_optimize = Mock(return_value="body")
+            pipeline._source_hash = Mock(return_value="a" * 64)
+            pipeline._read_source_pages = Mock(return_value=self.original_document())
             pipeline._chunk = Mock(return_value=(["parent"], ["child"]))
             pipeline._save_parent_chunks = save_parents
             pipeline._save_child_chunks = save_children
+            pipeline._publish_revision = AsyncMock(side_effect=lambda *_: events.append("revision_published"))
+            pipeline._cleanup_old_vectors = Mock(side_effect=lambda *_: events.append("old_vectors_cleaned"))
             await pipeline.ingest(types.SimpleNamespace(id=1, clause_name="a.pdf"))
         self.assertEqual(events, [
             "lock_acquired", "store_opened", "parents_committed",
-            "children_saved", "store_closed", "lock_released",
+            "children_saved", "revision_published", "old_vectors_cleaned", "store_closed", "lock_released",
         ])
 
     async def test_parse_failure_never_opens_a_database_or_vector_store(self):
@@ -410,7 +500,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.dependencies(engine, open_store),
         ) as module:
             pipeline = module.RAGPipeline()
-            pipeline._parse_and_optimize = Mock(side_effect=ValueError("parse failed"))
+            pipeline._source_hash = Mock(return_value="a" * 64)
+            pipeline._read_source_pages = Mock(side_effect=ValueError("parse failed"))
             with self.assertRaisesRegex(ValueError, "parse failed"):
                 await pipeline.ingest(types.SimpleNamespace(id=1, clause_name="a.pdf"))
         engine.begin.assert_not_called()
@@ -450,8 +541,11 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             "offline_pipeline", "app/rag/pipeline.py",
             self.dependencies(object(), Mock()),
         ) as module:
+            pipeline = module.RAGPipeline()
+            pipeline._save_child_chunks(1, children, store)
+            store.delete.assert_not_called()
             with self.assertRaisesRegex(RuntimeError, "向量删除失败"):
-                module.RAGPipeline()._save_child_chunks(1, children, store)
+                pipeline._cleanup_old_vectors(1, children, store)
         store.delete.assert_called_once()
         self.assertIn("parent_id not in", store.delete.call_args.kwargs["expr"])
         self.assertEqual(

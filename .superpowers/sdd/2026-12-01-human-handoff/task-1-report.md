@@ -37,3 +37,21 @@ ea7fd93 feat: add persisted human handoff tickets
 - The API currently keeps thread_id and draft_id out of the public read schema while using them internally for idempotency. The next task should preserve the draft-id validation boundary before invoking this service.
 - The schema accepts free-form non-blank categories with length validation. If the approved handoff UX later narrows categories to a fixed enum, that constraint can be added in the Task 2 collection flow without changing persistence.
 
+
+
+## Review follow-up (2026-12-01)
+
+Addressed the three Important review findings without changing the prior commit history:
+
+- Replaced the direct client-data POST contract with a server-owned approval envelope: { thread_id, decision: { type: "human_handoff_confirmation", action: "approve", draft_id } }. The route delegates to ChatService.prepare_chat, so thread ownership, current interrupt, draft identity, and handoff-vs-plan workflow checks run before the stream. It consumes additional_info.handoff_ticket and then reads the owned persisted row by (thread_id, draft_id) before returning it.
+- Kept HandoffTicketCreate for the graph confirmation node only; the HTTP route no longer accepts category, reason, contact, policy, or preferred-time fields from clients.
+- Changed policy masking so every alphanumeric character in policy values with at most seven alphanumeric characters is concealed, including separator variants.
+- Added a route-local validation error handler that removes input and ctx from every 422 item, including nested and missing-field errors, preventing raw phone/policy values from appearing in responses.
+- Added agentService/tests/test_human_ticket_http.py and short-policy masking regressions.
+
+Verification after the follow-up:
+
+- Focused service and HTTP tests: 9 passed.
+- Full backend suite: 199 passed with .\\venv\\Scripts\\python.exe -B -m unittest discover -s tests -q.
+- No new commit was created; the working tree contains the reviewable follow-up changes and unrelated pre-existing changes remain untouched.
+

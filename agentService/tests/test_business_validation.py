@@ -28,6 +28,7 @@ from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.product.models import Product
 from app.modules.product.router import get_product_service, router
 from app.modules.product.service import ProductService
+from collaboration_fixtures import reviewed_state, install_current_evidence_store
 
 
 def plan_payload(*items, **extra):
@@ -144,6 +145,9 @@ class PlanSchemaTests(unittest.TestCase):
 
 
 class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.clauses = install_current_evidence_store(self)
+
     async def test_service_validates_direct_call_before_querying_repository(self):
         service = ProductService(None)
         service.repository = SimpleNamespace(find_limited_by_category=AsyncMock(return_value=[]))
@@ -152,7 +156,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         service.repository.find_limited_by_category.assert_not_awaited()
 
     async def test_valid_plan_locks_products_and_keeps_exact_total(self):
-        session = FakeSession([SimpleNamespace(id=1, status="active"), SimpleNamespace(id=2, status="active")])
+        session = FakeSession([
+            SimpleNamespace(id=1, name="产品", category="medical", status="active"),
+            SimpleNamespace(id=2, name="产品", category="medical", status="active"),
+        ])
         data = InsurancePlanCreate.model_validate(plan_payload(
             {"product_id": 1, "annual_premium_budget": "0.10"},
             {"product_id": 2, "annual_premium_budget": "0.20"},
@@ -191,18 +198,28 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("修正", result.content)
         factory.assert_not_called()
 
-    async def test_save_tool_creates_draft_and_confirm_rejects_invalid_products(self):
+    async def test_save_tool_only_reads_and_confirm_rechecks_removed_products(self):
         runtime = ToolRuntime(
             state={}, context=InsuranceAgentContext(user_id=1), config={},
             stream_writer=lambda _: None, tool_call_id="save-plan", store=None,
         )
         payload = plan_payload({"product_id": 1})
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        draft_session = FakeSession([
+            SimpleNamespace(id=1, name="产品", category="medical", status="active"),
+        ])
+
+        @asynccontextmanager
+        async def draft_session_factory():
+            yield draft_session
+
+        with patch("app.agents.tools.AsyncSessionFactory", draft_session_factory):
             command = await save_insurance_plan.ainvoke({
                 "type": "tool_call", "name": save_insurance_plan.name, "id": "save-plan",
                 "args": {"plan": payload, "runtime": runtime},
             })
-        factory.assert_not_called()
+        self.assertEqual(draft_session.added, [])
+        draft_session.flush.assert_not_awaited()
+        draft_session.commit.assert_not_awaited()
         self.assertIn("pending_plan", command.update)
 
         session = FakeSession([])
@@ -212,11 +229,14 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield session
 
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
+            patch.object(orchestrator, "interrupt", return_value={
+                "action": "approve",
+                "draft_id": command.update["pending_plan"]["_draft_id"],
+            }),
             patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
         ):
             decision_result = await orchestrator.confirm_plan_node(
-                {"pending_plan": command.update["pending_plan"], "retry_after_reject": 0},
+                {**reviewed_state(command.update["pending_plan"]), "retry_after_reject": 0},
                 SimpleNamespace(context=InsuranceAgentContext(user_id=1)),
             )
         self.assertIsInstance(decision_result, Command)

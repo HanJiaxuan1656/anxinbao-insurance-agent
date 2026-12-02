@@ -1,4 +1,4 @@
-import type { AdditionalInfo, AdditionalPolicy, AdditionalProduct, ClauseSource } from './types';
+import type { AdditionalInfo, AdditionalPolicy, AdditionalProduct, ClauseSource, HandoffTicketRead, WorkflowStage } from './types';
 
 const RESERVED_OBJECT_KEYS = new Set([
   'clause_sources',
@@ -8,6 +8,9 @@ const RESERVED_OBJECT_KEYS = new Set([
   'candidates_products',
   'policies',
   'policy_items',
+  'handoff_ticket',
+  'workflow_stage',
+  'workflow_stages',
 ]);
 
 export function normalizeAdditionalInfo(raw: unknown): AdditionalInfo[] {
@@ -40,6 +43,13 @@ export function normalizeAdditionalInfo(raw: unknown): AdditionalInfo[] {
     items.push(...policyInfo(wrappedPolicies));
   }
 
+  if (isHandoffTicket(record.handoff_ticket)) {
+    items.push({ type: 'handoff_ticket', ticket: record.handoff_ticket });
+  }
+
+  const stages = normalizeWorkflowStages(record.workflow_stages ?? record.workflow_stage);
+  if (stages.length) items.push({ type: 'workflow_stages', stages });
+
   if (looksLikePolicy(record)) {
     items.push(...policyInfo([record]));
   } else {
@@ -52,6 +62,34 @@ export function normalizeAdditionalInfo(raw: unknown): AdditionalInfo[] {
   }
 
   return items;
+}
+
+function normalizeWorkflowStages(raw: unknown): WorkflowStage[] {
+  const values = Array.isArray(raw) ? raw : [raw];
+  return values.flatMap((value) => {
+    if (!value || typeof value !== 'object') return [];
+    const record = value as Record<string, unknown>;
+    if (!['research', 'planning', 'review', 'revision', 'awaiting_confirmation', 'needs_info', 'stopped'].includes(String(record.stage))
+      || !['running', 'completed', 'blocked'].includes(String(record.status))
+      || typeof record.message !== 'string' || !record.message.trim()) return [];
+    // Only the public progress contract reaches the UI, never other model fields.
+    return [{
+      stage: record.stage as WorkflowStage['stage'],
+      status: record.status as WorkflowStage['status'],
+      message: record.message.trim(),
+    }];
+  });
+}
+
+export function hasMessageContent(message: { content: string; additionalInfo?: AdditionalInfo[] }): boolean {
+  return message.content !== '' || Boolean(message.additionalInfo?.length);
+}
+
+function isHandoffTicket(raw: unknown): raw is HandoffTicketRead {
+  if (!raw || typeof raw !== 'object') return false;
+  const ticket = raw as Record<string, unknown>;
+  return ['id', 'thread_id', 'category', 'reason', 'status', 'created_at', 'updated_at']
+    .every((key) => typeof ticket[key] === 'string' && (ticket[key] as string).trim().length > 0);
 }
 
 function sourceInfo(raw: unknown): AdditionalInfo[] {
@@ -134,6 +172,23 @@ export function attachInfoToLastAssistantMessage<T extends { role: string; addit
 function mergeAdditionalInfo(existing: AdditionalInfo[], incoming: AdditionalInfo[]): AdditionalInfo[] {
   const merged = [...existing];
   for (const item of incoming) {
+    if (item.type === 'workflow_stages') {
+      const idx = merged.findIndex((entry) => entry.type === 'workflow_stages');
+      const current = idx >= 0 ? merged[idx] : undefined;
+      if (current?.type === 'workflow_stages') {
+        merged[idx] = { type: 'workflow_stages', stages: mergeWorkflowStages(current.stages, item.stages) };
+        continue;
+      }
+    }
+    if (item.type === 'handoff_ticket') {
+      const idx = merged.findIndex(
+        (entry) => entry.type === 'handoff_ticket' && entry.ticket.id === item.ticket.id,
+      );
+      if (idx >= 0) {
+        merged[idx] = item;
+        continue;
+      }
+    }
     if (item.type === 'products') {
       const idx = merged.findIndex(
         (entry) => entry.type === 'products' && entry.title === item.title,
@@ -146,4 +201,19 @@ function mergeAdditionalInfo(existing: AdditionalInfo[], incoming: AdditionalInf
     merged.push(item);
   }
   return merged;
+}
+
+function mergeWorkflowStages(existing: WorkflowStage[], incoming: WorkflowStage[]): WorkflowStage[] {
+  const same = (left: WorkflowStage, right: WorkflowStage) =>
+    left.stage === right.stage && left.status === right.status && left.message === right.message;
+  let overlap = Math.min(existing.length, incoming.length);
+  while (overlap > 0
+    && !incoming.slice(0, overlap).every((stage, index) => same(existing[existing.length - overlap + index], stage))) {
+    overlap -= 1;
+  }
+  const stages = [...existing];
+  for (const stage of incoming.slice(overlap)) {
+    if (!stages.length || !same(stages[stages.length - 1], stage)) stages.push(stage);
+  }
+  return stages;
 }

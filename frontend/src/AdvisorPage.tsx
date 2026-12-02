@@ -15,21 +15,26 @@ import {
 import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Spin } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
+import { attachInfoToLastAssistantMessage, hasMessageContent, normalizeAdditionalInfo } from './additionalInfo';
 import {
   ApiError,
   createChatThread,
   deleteChatThread,
   getChatHistory,
+  getHumanTicket,
   getInsurancePlan,
   listChatThreads,
   renameChatThread,
   streamChat,
+  parseChatInterrupt,
 } from './api';
 import { formatCategoryLabel } from './categoryLabels';
 import { MarkdownMessage } from './MarkdownMessage';
-import type { AdditionalInfo, AdditionalPolicy, AdditionalProduct, AuthSession, ClauseSource, PlanInterrupt } from './types';
-import type { ChatMessage, ChatThread } from './types';
+import { WorkflowStagePanel } from './WorkflowStagePanel';
+import { buildPlanDecision, hasDraftVersion, LEGACY_DRAFT_NOTICE } from './planDecision';
+import { buildHandoffDecision, hasHandoffDraftVersion, LEGACY_HANDOFF_NOTICE } from './handoffDecision';
+import type { AdditionalInfo, AdditionalPolicy, AdditionalProduct, AuthSession, ClauseSource, ChatInterrupt, HandoffInterrupt, PlanInterrupt } from './types';
+import type { ChatMessage, ChatThread, ChatDecision, PlanDecisionAction } from './types';
 
 interface AdvisorPageProps {
   session: AuthSession;
@@ -53,13 +58,15 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingInterrupt, setPendingInterrupt] = useState<PlanInterrupt | null>(null);
+  const [pendingInterrupt, setPendingInterrupt] = useState<ChatInterrupt | null>(null);
+  const [draftRefreshRequired, setDraftRefreshRequired] = useState(false);
   const [renamingThread, setRenamingThread] = useState<ChatThread | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [rejectReasonOpen, setRejectReasonOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
-  const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(null);
+  const [selectedSource, setSelectedSource] = useState<ClauseSource | null>(null);
   const [planItemStatuses, setPlanItemStatuses] = useState<Record<string, ProductPlanStatus>>({});
+  const [refreshingTicketId, setRefreshingTicketId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -67,7 +74,10 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const historySeqRef = useRef(0);
   const userId = session.user.id;
   const planIdsKey = useMemo(
-    () => collectPlanIds(messages, pendingInterrupt).join('|'),
+    () => collectPlanIds(
+      messages,
+      pendingInterrupt && !isHandoffInterrupt(pendingInterrupt) ? pendingInterrupt : null,
+    ).join('|'),
     [messages, pendingInterrupt],
   );
 
@@ -88,26 +98,33 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
 
   useEffect(() => abortAllRequests, [abortAllRequests]);
 
-  const loadMessages = useCallback(async (threadId: string) => {
+  const loadMessages = useCallback(async (threadId: string, notice?: string) => {
     historyAbortRef.current?.abort();
     const controller = new AbortController();
     historyAbortRef.current = controller;
     const requestSeq = ++historySeqRef.current;
 
     setLoadingMessages(true);
-    setError(null);
+    setError(notice ?? null);
     try {
       const history = await getChatHistory(userId, threadId, controller.signal);
-      if (controller.signal.aborted || requestSeq !== historySeqRef.current) return;
+      if (
+        controller.signal.aborted
+        || requestSeq !== historySeqRef.current
+        || activeThreadIdRef.current !== threadId
+      ) return;
       setMessages(normalizeHistoryMessages(history.messages));
-      setPendingInterrupt(history.interrupt);
+      setPendingInterrupt(parseChatInterrupt(history.interrupt));
+      setDraftRefreshRequired(false);
     } catch (reason) {
       if (isAbortError(reason) || controller.signal.aborted) return;
       if (isUnauthorized(reason)) {
         onSessionExpired();
         return;
       }
-      setError(reason instanceof Error ? reason.message : '会话历史加载失败');
+      const detail = reason instanceof Error ? reason.message : '会话历史加载失败';
+      setDraftRefreshRequired(true);
+      setError(notice ? `${notice} 会话刷新失败：${detail}。请稍后重新打开会话重试。` : detail);
     } finally {
       if (requestSeq === historySeqRef.current) {
         setLoadingMessages(false);
@@ -130,6 +147,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     setActiveThreadId(thread.id);
     setMessages([]);
     setPendingInterrupt(null);
+    setDraftRefreshRequired(false);
     return thread;
   }, [userId]);
 
@@ -271,11 +289,12 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
 
   async function sendMessage() {
     const content = input.trim();
-    if (!content || sending) return;
+    if (!content || sending || loadingMessages) return;
     setInput('');
     setSending(true);
     setError(null);
     setPendingInterrupt(null);
+    setDraftRefreshRequired(false);
     const controller = new AbortController();
     chatAbortRef.current = controller;
     try {
@@ -341,7 +360,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         return;
       }
       setError(reason instanceof Error ? reason.message : '消息发送失败');
-      setMessages((current) => current.filter((item) => item.content !== ''));
+      setMessages((current) => current.filter(hasMessageContent));
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -351,34 +370,45 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   }
 
   async function submitDecision(
-    action: 'approve' | 'reject' | 'discard',
+    action: PlanDecisionAction,
     reason?: string,
   ) {
-    if (!activeThreadId || sending) return;
+    if (!activeThreadId || sending || loadingMessages) return;
     const threadId = activeThreadId;
-    const decision =
-      action === 'approve'
-        ? { action: 'approve' }
-        : action === 'discard'
-          ? { action: 'discard' }
-          : { action: 'reject', reject_reason: reason?.trim() || '未填写调整方向' };
-    setPendingInterrupt(null);
+    if (draftRefreshRequired) {
+      setError('当前方案尚未核实最新状态，请重新打开会话刷新后再操作。');
+      return;
+    }
+    const submittedInterrupt = pendingInterrupt;
+    let decision: ChatDecision;
+    try {
+      decision = isHandoffInterrupt(submittedInterrupt)
+        ? buildHandoffDecision(submittedInterrupt, action, reason)
+        : buildPlanDecision(submittedInterrupt, action, reason);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '请重新生成方案后再确认。');
+      return;
+    }
     setSending(true);
     setError(null);
     const controller = new AbortController();
     chatAbortRef.current = controller;
-    setMessages((current) => [
-      ...current,
-      {
-        role: 'user',
-        content: action === 'approve'
+    const decisionMessage: ChatMessage = {
+      role: 'user',
+      content: isHandoffInterrupt(submittedInterrupt)
+        ? action === 'approve'
+          ? '确认提交人工服务工单'
+          : action === 'discard'
+            ? '取消人工服务工单'
+            : `修改人工服务工单，修改内容：${reason?.trim() || '未填写修改内容'}`
+        : action === 'approve'
           ? '确认保存保险方案'
           : action === 'discard'
             ? '暂不生成方案'
             : `继续调整方案，调整方向：${reason?.trim() || '未填写调整方向'}`,
-      },
-      { role: 'assistant', content: '' },
-    ]);
+    };
+    const responseMessage: ChatMessage = { role: 'assistant', content: '' };
+    setMessages((current) => [...current, decisionMessage, responseMessage]);
     try {
       await streamChat(
         userId,
@@ -387,39 +417,82 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         {
           onMessage: (chunk) => {
             if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              setPendingInterrupt((current) => current === submittedInterrupt ? null : current);
               appendAssistantChunk(chunk);
             }
           },
           onAdditionalInfo: (info) => {
             if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+              setPendingInterrupt((current) => current === submittedInterrupt ? null : current);
               appendAdditionalInfo(info);
             }
           },
           onInterrupt: (interrupt) => {
             if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
               setPendingInterrupt(interrupt);
+              setDraftRefreshRequired(false);
               removeEmptyAssistantMessage();
             }
           },
         },
         controller.signal,
       );
-    } catch (reason) {
-      if (isAbortError(reason) || controller.signal.aborted) {
-        removeEmptyAssistantMessage();
-        return;
+      if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+        setPendingInterrupt((current) => current === submittedInterrupt ? null : current);
       }
+    } catch (reason) {
+      if (activeThreadIdRef.current !== threadId) return;
       if (isUnauthorized(reason)) {
         onSessionExpired();
         return;
       }
-      setError(reason instanceof Error ? reason.message : '操作提交失败');
-      removeEmptyAssistantMessage();
+      setDraftRefreshRequired(true);
+      setPendingInterrupt((current) => current ?? submittedInterrupt);
+      let notice: string;
+      if (reason instanceof ApiError && reason.status === 409) {
+        setMessages((current) => current.filter(
+          (message) => message !== decisionMessage && message !== responseMessage,
+        ));
+        notice = reason.message;
+      } else {
+        removeEmptyAssistantMessage();
+        notice = isAbortError(reason) || controller.signal.aborted
+          ? '操作已停止，方案的最终状态需要重新核实'
+          : reason instanceof Error ? reason.message : '操作提交失败';
+      }
+      await loadMessages(
+        threadId,
+        `${notice}。请核对重新加载后的最新方案；若无待确认方案，请发送新消息重新生成。`,
+      );
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
       }
-      setSending(false);
+      if (activeThreadIdRef.current === threadId && !chatAbortRef.current) setSending(false);
+    }
+  }
+
+  async function refreshHumanTicket(ticketId: string) {
+    if (refreshingTicketId) return;
+    setRefreshingTicketId(ticketId);
+    try {
+      const ticket = await getHumanTicket(userId, ticketId);
+      setMessages((current) => current.map((message) => ({
+        ...message,
+        additionalInfo: (message.additionalInfo ?? []).map((info) =>
+          info.type === 'handoff_ticket' && info.ticket.id === ticketId
+            ? { type: 'handoff_ticket', ticket }
+            : info,
+        ),
+      })));
+    } catch (reason) {
+      if (isUnauthorized(reason)) {
+        onSessionExpired();
+        return;
+      }
+      setError(reason instanceof Error ? reason.message : '工单状态刷新失败');
+    } finally {
+      setRefreshingTicketId(null);
     }
   }
 
@@ -442,7 +515,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   function removeEmptyAssistantMessage() {
     setMessages((current) => {
       const last = current[current.length - 1];
-      if (last?.role === 'assistant' && last.content === '') {
+      if (last?.role === 'assistant' && !hasMessageContent(last)) {
         return current.slice(0, -1);
       }
       return current;
@@ -521,24 +594,38 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
               messages.map((message, index) => (
                 <div className={`chat-message chat-message--${message.role}`} key={`${message.role}-${index}`}>
                   <div>
-                    {message.content ? (
+                    {hasMessageContent(message) ? (
                       <MessageContent
                         message={message}
                         onApplyProduct={onApplyProduct}
                         planItemStatuses={planItemStatuses}
-                        onSourceClick={(source, answerContent) =>
-                          setSelectedSource({ source, answerContent })
-                        }
+                        onRefreshTicket={(ticketId) => void refreshHumanTicket(ticketId)}
+                        refreshingTicketId={refreshingTicketId}
+                        onSourceClick={setSelectedSource}
                       />
                     ) : '正在整理回复...'}
                   </div>
                 </div>
               ))
             )}
-            {pendingInterrupt ? (
+            {pendingInterrupt && isHandoffInterrupt(pendingInterrupt) ? (
+              <HandoffInterruptCard
+                interrupt={pendingInterrupt}
+                loading={sending || loadingMessages}
+                refreshRequired={draftRefreshRequired}
+                onApprove={() => void submitDecision('approve')}
+                onReject={() => {
+                  setRejectReason('');
+                  setRejectReasonOpen(true);
+                }}
+                onDiscard={() => void submitDecision('discard')}
+              />
+            ) : null}
+            {pendingInterrupt && !isHandoffInterrupt(pendingInterrupt) ? (
               <PlanInterruptCard
                 interrupt={pendingInterrupt}
-                loading={sending}
+                loading={sending || loadingMessages}
+                refreshRequired={draftRefreshRequired}
                 onApprove={() => void submitDecision('approve')}
                 onReject={() => {
                   setRejectReason('');
@@ -556,7 +643,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
               value={input}
               autoSize={{ minRows: 1, maxRows: 4 }}
               placeholder="描述你的保险需求，例如：30岁，有医保，预算每年3000元，想配置医疗险和重疾险"
-              disabled={sending}
+              disabled={sending || loadingMessages}
               onChange={(event) => setInput(event.target.value)}
               onPressEnter={(event) => {
                 if (!event.shiftKey) {
@@ -570,7 +657,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                 停止
               </Button>
             ) : (
-              <Button type="primary" icon={<SendOutlined />} onClick={() => void sendMessage()}>
+              <Button type="primary" icon={<SendOutlined />} disabled={loadingMessages} onClick={() => void sendMessage()}>
                 发送
               </Button>
             )}
@@ -613,7 +700,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
           autoSize={{ minRows: 3, maxRows: 5 }}
           maxLength={200}
           showCount
-          placeholder="请填写调整方向，例如：预算降到 2000 元以内，或换成不含轻症责任的方案"
+          placeholder="请填写调整方向或工单修改内容"
           onChange={(event) => setRejectReason(event.target.value)}
         />
       </Modal>
@@ -624,10 +711,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         onClose={() => setSelectedSource(null)}
       >
         {selectedSource ? (
-          <ClauseSourceDetail
-            answerContent={selectedSource.answerContent}
-            source={selectedSource.source}
-          />
+          <ClauseSourceDetail source={selectedSource} />
         ) : null}
       </Drawer>
     </div>
@@ -637,6 +721,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
 interface PlanInterruptCardProps {
   interrupt: PlanInterrupt;
   loading: boolean;
+  refreshRequired: boolean;
   onApprove: () => void;
   onReject: () => void;
   onDiscard: () => void;
@@ -649,23 +734,28 @@ function MessageContent({
   onApplyProduct,
   planItemStatuses,
   onSourceClick,
+  onRefreshTicket,
+  refreshingTicketId,
 }: {
   message: ChatMessage;
   onApplyProduct: (target: ApplyProductTarget) => void;
   planItemStatuses: Record<string, ProductPlanStatus>;
-  onSourceClick: (source: ClauseSource, answerContent: string) => void;
+  onSourceClick: (source: ClauseSource) => void;
+  onRefreshTicket: (ticketId: string) => void;
+  refreshingTicketId: string | null;
 }) {
   const sources = extractClauseSources(message.additionalInfo);
   const sourceRefs = buildSourceRefs(message.content, sources);
   const sourceById = new Map(sources.map((source) => [source.source_id, source]));
   return (
     <>
+      <WorkflowStagePanel info={message.additionalInfo} />
       <MarkdownMessage
         content={message.content}
         sourceRefs={sourceRefs.map((item) => ({ sourceId: item.source.source_id, number: item.number }))}
         onSourceClick={(sourceId) => {
           const source = sourceById.get(sourceId);
-          if (source) onSourceClick(source, message.content);
+          if (source) onSourceClick(source);
         }}
       />
       {sourceRefs.length ? (
@@ -675,7 +765,7 @@ function MessageContent({
             <button
               key={item.source.source_id}
               type="button"
-              onClick={() => onSourceClick(item.source, message.content)}
+              onClick={() => onSourceClick(item.source)}
             >
               <span>[{item.number}]</span>
               <FilePdfOutlined />
@@ -690,6 +780,11 @@ function MessageContent({
         planItemStatuses={planItemStatuses}
       />
       <PolicyInfoPanel info={message.additionalInfo} />
+      <HandoffTicketPanel
+        info={message.additionalInfo}
+        onRefreshTicket={onRefreshTicket}
+        refreshingTicketId={refreshingTicketId}
+      />
     </>
   );
 }
@@ -893,6 +988,74 @@ function PolicyField({ label, value }: { label: string; value: string }) {
   );
 }
 
+function HandoffTicketPanel({
+  info,
+  onRefreshTicket,
+  refreshingTicketId,
+}: {
+  info: AdditionalInfo[] | undefined;
+  onRefreshTicket: (ticketId: string) => void;
+  refreshingTicketId: string | null;
+}) {
+  const tickets = (info ?? []).filter((item): item is Extract<AdditionalInfo, { type: 'handoff_ticket' }> =>
+    item.type === 'handoff_ticket',
+  );
+  if (tickets.length === 0) return null;
+  return (
+    <div className="handoff-ticket-panel">
+      {tickets.map(({ ticket }) => (
+        <article className="handoff-ticket-card" key={ticket.id}>
+          <div className="handoff-ticket-card__top">
+            <div>
+              <span>人工服务工单</span>
+              <strong>{ticket.id}</strong>
+            </div>
+            <em>{formatHandoffStatus(ticket.status)}</em>
+          </div>
+          <dl>
+            <div><dt>服务类型</dt><dd>{ticket.category}</dd></div>
+            <div><dt>需求说明</dt><dd>{ticket.reason}</dd></div>
+            {ticket.contact_name ? <div><dt>联系人</dt><dd>{ticket.contact_name}</dd></div> : null}
+            {ticket.contact_phone ? <div><dt>联系电话</dt><dd>{ticket.contact_phone}</dd></div> : null}
+            {ticket.policy_no ? <div><dt>保单号</dt><dd>{ticket.policy_no}</dd></div> : null}
+            {ticket.preferred_time ? <div><dt>期望时间</dt><dd>{ticket.preferred_time}</dd></div> : null}
+            <div><dt>提交时间</dt><dd>{formatDateTime(ticket.created_at)}</dd></div>
+          </dl>
+          <p>联系方式和保单号已脱敏展示，可在会话中继续查询工单进度。</p>
+          <Button
+            size="small"
+            icon={<CustomerServiceOutlined />}
+            loading={refreshingTicketId === ticket.id}
+            onClick={() => onRefreshTicket(ticket.id)}
+          >
+            刷新工单状态
+          </Button>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function formatHandoffStatus(status: string): string {
+  switch (status) {
+    case 'open':
+      return '待人工处理';
+    case 'in_progress':
+      return '处理中';
+    case 'resolved':
+      return '已处理';
+    case 'closed':
+      return '已关闭';
+    default:
+      return status;
+  }
+}
+
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+}
+
 function policyPeriod(policy: AdditionalPolicy): string {
   const start = formatDate(policy.effective_at);
   const end = formatDate(policy.expires_at);
@@ -925,19 +1088,8 @@ function formatPolicyStatus(value: unknown): string {
   }
 }
 
-interface SelectedSource {
-  source: ClauseSource;
-  answerContent: string;
-}
-
-function ClauseSourceDetail({
-  source,
-  answerContent,
-}: {
-  source: ClauseSource;
-  answerContent: string;
-}) {
-  const highlightedBlocks = buildHighlightedBlocks(answerContent, source);
+function ClauseSourceDetail({ source }: { source: ClauseSource }) {
+  const pdfUrl = originalPdfUrl(source);
   return (
     <div className="clause-source-detail">
       <div className="clause-source-header">
@@ -945,6 +1097,18 @@ function ClauseSourceDetail({
         <div>
           <h3>{documentName(source)}</h3>
           <dl>
+            <div>
+              <dt>原文定位</dt>
+              <dd>
+                {pdfUrl ? (
+                  <>
+                    <span>PDF 物理第 {source.page_number} 页</span>
+                    {' · '}
+                    <a href={pdfUrl} target="_blank" rel="noopener noreferrer">查看原始 PDF</a>
+                  </>
+                ) : '尚未核验 PDF 原文与页码，仅供历史查看'}
+              </dd>
+            </div>
             {source.clause_no ? (
               <div>
                 <dt>注册号</dt>
@@ -964,10 +1128,9 @@ function ClauseSourceDetail({
       </div>
       {source.content ? (
         <div className="clause-source-content">
-          <MarkdownMessage
-            content={source.content}
-            shouldHighlightBlock={(text) => highlightedBlocks.has(normalizeText(text))}
-          />
+          {pdfUrl ? (
+            <pre className="clause-original-text">{source.content}</pre>
+          ) : <MarkdownMessage content={source.content} />}
         </div>
       ) : null}
     </div>
@@ -987,8 +1150,11 @@ function SectionPath({ value }: { value: unknown }) {
 }
 
 function sourceReferenceLabel(source: ClauseSource): string {
-  const registration = source.clause_no ? ` 注册号：${source.clause_no}` : '';
-  return `${documentName(source)}${registration}`;
+  const registration = source.clause_no ? ' 注册号：' + source.clause_no : '';
+  const location = originalPdfUrl(source)
+    ? 'PDF 物理第 ' + source.page_number + ' 页'
+    : '原文尚未核验';
+  return documentName(source) + registration + ' · ' + location;
 }
 
 function documentName(source: ClauseSource): string {
@@ -1005,76 +1171,20 @@ function sectionPathParts(value: unknown): string[] {
     .filter(Boolean);
 }
 
-function buildHighlightedBlocks(answerContent: string, source: ClauseSource): Set<string> {
-  const referenceSentence = findReferenceSentence(answerContent, source.source_id);
-  const content = source.content ?? '';
-  if (!referenceSentence || !content) return new Set();
-
-  const paragraphs = content
-    .split(/\n{2,}/)
-    .map((item) => item.trim())
-    .filter((item) => item && !item.startsWith('#'));
-  const scored = paragraphs
-    .map((paragraph) => ({
-      paragraph,
-      score: textSimilarity(referenceSentence, paragraph),
-    }))
-    .filter((item) => item.score >= 0.08)
-    .sort((left, right) => right.score - left.score)
-    .slice(0, 2);
-  return new Set(scored.map((item) => normalizeText(item.paragraph)));
+function originalPdfUrl(source: ClauseSource): string | null {
+  if (source.provenance_version !== 'pdf_text_v1'
+    || source.extractor_version !== 'pypdf:7.0.1'
+    || typeof source.source_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(source.source_sha256)
+    || typeof source.page_text_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(source.page_text_sha256)
+    || typeof source.page_number !== 'number' || !Number.isSafeInteger(source.page_number)
+    || source.page_number < 1) return null;
+  return '/api/v1/clauses/' + source.source_sha256 + '/pdf#page=' + source.page_number;
 }
-
-function findReferenceSentence(content: string, sourceId: string): string | null {
-  const normalized = content.replace(/\n+/g, ' ');
-  const pattern = new RegExp(`[^。！？.!?]*\\[?${escapeRegExp(sourceId)}\\]?[^。！？.!?]*[。！？.!?]?`);
-  const match = normalized.match(pattern);
-  return match?.[0]?.replace(new RegExp(`\\[?${escapeRegExp(sourceId)}\\]?`, 'g'), '').trim() || null;
-}
-
-function textSimilarity(left: string, right: string): number {
-  const leftTokens = significantTokens(left);
-  const rightTokens = significantTokens(right);
-  if (leftTokens.size === 0 || rightTokens.size === 0) return 0;
-  let overlap = 0;
-  for (const token of leftTokens) {
-    if (rightTokens.has(token)) overlap += 1;
-  }
-  return overlap / Math.sqrt(leftTokens.size * rightTokens.size);
-}
-
-function significantTokens(text: string): Set<string> {
-  const normalized = normalizeText(text);
-  const tokens = new Set<string>();
-  for (const match of normalized.matchAll(/[\u4e00-\u9fa5]{2,}|[a-zA-Z0-9]{2,}/g)) {
-    const token = match[0].toLowerCase();
-    if (!STOP_WORDS.has(token)) tokens.add(token);
-  }
-  return tokens;
-}
-
-function normalizeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-const STOP_WORDS = new Set([
-  '保险',
-  '条款',
-  '产品',
-  '可以',
-  '如果',
-  '以及',
-  '或者',
-  '这个',
-  '该款',
-  '相关',
-  '责任',
-  '保障',
-]);
 
 function PlanInterruptCard({
   interrupt,
   loading,
+  refreshRequired,
   onApprove,
   onReject,
   onDiscard,
@@ -1083,6 +1193,7 @@ function PlanInterruptCard({
 }: PlanInterruptCardProps) {
   const items = extractPlanItems(interrupt.plan);
   const planId = planIdOf(interrupt.plan);
+  const versioned = hasDraftVersion(interrupt);
   return (
     <div className="plan-interrupt">
       <div className="plan-interrupt__header">
@@ -1093,6 +1204,10 @@ function PlanInterruptCard({
         <SafetyCertificateOutlined />
       </div>
       <PlanSummary plan={interrupt.plan} itemCount={items.length} />
+      {!versioned ? <Alert type="warning" showIcon message={LEGACY_DRAFT_NOTICE} /> : null}
+      {versioned && refreshRequired ? (
+        <Alert type="warning" showIcon message="这张方案尚未核实最新状态，请重新打开会话刷新后再操作。" />
+      ) : null}
       {items.length ? (
         <div className="plan-items">
           {items.map((item, index) => {
@@ -1134,14 +1249,14 @@ function PlanInterruptCard({
           type="primary"
           icon={<CheckCircleOutlined />}
           loading={loading}
-          disabled={!interrupt.action.includes('approve')}
+          disabled={refreshRequired || !versioned || !interrupt.action.includes('approve')}
           onClick={onApprove}
         >
           确认保存方案
         </Button>
         <Button
           icon={<EditOutlined />}
-          disabled={loading || !interrupt.action.includes('reject')}
+          disabled={loading || refreshRequired || !versioned || !interrupt.action.includes('reject')}
           onClick={onReject}
         >
           继续调整
@@ -1149,10 +1264,83 @@ function PlanInterruptCard({
         <Button
           danger
           icon={<StopOutlined />}
-          disabled={loading || !interrupt.action.includes('discard')}
+          disabled={loading || refreshRequired || !versioned || !interrupt.action.includes('discard')}
           onClick={onDiscard}
         >
           暂不生成方案
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface HandoffInterruptCardProps {
+  interrupt: HandoffInterrupt;
+  loading: boolean;
+  refreshRequired: boolean;
+  onApprove: () => void;
+  onReject: () => void;
+  onDiscard: () => void;
+}
+
+function HandoffInterruptCard({
+  interrupt,
+  loading,
+  refreshRequired,
+  onApprove,
+  onReject,
+  onDiscard,
+}: HandoffInterruptCardProps) {
+  const versioned = hasHandoffDraftVersion(interrupt);
+  const ticket = interrupt.ticket;
+  return (
+    <div className="plan-interrupt handoff-interrupt">
+      <div className="plan-interrupt__header">
+        <div>
+          <span>转人工确认</span>
+          <h3>{interrupt.confirm_info}</h3>
+        </div>
+        <CustomerServiceOutlined />
+      </div>
+      <div className="handoff-ticket-draft">
+        <dl>
+          <div><dt>服务类型</dt><dd>{ticket.category}</dd></div>
+          <div><dt>需求说明</dt><dd>{ticket.reason}</dd></div>
+          {ticket.contact_name ? <div><dt>联系人</dt><dd>{ticket.contact_name}</dd></div> : null}
+          {ticket.contact_phone ? <div><dt>联系电话</dt><dd>{ticket.contact_phone}</dd></div> : null}
+          {ticket.policy_no ? <div><dt>保单号</dt><dd>{ticket.policy_no}</dd></div> : null}
+          {ticket.preferred_time ? <div><dt>期望时间</dt><dd>{ticket.preferred_time}</dd></div> : null}
+        </dl>
+        <p>提交后会生成待处理工单，不代表已接通人工。展示的联系方式和保单号已脱敏。</p>
+      </div>
+      {!versioned ? <Alert type="warning" showIcon message={LEGACY_HANDOFF_NOTICE} /> : null}
+      {versioned && refreshRequired ? (
+        <Alert type="warning" showIcon message="这张工单尚未核实最新状态，请重新打开会话刷新后再操作。" />
+      ) : null}
+      <div className="plan-actions">
+        <Button
+          type="primary"
+          icon={<CheckCircleOutlined />}
+          loading={loading}
+          disabled={refreshRequired || !versioned || !interrupt.actions.includes('approve')}
+          onClick={onApprove}
+        >
+          确认提交工单
+        </Button>
+        <Button
+          icon={<EditOutlined />}
+          disabled={loading || refreshRequired || !versioned || !interrupt.actions.includes('reject')}
+          onClick={onReject}
+        >
+          修改信息
+        </Button>
+        <Button
+          danger
+          icon={<StopOutlined />}
+          disabled={loading || refreshRequired || !versioned || !interrupt.actions.includes('discard')}
+          onClick={onDiscard}
+        >
+          取消转人工
         </Button>
       </div>
     </div>
@@ -1199,6 +1387,10 @@ function collectPlanIds(messages: ChatMessage[], interrupt: PlanInterrupt | null
     extractPlanItems(interrupt.plan).forEach((item) => addPlanId(planIds, item.plan_id));
   }
   return Array.from(planIds).sort();
+}
+
+function isHandoffInterrupt(interrupt: ChatInterrupt | null): interrupt is HandoffInterrupt {
+  return interrupt?.type === 'human_handoff_confirmation';
 }
 
 function mergePlanItemStatuses(plans: unknown[]): Record<string, ProductPlanStatus> {

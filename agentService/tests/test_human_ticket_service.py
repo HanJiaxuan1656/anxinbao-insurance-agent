@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import CheckConstraint, UniqueConstraint, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -16,7 +16,7 @@ from app.common.models import Base
 from app.core.exceptions import ApplicationError
 from app.modules.human_ticket.models import HumanHandoffTicket
 from app.modules.human_ticket.router import get_human_ticket_service, router
-from app.modules.human_ticket.schemas import HandoffTicketCreate
+from app.modules.human_ticket.schemas import HandoffTicketCreate, mask_policy_no
 from app.modules.human_ticket.service import HumanTicketService
 
 
@@ -128,7 +128,9 @@ class HumanTicketServiceTests(unittest.TestCase):
             self._run(self.service.get_ticket(self.other_user, ticket.id))
 
     def test_create_schema_normalizes_and_rejects_invalid_input(self):
-        data = HandoffTicketCreate(category="  咨询  ", reason="  需要帮助  ")
+        data = HandoffTicketCreate(
+            category="  咨询  ", reason="  需要帮助  ", contact_phone="13812345678"
+        )
         self.assertEqual(data.category, "咨询")
         self.assertEqual(data.reason, "需要帮助")
         for kwargs in (
@@ -140,7 +142,66 @@ class HumanTicketServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 HandoffTicketCreate(**kwargs)
 
+    def test_new_ticket_requires_callback_phone(self):
+        with self.assertRaises(ValueError):
+            HandoffTicketCreate(category="咨询", reason="需要回访")
+
+    def test_orm_schema_matches_handoff_ticket_database_contract(self):
+        table = HumanHandoffTicket.__table__
+
+        self.assertEqual(
+            {foreign_key.target_fullname for foreign_key in table.foreign_keys},
+            {"users.id"},
+        )
+        checks = {
+            constraint.name: constraint
+            for constraint in table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        self.assertIn("chk_human_handoff_tickets_status", checks)
+        self.assertIn(
+            "status in ('open', 'in_progress', 'resolved', 'closed', 'withdrawn', 'pending_representative')",
+            str(checks["chk_human_handoff_tickets_status"].sqltext).lower(),
+        )
+        uniques = {
+            constraint.name
+            for constraint in table.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        self.assertIn("uk_human_handoff_tickets_thread_draft", uniques)
+        indexes = {index.name: index for index in table.indexes}
+        self.assertIn("idx_human_handoff_tickets_user_created", indexes)
+        user_created_expressions = [
+            str(expression).lower()
+            for expression in indexes["idx_human_handoff_tickets_user_created"].expressions
+        ]
+        self.assertEqual(len(user_created_expressions), 2)
+        self.assertTrue(user_created_expressions[0].endswith("user_id"))
+        self.assertEqual(user_created_expressions[1], "created_at desc")
+        self.assertIn("idx_human_handoff_tickets_thread", indexes)
+        self.assertEqual(
+            [column.name for column in indexes["idx_human_handoff_tickets_thread"].columns],
+            ["thread_id"],
+        )
+
+    def test_short_policy_numbers_always_conceal_alphanumeric_characters(self):
+        for value in ("A", "AB", "AB1", "AB12", "AB123", "AB1234", "AB12345",
+                      "A-1", "AB-12", "A/B_1234"):
+            with self.subTest(value=value):
+                masked = mask_policy_no(value)
+                self.assertNotEqual(masked, value)
+                self.assertIn("*", masked)
+                self.assertEqual(len(masked), len(value))
+                for position, char in enumerate(value):
+                    if not char.isalnum():
+                        self.assertEqual(masked[position], char)
+
     def test_http_routes_use_x_user_id_and_masked_response(self):
+        ticket = self._run(
+            self.service.create_or_get_ticket(
+                self.owner, self.thread_id, self.draft_id, self.ticket_data()
+            )
+        )
         app = FastAPI()
         app.include_router(router)
 
@@ -153,18 +214,6 @@ class HumanTicketServiceTests(unittest.TestCase):
 
         app.dependency_overrides[get_human_ticket_service] = lambda: self.service
         with TestClient(app) as client:
-            response = client.post(
-                "/api/v1/human-tickets",
-                params={
-                    "thread_id": str(self.thread_id),
-                    "draft_id": str(self.draft_id),
-                },
-                headers={"x-user-id": str(self.owner)},
-                json=self.ticket_data().model_dump(),
-            )
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["contact_phone"], "138****5678")
-            ticket_id = response.json()["id"]
             listed = client.get(
                 "/api/v1/human-tickets",
                 headers={"x-user-id": str(self.owner)},
@@ -172,7 +221,7 @@ class HumanTicketServiceTests(unittest.TestCase):
             self.assertEqual(listed.status_code, 200)
             self.assertEqual(len(listed.json()), 1)
             foreign = client.get(
-                f"/api/v1/human-tickets/{ticket_id}",
+                f"/api/v1/human-tickets/{ticket.id}",
                 headers={"x-user-id": str(self.other_user)},
             )
             self.assertEqual(foreign.status_code, 404)

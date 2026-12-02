@@ -86,6 +86,7 @@ class InsurancePlanRouterTests(unittest.TestCase):
                     id BIGINT PRIMARY KEY,
                     name VARCHAR(200) NOT NULL,
                     clause_name VARCHAR(300) NOT NULL,
+                    active_clause_revision_id CHAR(32),
                     category VARCHAR(50) NOT NULL,
                     insurer VARCHAR(120) NOT NULL,
                     image_url TEXT,

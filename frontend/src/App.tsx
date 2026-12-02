@@ -11,6 +11,9 @@ const AdvisorPage = lazy(() =>
 const ApplicationPage = lazy(() =>
   import('./ApplicationPage').then((module) => ({ default: module.ApplicationPage })),
 );
+const OperatorPage = lazy(() =>
+  import('./OperatorPage').then((module) => ({ default: module.OperatorPage })),
+);
 
 function navigate(path: string) {
   window.history.pushState({}, '', path);
@@ -80,6 +83,14 @@ export default function App() {
           onBack={() => navigate('/advisor')}
           onSessionExpired={sessionExpired}
         />
+      </Suspense>
+    );
+  }
+
+  if (path === '/operator') {
+    return (
+      <Suspense fallback={pageFallback}>
+        <OperatorPage onBack={() => navigate('/')} />
       </Suspense>
     );
   }
