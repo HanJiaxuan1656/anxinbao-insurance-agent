@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "review_status": "pending",
+  "question_count": 100,
+  "source_document_count": 10,
+  "source_pdf_page_count": 331,
+  "normalization": "Unicode NFKC followed by removal of all whitespace only; punctuation and Markdown are retained.",
+  "page_numbering": "1-based physical PDF page index, including covers and contents pages.",
+  "product_mapping_source": "deploy/postgres/init/01-init-biz-schema.sql:170-183; seed mapping only, not a live database query.",
+  "limitations": [
+    "All 100 questions and 110 evidence passages are pending human review; no approved gold answers are claimed.",
+    "PDF text is machine extracted with the existing pypdf package; one source uses CFF fonts and emits a missing-fontTools warning. No dependency was installed.",
+    "Every selected evidence passage matches the stated PDF page under the documented normalization. This does not verify legal meaning or completeness of conditions and exceptions.",
+    "12 seed product IDs map to 10 documents: products 4/5 share one document; products 10/11 share another. Shared-source questions are not independent document samples.",
+    "Some main-clause eligibility ranges differ from marketing/plan descriptions; questions explicitly target supplied main clauses and do not establish current availability or underwriting.",
+    "This starter set contains answerable clause questions only; no unanswerable/refusal, adversarial, multi-turn agent, pricing-table or production model performance claims are included.",
+    "The set has 90 single-evidence questions and 10 two-evidence questions. Two passages may occur in the same parent block; this is not a claim of 10 cross-block multi-hop questions.",
+    "No live PostgreSQL, Milvus, external model or network service was contacted to build this dataset."
+  ],
+  "sources": [
+    {
+      "clause_name": "中英人寿福满佳C款(悦享版)终身寿险分红型条款.pdf",
+      "source_sha256": "ee1e13c953c4ec203fe587b2cc0d2f0d48fc2df5e1393b8cef598a0e2e30a2f2",
+      "page_count": 13,
+      "product_ids": [
+        7
+      ],
+      "products": [
+        {
+          "product_id": 7,
+          "name": "中英人寿福满佳C款（悦享版）",
+          "clause_name": "中英人寿福满佳C款(悦享版)终身寿险分红型条款.pdf",
+          "category": "life"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/中英人寿福满佳C款(悦享版)终身寿险分红型条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "人保小学童2号Pro学平险学生幼儿意外伤害条款.pdf",
+      "source_sha256": "74ec8cf0ee460c7eff7a06e8320314fa0149e3cd9d5f32b69b65d3139b7a20d2",
+      "page_count": 6,
+      "product_ids": [
+        12
+      ],
+      "products": [
+        {
+          "product_id": 12,
+          "name": "人保小学童2号Pro学平险",
+          "clause_name": "人保小学童2号Pro学平险学生幼儿意外伤害条款.pdf",
+          "category": "accident"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/人保小学童2号Pro学平险学生幼儿意外伤害条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "众安尊享e生百万医疗险2026版条款.pdf",
+      "source_sha256": "b18aade27c0ee0e3bcec92508211fc59414e22b2f629e0ddce9402432e5da39a",
+      "page_count": 66,
+      "product_ids": [
+        6
+      ],
+      "products": [
+        {
+          "product_id": 6,
+          "name": "众安尊享e生百万医疗险2026版",
+          "clause_name": "众安尊享e生百万医疗险2026版条款.pdf",
+          "category": "medical"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/众安尊享e生百万医疗险2026版条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "信美相互星辰守护B款少儿重疾险条款.pdf",
+      "source_sha256": "ea613a075ee0861afef745453d3431cf3d90d579796958870d01c33b86aa756d",
+      "page_count": 63,
+      "product_ids": [
+        1
+      ],
+      "products": [
+        {
+          "product_id": 1,
+          "name": "达尔文宝贝计划12号",
+          "clause_name": "信美相互星辰守护B款少儿重疾险条款.pdf",
+          "category": "critical_illness"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/信美相互星辰守护B款少儿重疾险条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "复星联合优选K重疾险(达尔文12号)条款.pdf",
+      "source_sha256": "f167b36b15c46fd1e6eca8b5bbce851d9c6e5bea09446b1adccfccfc1a055f27",
+      "page_count": 50,
+      "product_ids": [
+        2
+      ],
+      "products": [
+        {
+          "product_id": 2,
+          "name": "达尔文12号重大疾病保险",
+          "clause_name": "复星联合优选K重疾险(达尔文12号)条款.pdf",
+          "category": "critical_illness"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/复星联合优选K重疾险(达尔文12号)条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "复星联合优选二号长期住院医疗险(星相守2号)条款.pdf",
+      "source_sha256": "3946ae5b580dc59e6335a5ba2d4b05e40d806e7cbf4a258ef4f9eeb1bfa35856",
+      "page_count": 55,
+      "product_ids": [
+        4,
+        5
+      ],
+      "products": [
+        {
+          "product_id": 4,
+          "name": "复星联合星相守2号长期医疗险（个人版）",
+          "clause_name": "复星联合优选二号长期住院医疗险(星相守2号)条款.pdf",
+          "category": "medical"
+        },
+        {
+          "product_id": 5,
+          "name": "复星联合星相守2号长期医疗险（转保版）",
+          "clause_name": "复星联合优选二号长期住院医疗险(星相守2号)条款.pdf",
+          "category": "medical"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/复星联合优选二号长期住院医疗险(星相守2号)条款.pdf",
+      "extraction_warnings": [
+        "fontTools is required to fully parse the encoding of a CFF Type1 font"
+      ]
+    },
+    {
+      "clause_name": "复星联合医联有盟重疾险条款.pdf",
+      "source_sha256": "945232b2d0c50a13c2101bf405c1b1e1c73f024985125103b0194c2801f5631d",
+      "page_count": 51,
+      "product_ids": [
+        3
+      ],
+      "products": [
+        {
+          "product_id": 3,
+          "name": "复星联合医联有盟重疾险",
+          "clause_name": "复星联合医联有盟重疾险条款.pdf",
+          "category": "critical_illness"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/复星联合医联有盟重疾险条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "太平洋小蜜蜂6号综合意外险条款.pdf",
+      "source_sha256": "9aa36c14e22c0fa6b82095a7ef327dcc8e1a839196b5a3311d9a6dacbf32f620",
+      "page_count": 7,
+      "product_ids": [
+        10,
+        11
+      ],
+      "products": [
+        {
+          "product_id": 10,
+          "name": "太平洋小蜜蜂6号综合意外险",
+          "clause_name": "太平洋小蜜蜂6号综合意外险条款.pdf",
+          "category": "accident"
+        },
+        {
+          "product_id": 11,
+          "name": "太平洋小蜜蜂6号玫瑰版综合意外险",
+          "clause_name": "太平洋小蜜蜂6号综合意外险条款.pdf",
+          "category": "accident"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/太平洋小蜜蜂6号综合意外险条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "太平洋福有余2025终身寿险分红型条款.pdf",
+      "source_sha256": "5b109e5a27f04e5c21e13e28b06a2374e9c59a73638bf459418be62404d83785",
+      "page_count": 13,
+      "product_ids": [
+        8
+      ],
+      "products": [
+        {
+          "product_id": 8,
+          "name": "太保福有余2025",
+          "clause_name": "太平洋福有余2025终身寿险分红型条款.pdf",
+          "category": "life"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/太平洋福有余2025终身寿险分红型条款.pdf",
+      "extraction_warnings": []
+    },
+    {
+      "clause_name": "新华人寿E增福优享版终身寿险互联网条款.pdf",
+      "source_sha256": "8c881cb4370f9fd5f41c2988d7ee12ca09eefcf810bdc38b56ae4f7f8f7b5480",
+      "page_count": 7,
+      "product_ids": [
+        9
+      ],
+      "products": [
+        {
+          "product_id": 9,
+          "name": "新华人寿E增福优享版",
+          "clause_name": "新华人寿E增福优享版终身寿险互联网条款.pdf",
+          "category": "life"
+        }
+      ],
+      "source_path": "agentService/data/raw/kb/新华人寿E增福优享版终身寿险互联网条款.pdf",
+      "extraction_warnings": []
+    }
+  ]
+}

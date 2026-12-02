@@ -18,9 +18,13 @@ pytest_cache/
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
+
+# 原始条款与费率表 PDF（版权归各保险公司，不随仓库分发；清单见 data/evaluation/sources.json）
+agentService/data/raw/
 
 # 应用运行产物
 output/

@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "evaluation_kind": "deterministic_workflow_regression",
+  "scenarios": [
+    {
+      "id": "plan_research_review_confirmation",
+      "title": "方案研究、独立复核与确认",
+      "category": "recommendation",
+      "checks": ["citations", "side_effects", "confirmation"],
+      "expectations": [
+        "执行候选产品与条款研究，并由独立复核节点读取证据",
+        "确认卡片、流式事件和历史记录保留来源引用",
+        "确认前不写入方案；拒绝后生成新版本；最终确认只保存一次"
+      ],
+      "test_ids": [
+        "test_real_collaboration_graph.RealCollaborationGraphTests.test_real_agents_research_review_reject_and_reapprove_one_saved_draft"
+      ]
+    },
+    {
+      "id": "stale_plan_confirmation",
+      "title": "旧方案确认与重复提交保护",
+      "category": "confirmation",
+      "checks": ["authorization", "side_effects", "confirmation"],
+      "expectations": [
+        "旧标签页的方案确认被拒绝，不触发保存",
+        "当前方案确认成功，重复提交不产生第二次保存"
+      ],
+      "test_ids": [
+        "test_confirmation_versions.ConfirmationGraphTests.test_real_checkpoint_rejects_old_tab_and_completed_replay"
+      ]
+    },
+    {
+      "id": "handoff_collect_and_confirm",
+      "title": "转人工信息收集与确认中断",
+      "category": "human_handoff",
+      "checks": ["handoff", "confirmation", "side_effects"],
+      "expectations": [
+        "信息缺失时继续追问，不提前创建工单",
+        "问题与回拨电话收齐后生成待确认草稿，用户侧预览电话脱敏"
+      ],
+      "test_ids": [
+        "test_human_handoff_agent.HandoffDraftTests.test_prepared_draft_survives_collection_subgraph_boundary",
+        "test_human_handoff_agent.HandoffDraftTests.test_llm_cannot_create_handoff_draft_without_callback_phone"
+      ]
+    },
+    {
+      "id": "handoff_confirmation_idempotency",
+      "title": "转人工确认、落库与重放保护",
+      "category": "human_handoff",
+      "checks": ["handoff", "confirmation", "side_effects"],
+      "expectations": [
+        "确认前没有工单；确认后返回工单卡片并清除中断",
+        "重复使用已消费的确认信息被拒绝，工单仍只有一张"
+      ],
+      "test_ids": [
+        "test_human_handoff_confirmation.HandoffConfirmationTests.test_real_checkpoint_approval_persists_ticket_card_and_rejects_replay",
+        "test_human_handoff_confirmation.HandoffConfirmationTests.test_reject_feedback_reaches_collection_as_latest_human_message"
+      ]
+    },
+    {
+      "id": "operator_contact_lifecycle",
+      "title": "客服联系结果与工单状态流转",
+      "category": "operator_workflow",
+      "checks": ["handoff", "side_effects"],
+      "expectations": [
+        "未接通、待代表接手、重新跟进、问题解决和用户撤回按规则变更状态",
+        "每次联系结果追加到可查询的联系记录，终态工单拒绝继续写入"
+      ],
+      "test_ids": [
+        "test_operator_human_tickets.OperatorHumanTicketTests.test_contact_events_record_follow_up_and_terminal_outcomes",
+        "test_operator_human_tickets.OperatorHumanTicketTests.test_event_is_written_with_ticket_status_and_appears_in_operator_list"
+      ]
+    },
+    {
+      "id": "ticket_access_boundaries",
+      "title": "用户工单归属与客服令牌校验",
+      "category": "authorization",
+      "checks": ["authorization"],
+      "expectations": [
+        "用户只能读取自己的工单",
+        "客服接口缺少令牌或令牌错误时拒绝访问"
+      ],
+      "test_ids": [
+        "test_human_ticket_service.HumanTicketServiceTests.test_list_and_get_enforce_ownership",
+        "test_operator_human_tickets.OperatorHumanTicketTests.test_operator_endpoints_reject_missing_or_wrong_token"
+      ]
+    }
+  ]
+}
