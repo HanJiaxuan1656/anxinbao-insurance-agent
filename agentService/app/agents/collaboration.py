@@ -103,7 +103,8 @@ def build_user_case(state: dict, request: ResearchRequest) -> UserCase:
             except (TypeError, ValueError):
                 pass
     prior_candidates = _prior_candidates(state.get('messages', []))
-    facts = apply_fact_updates(state.get('case_facts'), request.fact_updates, users)
+    facts = apply_fact_updates(state.get('case_facts'), request.fact_updates, users,
+                               active_subject_id=request.insured_subject_id)
     version = fingerprint({'users': users, 'profile': profile, 'prior_candidates':prior_candidates,
                            'facts': facts.model_dump(mode='json'),
                            'insured_subject_id': request.insured_subject_id})

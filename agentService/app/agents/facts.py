@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 FactField = Literal[
-    "insured_person", "age", "annual_budget", "health_notes",
+    "insured_person", "age", "annual_budget", "budget_scope", "health_notes",
     "occupation", "coverage_needs",
 ]
 FactStatus = Literal["confirmed", "uncertain", "conflict", "superseded"]
@@ -94,6 +94,8 @@ _ROLE_ALIASES = {
     "son": ("儿子", "兒子"),
     "daughter": ("女儿", "女兒"),
     "spouse": ("配偶", "爱人", "愛人"),
+    "grandmother": ("奶奶", "外婆", "姥姥", "祖母", "外祖母"),
+    "grandfather": ("爷爷", "爺爺", "外公", "姥爷", "祖父", "外祖父"),
 }
 _ID_ROLES = {
     "self": "self", "me": "self", "myself": "self", "user": "self",
@@ -101,10 +103,13 @@ _ID_ROLES = {
     "dad": "father", "father": "father",
     "wife": "wife", "husband": "husband", "spouse": "spouse",
     "child": "child", "son": "son", "daughter": "daughter",
+    "grandmother": "grandmother", "grandma": "grandmother",
+    "grandfather": "grandfather", "grandpa": "grandfather",
 }
 _POSSESSIVE_SELF = re.compile(
     r"^(?:的)?(?:妈妈|媽媽|妈|媽|母亲|母親|爸爸|爸|父亲|父親|妻子|老婆|丈夫|老公|"
-    r"孩子|儿子|兒子|女儿|女兒|家人|配偶|爱人|愛人|先生|太太|们|們)"
+    r"孩子|儿子|兒子|女儿|女兒|家人|配偶|爱人|愛人|先生|太太|们|們|"
+    r"奶奶|外婆|姥姥|祖母|外祖母|爷爷|爺爺|外公|姥爷|祖父|外祖父)"
 )
 
 
@@ -155,6 +160,14 @@ def _ground_numeric(
 ) -> str:
     number = _numeric_value(field, value)
     matches = list(_QUOTE_NUMBER.finditer(quote))
+    # A follow-up turn often carries several numbers (age + budget). Only the
+    # numbers inside the quoted span decide whether this value is unambiguous;
+    # context before/after the span is still checked below for month/year cues.
+    scoped = matches if within is None else [
+        match for match in matches
+        if match.start() >= within[0]
+        and (match.end("unit") if match.group("unit") else match.end("number")) <= within[1]
+    ]
     for index, match in enumerate(matches):
         numeric_end = match.end("unit") if match.group("unit") else match.end("number")
         if within is not None and (match.start() < within[0] or numeric_end > within[1]):
@@ -176,7 +189,7 @@ def _ground_numeric(
         age_context = bool(_AGE_WORDS.search(before) or re.match(r"\s*[岁歲]", after))
         budget_context = bool(_BUDGET_WORDS.search(before) or re.match(r"\s*(?:元|块|塊|人民币|人民幣)", after))
         relevant, opposite = (age_context, budget_context) if field == "age" else (budget_context, age_context)
-        if not opposite and (relevant or len(matches) == 1):
+        if not opposite and (relevant or len(scoped) == 1):
             return _canonical(number)
     raise ValueError(f"{field} value is not grounded in its quoted numeric claim")
 
@@ -236,7 +249,10 @@ def _validate_identity_map(records: list[FactRecord], proposed: FactUpdate | Non
                 raise ValueError("an existing subject label or role must keep its original subject_id; clarify identity instead of assigning a new id")
 
 
-def _ground_subject(fact: FactUpdate, records: list[FactRecord]) -> None:
+def _ground_subject(
+    fact: FactUpdate, records: list[FactRecord], *,
+    active_subject_id: str | None = None, current_message: str = "",
+) -> None:
     _validate_identity_map(records, fact)
     prior = [record for record in records if record.subject_id == fact.subject_id]
     roles = {role for role in [_id_role(fact.subject_id), _label_role(fact.subject_label),
@@ -258,6 +274,13 @@ def _ground_subject(fact: FactUpdate, records: list[FactRecord]) -> None:
                      or (record.field == "insured_person" and record.value == fact.subject_label)
                      for record in prior)
     if subjects == {fact.subject_id} and same_label and not quoted_roles:
+        return
+    # A subjectless follow-up ("79，3000内，...") may inherit the explicitly
+    # selected insured subject. Neither the quote nor its whole turn may name a
+    # different person; "我" is the purchaser and does not create ambiguity.
+    other_roles = _quoted_roles(current_message) - {"self"}
+    if (active_subject_id == fact.subject_id and same_label and not quoted_roles
+            and not other_roles):
         return
     raise ValueError("unlabelled fact needs one established subject or explicit subject clarification")
 
@@ -339,6 +362,8 @@ def apply_fact_updates(
     previous: FactLedger | dict | None,
     updates: list[FactUpdate],
     user_messages: list[str],
+    *,
+    active_subject_id: str | None = None,
 ) -> FactLedger:
     """Apply an atomic batch without mutating prior state.
 
@@ -366,13 +391,14 @@ def apply_fact_updates(
         fingerprint = _fingerprint(fact)
         if fingerprint in seen:
             continue
-        _ground_subject(fact, records)
         turns = [index for index, message in enumerate(user_messages) if fact.source_quote in message]
         if not turns:
             raise ValueError("source quote must be an exact substring of a real user statement")
         if len(turns) > 1:
             raise ValueError("source quote occurs in multiple user turns; quote a more specific statement")
         source_turn = turns[0]
+        _ground_subject(fact, records, active_subject_id=active_subject_id,
+                        current_message=user_messages[source_turn])
         _validate_source_context(fact, user_messages[source_turn])
         if fact.supersedes:
             target = next((record for record in records if record.fact_id == fact.supersedes), None)

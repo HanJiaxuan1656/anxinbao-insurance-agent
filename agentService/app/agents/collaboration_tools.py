@@ -24,12 +24,21 @@ from app.agents.source_reuse import bounded_source_cache, refresh_reusable_sourc
 
 logger = get_logger(__name__)
 
+NO_EVIDENCE_INSTRUCTION = (
+    "本轮没有取得可核验的条款证据。只说明当前缺口、需要用户补充的信息或建议转人工；"
+    "禁止给出产品类别、投保年龄上限、保费是否足够、产品名称或任何未经条款核验的数字，"
+    "不要写基于常识的方向性说明，也不生成方案确认卡。"
+    "不要向用户复述内部校验错误或要求用户照读固定句子，用自然语言追问。"
+)
+
 
 def stage(name: str, status: str, message: str) -> None:
     emit_additional_info({'workflow_stage': {'stage': name, 'status': status, 'message': message}})
 
 
-def result(runtime, payload: dict, **update) -> Command:
+def result(runtime, payload: dict, *, guard: bool = False, **update) -> Command:
+    if guard:
+        payload = {**payload, 'instruction': NO_EVIDENCE_INSTRUCTION}
     return Command(update={**update, 'messages': [ToolMessage(
         content=json.dumps(payload, ensure_ascii=False), tool_call_id=runtime.tool_call_id,
     )]})
@@ -72,12 +81,13 @@ def create_collaboration_tools(researcher, reviewer):
         if new_case:
             state = {**state, **reset_collaboration()}
         if state.get('collaboration_blocked'):
-            return result(runtime, {'status': 'STOP', 'message': '本轮已停止，请向用户说明缺口或追问，不要再调用协作工具。'})
+            return result(runtime, {'status': 'STOP', 'message': '本轮已停止，请向用户说明缺口或追问，不要再调用协作工具。'},
+                          guard=True)
         count = state.get('research_attempts', 0)
         if count >= MAX_RESEARCH_ATTEMPTS:
             stage('stopped', 'blocked', '补充研究达到上限，需要进一步明确需求。')
             return result(runtime, {'status':'STOP', 'message':'本轮研究次数已达上限，请说明限制并请用户补充信息或转人工。'},
-                          collaboration_blocked=True, pending_plan=None, review_approval=None)
+                          guard=True, collaboration_blocked=True, pending_plan=None, review_approval=None)
         reset_update = {key: value for key, value in reset_collaboration().items()
                         if key not in ('collaboration_blocked', 'repair_target')} if new_case else {}
         update = {**reset_update,
@@ -95,7 +105,8 @@ def create_collaboration_tools(researcher, reviewer):
             stage('needs_info', 'blocked', str(error))
             return result(runtime, {'status': 'needs_info', 'purpose': request.purpose,
                           'case_version': case.version, 'case_facts': case.facts.model_dump(mode='json'),
-                          'questions': [str(error)]}, **update, collaboration_blocked=True, repair_target='user')
+                          'questions': [str(error)]}, guard=True,
+                          **update, collaboration_blocked=True, repair_target='user')
         verified_sources = {}
         if request.reuse_verified_sources:
             try:
@@ -120,7 +131,7 @@ def create_collaboration_tools(researcher, reviewer):
             logger.warning('产品研究未取得有效结构化证据', error_type=type(error).__name__)
             stage('research','blocked','研究证据不完整，暂不能生成方案。')
             return result(runtime, {'status':'EVIDENCE_GAP','message':'研究未取得有效证据，可缩小范围补查；不得猜测条款或生成确认卡。'},
-                          **update, collaboration_blocked=False, repair_target='research')
+                          guard=True, **update, collaboration_blocked=False, repair_target='research')
         update['evidence_bundle'] = evidence.model_dump(mode='json')
         update['source_cache'] = bounded_source_cache(state.get('source_cache'), evidence.sources)
         reused = {ref: source for ref, source in verified_sources.items() if ref in evidence.sources}
@@ -137,6 +148,7 @@ def create_collaboration_tools(researcher, reviewer):
             'case_facts': case.facts.model_dump(mode='json'),
             'evidence_bundle':evidence.model_dump(mode='json'),
             'instruction':'按当前证据规划后调用submit_plan_proposal；条款问答直接引用本版source_id。'},
+            guard=research.status != 'ready',
             **update, collaboration_blocked=blocked, repair_target='user' if blocked else None)
 
     @tool
