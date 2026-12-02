@@ -1,6 +1,35 @@
 # RAG 检索评测与证据复核
 
-本目录说明如何把检索优化变成可复现实验。当前评测只覆盖**给定产品的、可回答的条款问题**，不评价最终生成回答、推荐合理性、拒答、多轮 Agent 任务或真实报价。
+本目录说明如何把检索优化变成可复现实验，并记录一次已完成的四路对照结果。
+
+## 实测结果（2026-12-02）
+
+30 题、四路检索、同一环境与参数，120 次请求，0 错误 0 缺失。数据集从 10 份条款 PDF 各取 3 题，覆盖 26 个 category，`question_group` 不重复；每题校验 PDF SHA-256、物理页数与证据句在标注页内可定位（`issue_count=0`）。
+
+| 模式 | hit@1 | hit@3 | hit@5 | MRR@5 | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dense | 0.4667 | 0.8000 | 0.9000 | 0.6272 | 105.13 | 178.10 |
+| bm25 | 0.7333 | 0.9667 | 1.0000 | 0.8472 | 60.69 | 121.49 |
+| hybrid (RRF) | 0.6333 | 0.9667 | 0.9667 | 0.7722 | 69.04 | 218.17 |
+| hybrid_rerank | **1.0000** | **1.0000** | **1.0000** | **1.0000** | 493.71 | 882.74 |
+
+三条结论：
+
+1. **BM25 优于稠密向量**：hit@1 0.7333 对 0.4667，hit@5 到 1.0000。条款问句里数字、期限、产品名和条款术语密集，稀疏精确匹配比 4096 维稠密向量更有效。
+2. **RRF 融合稀释稀疏排序**：hybrid 的 hit@1 0.6333、MRR@5 0.7722 都低于 BM25，两路候选把 dense 的低位结果带入前排。
+3. **模型重排提升排序质量，不提升召回上限**：hit@1 相对 BM25 +36.4%、相对 dense +114%，MRR@5 到 1.0000；hit@5 本已 1.0000。代价是 p50 从 60.69ms 升到 493.71ms（约 8.1 倍）。
+
+工程决策：按 query 类型路由。数字、期限、条款号这类精确匹配题走 BM25（60ms，hit@5 100%），语义模糊题才启用混合检索加重排。
+
+复现命令（`--dataset` 指向复核后的 30 题文件，`--out` 必须是新目录）：
+
+```powershell
+.\venv\Scripts\python.exe -B scripts/evaluate_rag.py run --dataset data/evaluation/insurance_rag.reviewed-30.jsonl --modes dense bm25 hybrid hybrid_rerank --k 5 --fetch-k 10 --timeout 60 --out output/evaluation/reviewed-30-01
+```
+
+30 题复核记录与 approved 数据集是本地评测产物，放在 `output/evaluation/`，不随仓库分发；从 `insurance_rag.seed.jsonl` 的 100 题候选集按「每份 PDF 3 题、question_group 不重复、category 优先覆盖、证据自足打分」可重建。
+
+研究边界：本报告只测给定产品的条款检索命中与延迟，不评价生成回答正确率、引用蕴含、推荐合理性、拒答、多轮 Agent 任务或真实报价；`answer_accuracy`、`task_success_rate`、`token_cost` 保持 `null`。30 题由 AI 逐题语义复核，不是人工金标准；证据匹配是 NFKC + 去空白的文本覆盖代理，不理解同义改写。
 
 ## 交付内容
 
@@ -74,7 +103,7 @@ Set-Location 'D:\xuan\insurance_project\hm-insurance\agentService'
 .\venv\Scripts\python.exe -B scripts/evaluate_rag.py run --allow-pending --limit 5 --out output/evaluation/smoke-01
 ```
 
-正式实验使用已人工核对的数据文件，默认拒绝存在 `pending` 的数据：
+正式实验使用已复核并标记为 `approved` 的数据文件，默认拒绝存在 `pending` 的数据：
 
 ```powershell
 .\venv\Scripts\python.exe -B scripts/evaluate_rag.py run --dataset data/evaluation/insurance_rag.reviewed.jsonl --k 5 --fetch-k 10 --timeout 60 --out output/evaluation/reviewed-01
