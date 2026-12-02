@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -36,8 +36,8 @@ def mask_policy_no(value: str | None) -> str | None:
         return None
     text = str(value).strip()
     positions = [index for index, char in enumerate(text) if char.isalnum()]
-    if len(positions) <= 4:
-        keep = set(positions)
+    if len(positions) <= 7:
+        keep = set()
     else:
         keep = set(positions[:3] + positions[-4:])
     return "".join(
@@ -52,13 +52,9 @@ class HandoffTicketCreate(BaseModel):
     category: str = Field(min_length=1, max_length=50)
     reason: str = Field(min_length=1, max_length=2000)
     contact_name: str | None = Field(default=None, max_length=100)
-    contact_phone: str | None = Field(default=None, max_length=40)
+    contact_phone: str = Field(min_length=6, max_length=40)
     policy_no: str | None = Field(default=None, max_length=80)
     preferred_time: str | None = Field(default=None, max_length=100)
-    # These optional fields make the HTTP endpoint tolerant of a JSON envelope;
-    # the service still receives thread_id/draft_id as explicit server arguments.
-    thread_id: UUID | None = Field(default=None, exclude=True)
-    draft_id: UUID | None = Field(default=None, exclude=True)
 
     @field_validator("category", "reason", mode="before")
     @classmethod
@@ -94,6 +90,21 @@ class HandoffTicketCreate(BaseModel):
         ):
             raise ValueError("policy_no 格式无效")
         return value
+
+
+class HandoffTicketApprovalDecision(BaseModel):
+    """An approval references the current server draft; it carries no ticket data."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["human_handoff_confirmation"]
+    action: Literal["approve"]
+    draft_id: str = Field(min_length=1, max_length=64)
+
+
+class HandoffTicketApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID
+    decision: HandoffTicketApprovalDecision
 
 
 class HandoffTicketRead(BaseModel):

@@ -66,6 +66,14 @@ class HumanTicketService:
         tickets = await self.repository.list_by_user(user_id)
         return [HandoffTicketRead.from_ticket(ticket) for ticket in tickets]
 
+    async def get_ticket_for_draft(
+        self, user_id: int, thread_id: UUID, draft_id: UUID
+    ) -> HandoffTicketRead | None:
+        ticket = await self.repository.find_by_idempotency(thread_id, draft_id)
+        if ticket is None or ticket.user_id != user_id:
+            return None
+        return HandoffTicketRead.from_ticket(ticket)
+
     async def get_ticket(self, user_id: int, ticket_id: UUID) -> HandoffTicketRead:
         ticket = await self.repository.find_owned(user_id, ticket_id)
         if ticket is None:

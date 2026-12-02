@@ -19,6 +19,23 @@ class InsurancePlanService:
         self.session = session
         self.repository = InsurancePlanRepository(session)
 
+    async def prepare_draft(self, data: InsurancePlanCreate) -> InsurancePlanCreate:
+        """Resolve product metadata before presenting a draft for confirmation."""
+        products = await self.repository.find_valid_products(
+            [item.product_id for item in data.items]
+        )
+        return InsurancePlanCreate.model_validate({
+            **data.model_dump(),
+            "items": [
+                {
+                    **item.model_dump(),
+                    "product_name": products[item.product_id].name,
+                    "category": products[item.product_id].category,
+                }
+                for item in data.items
+            ],
+        })
+
     async def create_plan(
         self,
         user_id: int,

@@ -7,10 +7,9 @@ from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 import uvicorn
 
-from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from app.modules.chat_thread.router import router as chat_thread_router
 from app.modules.chat.router import router as chat_router
-from fastapi import FastAPI, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from app.core.exceptions import ApplicationError
@@ -78,6 +77,8 @@ app.add_middleware(
 from app.modules.product.router import router as product_router
 from app.modules.insurance_plan.router import router as insurance_plan_router
 from app.modules.human_ticket.router import router as human_ticket_router
+from app.modules.human_ticket.operator_router import router as operator_ticket_router
+from app.modules.clause_document.router import router as clause_document_router
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息
 @app.exception_handler(ApplicationError)
@@ -99,6 +100,8 @@ app.include_router(insurance_plan_router)
 app.include_router(chat_thread_router)
 app.include_router(chat_router)
 app.include_router(human_ticket_router)
+app.include_router(operator_ticket_router)
+app.include_router(clause_document_router)
 
 @app.get("/health", summary="健康检测接口")
 async def health_check() -> dict[str, str]:

@@ -838,7 +838,7 @@ CREATE TABLE IF NOT EXISTS human_handoff_tickets (
     CONSTRAINT uk_human_handoff_tickets_thread_draft
         UNIQUE (thread_id, draft_id),
     CONSTRAINT chk_human_handoff_tickets_status
-        CHECK (status IN ('open', 'in_progress', 'resolved', 'closed'))
+        CHECK (status IN ('open', 'in_progress', 'resolved', 'closed', 'withdrawn', 'pending_representative'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_human_handoff_tickets_user_created
@@ -853,4 +853,24 @@ COMMENT ON COLUMN human_handoff_tickets.thread_id IS '来源客服会话';
 COMMENT ON COLUMN human_handoff_tickets.draft_id IS '用户确认的服务工单草稿';
 COMMENT ON COLUMN human_handoff_tickets.contact_phone IS '服务联系手机号，接口返回时脱敏';
 COMMENT ON COLUMN human_handoff_tickets.policy_no IS '关联保单号，接口返回时脱敏';
+
+-- ==== V16__human_handoff_ticket_events.sql ====
+CREATE TABLE IF NOT EXISTS human_handoff_ticket_events (
+    id UUID PRIMARY KEY,
+    ticket_id UUID NOT NULL REFERENCES human_handoff_tickets(id) ON DELETE CASCADE,
+    outcome VARCHAR(40) NOT NULL,
+    note TEXT,
+    follow_up_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_human_handoff_ticket_events_outcome CHECK (outcome IN (
+        'contact_no_answer', 'follow_up_needed', 'user_withdrew',
+        'issue_resolved', 'representative_requested'
+    ))
+);
+
+CREATE INDEX IF NOT EXISTS idx_human_handoff_ticket_events_ticket_created
+    ON human_handoff_ticket_events(ticket_id, created_at, id);
+
+COMMENT ON TABLE human_handoff_ticket_events IS '客服工单联系结果与跟进记录';
+COMMENT ON COLUMN human_handoff_ticket_events.note IS '客服填写的联系备注，不应记录不必要的敏感信息';
 

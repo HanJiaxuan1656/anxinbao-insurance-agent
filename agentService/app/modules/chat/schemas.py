@@ -25,7 +25,7 @@ class ChatRequest(BaseModel):
             if action not in ("approve", "reject", "discard"):
                 raise ValueError("decision.action 必须是 approve、reject 或 discard")
             if action == "reject" and not str(
-                self.decision.get("reject_reason") or ""
+                self.decision.get("reject_reason") or self.decision.get("feedback") or ""
             ).strip():
-                raise ValueError("继续调整方案时必须提供 reject_reason")
+                raise ValueError("继续调整时必须提供 reject_reason 或 feedback")
         return self

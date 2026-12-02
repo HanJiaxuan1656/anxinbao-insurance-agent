@@ -11,7 +11,6 @@ from app.modules.insurance_plan.models import (
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
     InsurancePlanCreate,
-    InsurancePlanItemCreate,
     InsurancePlanItemRead,
     InsurancePlanRead,
     PersonalProfileRead,
@@ -28,19 +27,17 @@ class InsurancePlanRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def create(
+    async def find_valid_products(
         self,
-        user_id: int,
-        data: InsurancePlanCreate,
-    ) -> InsurancePlan:
-        product_ids = [item.product_id for item in data.items]
-        products = (
-            await self.session.scalars(
-                select(Product)
-                .where(Product.id.in_(product_ids))
-                .with_for_update(read=True)
-            )
-        ).all()
+        product_ids: list[int],
+        *,
+        for_update: bool = False,
+    ) -> dict[int, Product]:
+        """Share product validation between draft preparation and final saving."""
+        statement = select(Product).where(Product.id.in_(product_ids))
+        if for_update:
+            statement = statement.with_for_update(read=True)
+        products = (await self.session.scalars(statement)).all()
         products_by_id = {product.id: product for product in products}
         missing = [product_id for product_id in product_ids if product_id not in products_by_id]
         inactive = [product.id for product in products if product.status != "active"]
@@ -51,6 +48,29 @@ class InsurancePlanRepository:
             errors.append(f"以下产品已下架或不可推荐：{', '.join(map(str, inactive))}")
         if errors:
             raise InvalidPlanProductsError("；".join(errors) + "。请重新查询候选产品后修正方案。")
+        return products_by_id
+
+    async def create(
+        self,
+        user_id: int,
+        data: InsurancePlanCreate,
+    ) -> InsurancePlan:
+        products_by_id = await self.find_valid_products(
+            [item.product_id for item in data.items], for_update=True
+        )
+        changed = [
+            item.product_id
+            for item in data.items
+            if (item.product_name, item.category) != (
+                products_by_id[item.product_id].name,
+                products_by_id[item.product_id].category,
+            )
+        ]
+        if changed:
+            raise InvalidPlanProductsError(
+                f"以下产品的名称或险种已变化：{', '.join(map(str, changed))}。"
+                "请重新生成方案草稿并交由用户确认。"
+            )
 
         # 1.计算方案年缴总预算
         item_budgets = [

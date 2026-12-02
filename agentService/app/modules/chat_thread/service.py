@@ -4,6 +4,7 @@ from .repository import ChatThreadRepository
 from .models import ChatThread
 from uuid import UUID
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
+from app.modules.chat.service import is_internal_message
 from langgraph.graph.state import CompiledStateGraph
 from uuid import UUID
 from langchain_core.messages import AIMessage, HumanMessage
@@ -82,6 +83,8 @@ class ChatThreadService:
         # 3.只保留用户消息和可展示的最终 AI 消息，按 AI 消息 id 关联引用来源
         messages = []
         for message in snapshot.values.get("messages", []):
+            if is_internal_message(message):
+                continue
             if isinstance(message, HumanMessage):
                 role = "user"
             elif isinstance(message, AIMessage) and not message.tool_calls:
