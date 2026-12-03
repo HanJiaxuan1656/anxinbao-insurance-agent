@@ -44,6 +44,33 @@ def result(runtime, payload: dict, *, guard: bool = False, **update) -> Command:
     )]})
 
 
+def review_task_view(case: dict, evidence: dict, proposal: dict) -> dict:
+    """Temporary reviewer input: keep only the products the proposal cites.
+
+    The parent state keeps the full EvidenceBundle; this projection only shrinks
+    the model input. Sources of the selected products stay intact so the reviewer
+    can still spot missing limits or exclusions.
+    """
+    selected = {
+        ref.get('product_id') for ref in (proposal.get('evidence_refs') or [])
+        if isinstance(ref, dict) and isinstance(ref.get('product_id'), int)
+    }
+    case_view = dict(case)
+    case_view.pop('dialogue', None)  # user_messages already carries the exact wording
+    if not selected:
+        return {'case': case_view, 'evidence': evidence, 'proposal': proposal}
+    evidence_view = dict(evidence)
+    evidence_view['products'] = [
+        product for product in (evidence.get('products') or [])
+        if isinstance(product, dict) and product.get('id') in selected
+    ]
+    evidence_view['sources'] = {
+        ref: source for ref, source in (evidence.get('sources') or {}).items()
+        if isinstance(source, dict) and source.get('product_id') in selected
+    }
+    return {'case': case_view, 'evidence': evidence_view, 'proposal': proposal}
+
+
 def internal_config(runtime) -> dict:
     # Preserve callbacks and tracing, but never inherit a persisted child task.
     config = dict(runtime.config)
@@ -201,10 +228,11 @@ def create_collaboration_tools(researcher, reviewer):
             stage('revision','completed','方案已按上一轮问题修订，开始重新复核。')
         stage('review','running','独立复核员正在核对原始需求、条款与方案。')
         try:
-            output = await reviewer.ainvoke({'messages':[HumanMessage(json.dumps({
-                'case':case.model_dump(mode='json'),'evidence':evidence.model_dump(mode='json'),
-                'proposal':proposal.model_dump(mode='json'),
-            },ensure_ascii=False))]},internal_config(runtime),context=runtime.context)
+            output = await reviewer.ainvoke({'messages':[HumanMessage(json.dumps(
+                review_task_view(case.model_dump(mode='json'),
+                                 evidence.model_dump(mode='json'),
+                                 proposal.model_dump(mode='json')),
+                ensure_ascii=False))]},internal_config(runtime),context=runtime.context)
             report = ReviewReport.model_validate(output.get('structured_response'))
             evidence = merge_review_evidence(evidence, report, output.get('messages', []), proposal=proposal)
             proposal = proposal.model_copy(update={'evidence_version': evidence.evidence_version})

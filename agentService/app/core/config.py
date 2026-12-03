@@ -109,6 +109,9 @@ class LLMSettings(EnvSettings):
     chitchat_context_turns: int = Field(alias="CHITCHAT_CONTEXT_TURNS", default=6, ge=1)
     advisor_context_tokens: int = Field(alias="ADVISOR_CONTEXT_TOKENS", default=32768, ge=1024)
     advisor_tool_history_turns: int = Field(alias="ADVISOR_TOOL_HISTORY_TURNS", default=2, ge=1)
+    # Optional per-specialist overrides; when unset they follow the advisor budget.
+    researcher_context_tokens: int | None = Field(alias="RESEARCHER_CONTEXT_TOKENS", default=None, ge=1024)
+    reviewer_context_tokens: int | None = Field(alias="REVIEWER_CONTEXT_TOKENS", default=None, ge=1024)
     handoff_context_tokens: int = Field(alias="HANDOFF_CONTEXT_TOKENS", default=12288, ge=1024)
     context_chars_per_token: float = Field(alias="CONTEXT_CHARS_PER_TOKEN", default=1.0, gt=0, le=4)
 

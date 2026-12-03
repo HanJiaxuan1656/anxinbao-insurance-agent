@@ -16,9 +16,17 @@ from app.agents.schemas import InsuranceAgentContext
 from app.agents.tools import query_candidate_products, query_product_clause
 from app.core.config import settings
 from app.core.llm import build_chat_model, register_client_cleanup
+from app.core.logging import get_logger
 
+logger = get_logger(__name__)
 
 MAX_SPECIALIST_TOOL_CALLS = 12
+
+
+def specialist_budget(role: str) -> int:
+    """Per-role override, falling back to the advisor budget when unset."""
+    override = getattr(settings.llm, f"{role}_context_tokens", None)
+    return override if override is not None else settings.llm.advisor_context_tokens
 
 RESEARCH_SYSTEM_PROMPT = """
 你是保险产品研究员，只处理本次显式传入的用户需求和研究任务，不承担方案保存或人工工单操作。
@@ -52,7 +60,7 @@ REVIEW_SYSTEM_PROMPT = """
 """.strip()
 
 
-def _context_guard(response_format: ToolStrategy):
+def _context_guard(response_format: ToolStrategy, *, name: str, budget: int):
     # create_agent adds these synthetic tools after model middleware runs;
     # ModelRequest.tools alone would omit the structured-output schema cost.
     output_tools = [
@@ -64,6 +72,7 @@ def _context_guard(response_format: ToolStrategy):
     async def limit_specialist_context(request, handler):
         llm = settings.llm
         all_tools = [*request.tools, *output_tools]
+        limit = budget if budget is not None else llm.advisor_context_tokens
 
         def count(messages):
             return estimate_context_tokens(
@@ -71,19 +80,29 @@ def _context_guard(response_format: ToolStrategy):
                 chars_per_token=llm.context_chars_per_token,
             )
 
-        if count([]) > llm.advisor_context_tokens:
+        baseline = count([])
+        if baseline > limit:
+            logger.error("specialist budget cannot fit system prompt and tools",
+                         agent=name, estimated_tokens=baseline, budget=limit)
             raise ContextBudgetConfigurationError
         messages = list(request.messages)
+        estimated = count(messages)
         # The caller supplies a fresh, explicit task. Its current evidence and
         # tool-call/result pairs must not be truncated to force it to fit.
-        if count(messages) > llm.advisor_context_tokens:
+        if estimated > limit:
+            logger.warning("specialist context budget exceeded", agent=name,
+                           estimated_tokens=estimated, budget=limit,
+                           message_count=len(messages))
             raise ContextBudgetExceededError
+        logger.info("specialist context accepted", agent=name,
+                    estimated_tokens=estimated, budget=limit, message_count=len(messages))
         return await handler(request.override(messages=messages))
 
     return limit_specialist_context
 
 
-def _init_specialist(*, schema, prompt: str, name: str, provider: str, resources: AsyncExitStack | None):
+def _init_specialist(*, schema, prompt: str, name: str, provider: str,
+                     resources: AsyncExitStack | None, context_tokens: int | None = None):
     model = build_chat_model(provider)
     register_client_cleanup(model, resources)
     response_format = ToolStrategy(schema, handle_errors=False)
@@ -94,7 +113,9 @@ def _init_specialist(*, schema, prompt: str, name: str, provider: str, resources
         response_format=response_format,
         middleware=[
             ToolCallLimitMiddleware(run_limit=MAX_SPECIALIST_TOOL_CALLS, exit_behavior="error"),
-            _context_guard(response_format),
+            _context_guard(response_format, name=name,
+                           budget=context_tokens if context_tokens is not None
+                           else settings.llm.advisor_context_tokens),
         ],
         context_schema=InsuranceAgentContext,
         checkpointer=False,
@@ -107,7 +128,7 @@ def init_product_researcher(*, resources: AsyncExitStack | None = None):
     return _init_specialist(
         schema=ResearchResult, prompt=RESEARCH_SYSTEM_PROMPT,
         name="product_researcher", provider=settings.llm.researcher_provider,
-        resources=resources,
+        resources=resources, context_tokens=specialist_budget("researcher"),
     )
 
 
@@ -116,5 +137,5 @@ def init_plan_reviewer(*, resources: AsyncExitStack | None = None):
     return _init_specialist(
         schema=ReviewReport, prompt=REVIEW_SYSTEM_PROMPT,
         name="plan_reviewer", provider=settings.llm.reviewer_provider,
-        resources=resources,
+        resources=resources, context_tokens=specialist_budget("reviewer"),
     )
