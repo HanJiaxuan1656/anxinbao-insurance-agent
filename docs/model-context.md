@@ -37,7 +37,14 @@ ADVISOR_CONTEXT_TOKENS=32768
 ADVISOR_TOOL_HISTORY_TURNS=2
 HANDOFF_CONTEXT_TOKENS=12288
 CONTEXT_CHARS_PER_TOKEN=1.0
+# 可选：专员独立预算，未配置时沿用 ADVISOR_CONTEXT_TOKENS
+# RESEARCHER_CONTEXT_TOKENS=65536
+# REVIEWER_CONTEXT_TOKENS=65536
 ```
+
+产品研究员与方案复核员共用 `_context_guard`：估算包含系统提示、只读工具、结构化输出 schema 和本次显式任务，超预算明确报错而不截断当前任务与证据。未设置独立预算时沿用 `ADVISOR_CONTEXT_TOKENS`。每次调用记录 `specialist context accepted` / `exceeded` 日志，含角色、估算 token、预算和消息数；日志里的估值是近似值，不是供应商计费 token。
+
+复核员收到的 `case` 去掉了 `dialogue` 冗余副本（`user_messages` 仍保留逐字原话），`evidence` 只保留 `proposal.evidence_refs` 选中产品的来源与产品列表。这是临时输入视图：父图 state 的完整 `EvidenceBundle`、来源和版本指纹不变，`merge_review_evidence` 仍按完整证据合并复核员补查的来源。
 
 `*_CONTEXT_TOKENS` 是包含系统提示、工具定义和消息的**估算输入预算**，不包含待生成的输出；请按部署模型的实际上下文容量预留输出空间和安全余量。这不是精确分词，也不设置模型服务端的上下文窗口。
 
