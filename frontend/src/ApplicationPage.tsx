@@ -55,7 +55,7 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
         const [products, planRaw] = await Promise.all([
           listProducts('all', controller.signal).catch(() => [] as Product[]),
           planId
-            ? getInsurancePlan(session.user.id, planId, controller.signal).catch(() => null)
+            ? getInsurancePlan(session.accessToken, planId, controller.signal).catch(() => null)
             : Promise.resolve(null),
         ]);
         if (controller.signal.aborted) return;
@@ -89,14 +89,14 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
     }
     void loadItemSummary();
     return () => controller.abort();
-  }, [itemId, onSessionExpired, planId, productId, session.user.id]);
+  }, [itemId, onSessionExpired, planId, productId, session.accessToken]);
 
   async function pay() {
     if (!planId || !itemId || paying || paid) return;
     setPaying(true);
     setError(null);
     try {
-      await markPlanItemInsured(session.user.id, planId, itemId);
+      await markPlanItemInsured(session.accessToken, planId, itemId);
       setPaid(true);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {

@@ -52,6 +52,9 @@ async def lifespan(app: FastAPI):
             resources=resources,
         )
 
+        # 5.确保 JWT 签名密钥就绪（生产模式缺失直接阻断启动）
+        get_jwt_secret()
+
         try:
             yield
         finally:
@@ -78,6 +81,8 @@ app.add_middleware(
 from app.modules.product.router import router as product_router
 from app.modules.insurance_plan.router import router as insurance_plan_router
 from app.modules.human_ticket.router import router as human_ticket_router
+from app.modules.auth.router import router as auth_router
+from app.modules.auth.security import get_jwt_secret
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息
 @app.exception_handler(ApplicationError)
@@ -94,6 +99,7 @@ async def handle_application_error(
     )
 
 # 创建 app 后注册路由
+app.include_router(auth_router)
 app.include_router(product_router)
 app.include_router(insurance_plan_router)
 app.include_router(chat_thread_router)

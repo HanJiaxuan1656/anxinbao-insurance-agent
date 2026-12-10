@@ -8,6 +8,11 @@ pydantic==2.14.3
 pydantic-settings==2.16.2
 httpx==0.28.1
 
+# Auth & Security
+PyJWT==2.15.1
+pwdlib==0.3.1
+argon2-cffi==25.1.0
+
 # Database & Checkpointer
 SQLAlchemy==2.1.8
 asyncpg==0.32.0

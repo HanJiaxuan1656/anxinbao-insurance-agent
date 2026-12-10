@@ -14,6 +14,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.common.models import Base
 from app.core.exceptions import ApplicationError
+from app.modules.auth.dependencies import get_current_user_id
 from app.modules.human_ticket.models import HumanHandoffTicket
 from app.modules.human_ticket.router import get_human_ticket_service, router
 from app.modules.human_ticket.schemas import HandoffTicketCreate
@@ -140,7 +141,7 @@ class HumanTicketServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 HandoffTicketCreate(**kwargs)
 
-    def test_http_routes_use_x_user_id_and_masked_response(self):
+    def test_http_routes_use_auth_user_and_masked_response(self):
         app = FastAPI()
         app.include_router(router)
 
@@ -151,7 +152,9 @@ class HumanTicketServiceTests(unittest.TestCase):
                 content={"code": exc.code, "message": exc.message},
             )
 
+        active_user = [self.owner]
         app.dependency_overrides[get_human_ticket_service] = lambda: self.service
+        app.dependency_overrides[get_current_user_id] = lambda: active_user[0]
         with TestClient(app) as client:
             response = client.post(
                 "/api/v1/human-tickets",
@@ -159,22 +162,16 @@ class HumanTicketServiceTests(unittest.TestCase):
                     "thread_id": str(self.thread_id),
                     "draft_id": str(self.draft_id),
                 },
-                headers={"x-user-id": str(self.owner)},
                 json=self.ticket_data().model_dump(),
             )
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["contact_phone"], "138****5678")
             ticket_id = response.json()["id"]
-            listed = client.get(
-                "/api/v1/human-tickets",
-                headers={"x-user-id": str(self.owner)},
-            )
+            listed = client.get("/api/v1/human-tickets")
             self.assertEqual(listed.status_code, 200)
             self.assertEqual(len(listed.json()), 1)
-            foreign = client.get(
-                f"/api/v1/human-tickets/{ticket_id}",
-                headers={"x-user-id": str(self.other_user)},
-            )
+            active_user[0] = self.other_user
+            foreign = client.get(f"/api/v1/human-tickets/{ticket_id}")
             self.assertEqual(foreign.status_code, 404)
 
     def _run(self, coroutine):

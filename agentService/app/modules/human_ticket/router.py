@@ -1,10 +1,11 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.database import get_session
+from app.modules.auth.dependencies import get_current_user_id
 
 from .schemas import HandoffTicketCreate, HandoffTicketRead
 from .service import HumanTicketService
@@ -21,7 +22,7 @@ def get_human_ticket_service(
 @router.post("", response_model=HandoffTicketRead)
 async def create_human_ticket(
     request: HandoffTicketCreate,
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     thread_id: UUID | None = Query(default=None),
     draft_id: UUID | None = Query(default=None),
     service: HumanTicketService = Depends(get_human_ticket_service),
@@ -47,7 +48,7 @@ async def create_human_ticket(
 
 @router.get("", response_model=list[HandoffTicketRead])
 async def list_human_tickets(
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     service: HumanTicketService = Depends(get_human_ticket_service),
 ) -> list[HandoffTicketRead]:
     return await service.list_tickets(user_id)
@@ -56,7 +57,7 @@ async def list_human_tickets(
 @router.get("/{ticket_id}", response_model=HandoffTicketRead)
 async def get_human_ticket(
     ticket_id: UUID,
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     service: HumanTicketService = Depends(get_human_ticket_service),
 ) -> HandoffTicketRead:
     return await service.get_ticket(user_id=user_id, ticket_id=ticket_id)

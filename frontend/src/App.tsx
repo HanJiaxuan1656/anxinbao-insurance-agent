@@ -1,6 +1,7 @@
 import { Spin } from 'antd';
 import { Suspense, lazy, useEffect, useState } from 'react';
 
+import { ApiError, getCurrentUser } from './api';
 import { clearSession, readSession, saveSession } from './auth';
 import { HomePage } from './HomePage';
 import type { AuthSession } from './types';
@@ -35,6 +36,30 @@ export default function App() {
     window.addEventListener('popstate', updatePath);
     return () => window.removeEventListener('popstate', updatePath);
   }, []);
+
+  const accessToken = session?.accessToken;
+  useEffect(() => {
+    if (!accessToken) return;
+    const controller = new AbortController();
+    getCurrentUser(accessToken, controller.signal)
+      .then((user) => {
+        if (controller.signal.aborted) return;
+        const nextSession: AuthSession = { accessToken, user };
+        saveSession(nextSession);
+        setSession(nextSession);
+      })
+      .catch((reason) => {
+        if (controller.signal.aborted) return;
+        if (reason instanceof ApiError && reason.status === 401) {
+          clearSession();
+          setSession(null);
+          if (window.location.pathname === '/advisor' || window.location.pathname === '/apply') {
+            navigate('/');
+          }
+        }
+      });
+    return () => controller.abort();
+  }, [accessToken]);
 
   function authenticated(nextSession: AuthSession) {
     saveSession(nextSession);

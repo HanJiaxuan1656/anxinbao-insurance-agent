@@ -1,9 +1,17 @@
+import {
+  normalizeAuthSession,
+  normalizeUserSummary,
+  type BackendAuthPayload,
+  type BackendUserPayload,
+} from './auth';
 import type {
+  AuthSession,
   ChatHistory,
   ChatThread,
   InsuranceCategory,
   PlanInterrupt,
   Product,
+  UserSummary,
 } from './types';
 
 export const API_BASE = '/api/v1';
@@ -18,6 +26,24 @@ export class ApiError extends Error {
   }
 }
 
+function extractErrorMessage(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== 'object') return fallback;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.message === 'string' && record.message.trim()) {
+    return record.message;
+  }
+  if (typeof record.detail === 'string' && record.detail.trim()) {
+    return record.detail;
+  }
+  if (Array.isArray(record.detail) && record.detail.length > 0) {
+    const first = record.detail[0] as Record<string, unknown> | undefined;
+    if (first && typeof first.msg === 'string' && first.msg.trim()) {
+      return first.msg.replace(/^Value error,\s*/i, '');
+    }
+  }
+  return fallback;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -29,28 +55,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(error?.message ?? '请求失败，请稍后重试', response.status);
+    throw new ApiError(extractErrorMessage(error, '请求失败，请稍后重试'), response.status);
   }
   return response.json() as Promise<T>;
 }
 
-async function authorizedBusinessRequest<T>(
+async function authorizedRequest<T>(
   path: string,
-  userId: number,
+  accessToken: string,
   init?: RequestInit,
 ): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      'x-user-id': String(userId),
+      Authorization: `Bearer ${accessToken}`,
       ...init?.headers,
     },
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(error?.message ?? '请求失败，请稍后重试', response.status);
+    throw new ApiError(extractErrorMessage(error, '请求失败，请稍后重试'), response.status);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -58,27 +83,38 @@ async function authorizedBusinessRequest<T>(
   return response.json() as Promise<T>;
 }
 
-async function agentRequest<T>(
-  path: string,
-  userId: number,
-  init?: RequestInit,
-): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      'x-user-id': String(userId),
-      ...init?.headers,
-    },
+export async function login(input: { account: string; password: string }): Promise<AuthSession> {
+  const data = await request<BackendAuthPayload>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new ApiError(error?.detail ?? error?.message ?? '请求失败，请稍后重试', response.status);
-  }
-  if (response.status === 204) {
-    return undefined as T;
-  }
-  return response.json() as Promise<T>;
+  return normalizeAuthSession(data);
+}
+
+export async function register(input: {
+  username: string;
+  email: string;
+  password: string;
+  displayName?: string;
+}): Promise<AuthSession> {
+  const data = await request<BackendAuthPayload>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: input.username,
+      email: input.email,
+      password: input.password,
+      display_name: input.displayName?.trim() || undefined,
+    }),
+  });
+  return normalizeAuthSession(data);
+}
+
+export async function getCurrentUser(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<UserSummary> {
+  const data = await authorizedRequest<BackendUserPayload>('/auth/me', accessToken, { signal });
+  return normalizeUserSummary(data);
 }
 
 export function listProducts(
@@ -94,67 +130,69 @@ export function listProducts(
 }
 
 export function markPlanItemInsured(
-  userId: number,
+  accessToken: string,
   planId: string,
   itemId: string,
 ): Promise<unknown> {
-  return authorizedBusinessRequest<unknown>(
+  return authorizedRequest<unknown>(
     `/insurance-plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}/insured`,
-    userId,
+    accessToken,
     { method: 'PATCH' },
   );
 }
 
 export function getInsurancePlan(
-  userId: number,
+  accessToken: string,
   planId: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  return authorizedBusinessRequest<unknown>(
+  return authorizedRequest<unknown>(
     `/insurance-plans/${encodeURIComponent(planId)}`,
-    userId,
+    accessToken,
     { signal },
   );
 }
 
-export function listChatThreads(userId: number): Promise<ChatThread[]> {
-  return agentRequest<ChatThread[]>('/chat-threads', userId);
+export function listChatThreads(accessToken: string): Promise<ChatThread[]> {
+  return authorizedRequest<ChatThread[]>('/chat-threads', accessToken);
 }
 
-export function createChatThread(userId: number, title = '保险咨询'): Promise<ChatThread> {
-  return agentRequest<ChatThread>('/chat-threads', userId, {
+export function createChatThread(accessToken: string, title = '保险咨询'): Promise<ChatThread> {
+  return authorizedRequest<ChatThread>('/chat-threads', accessToken, {
     method: 'POST',
     body: JSON.stringify({ title }),
   });
 }
 
 export function getChatHistory(
-  userId: number,
+  accessToken: string,
   threadId: string,
   signal?: AbortSignal,
 ): Promise<ChatHistory> {
-  return agentRequest<ChatHistory>(`/chat-threads/${threadId}/messages`, userId, { signal });
+  return authorizedRequest<ChatHistory>(`/chat-threads/${threadId}/messages`, accessToken, {
+    signal,
+  });
 }
 
 export function renameChatThread(
-  userId: number,
+  accessToken: string,
   threadId: string,
   title: string,
 ): Promise<ChatThread> {
-  return agentRequest<ChatThread>(`/chat-threads/${threadId}`, userId, {
+  return authorizedRequest<ChatThread>(`/chat-threads/${threadId}`, accessToken, {
     method: 'PATCH',
     body: JSON.stringify({ title }),
   });
 }
 
-export async function deleteChatThread(userId: number, threadId: string): Promise<void> {
-  await agentRequest<void>(`/chat-threads/${threadId}`, userId, {
+export async function deleteChatThread(accessToken: string, threadId: string): Promise<void> {
+  await authorizedRequest<void>(`/chat-threads/${threadId}`, accessToken, {
     method: 'DELETE',
   });
 }
 
 export async function streamChat(
-  userId: number,
+  accessToken: string,
   threadId: string,
   input: { message?: string; decision?: Record<string, unknown> },
   handlers: {
@@ -169,13 +207,13 @@ export async function streamChat(
     signal,
     headers: {
       'Content-Type': 'application/json',
-      'x-user-id': String(userId),
+      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ thread_id: threadId, ...input }),
   });
   if (!response.ok || !response.body) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(error?.detail ?? error?.message ?? '消息发送失败，请稍后重试', response.status);
+    throw new ApiError(extractErrorMessage(error, '消息发送失败，请稍后重试'), response.status);
   }
 
   const reader = response.body.getReader();

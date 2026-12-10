@@ -4,10 +4,12 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent, format_sse_event
+
+from app.modules.auth.dependencies import get_current_user_id
 
 from .schemas import ChatRequest
 from .service import ChatService
@@ -80,7 +82,7 @@ class ChatEventSourceResponse(EventSourceResponse):
 )
 async def chat(
     request: ChatRequest,
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     service: ChatService = Depends(get_chat_service),
 ):
     events = await service.prepare_chat(user_id, request)

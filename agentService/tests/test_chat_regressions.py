@@ -21,6 +21,7 @@ from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.tools import query_product_clause
 from app.core.exceptions import ApplicationError
 from app.infra.thread_coordination import ThreadBusyError
+from app.modules.auth.dependencies import get_current_user_id
 from app.modules.chat.router import (
     ChatEventSourceResponse, _encode_stream, get_chat_service, router,
 )
@@ -407,12 +408,13 @@ class ChatHttpTests(unittest.TestCase):
                 await service.aclose()
 
         app.dependency_overrides[get_chat_service] = service_dependency
+        app.dependency_overrides[get_current_user_id] = lambda: 7
         self.client = self.enterContext(TestClient(app))
         self.thread_id = uuid4()
 
     def send(self):
         return self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={"thread_id": str(self.thread_id), "message": "hello"},
         )
 
@@ -451,7 +453,7 @@ class ChatHttpTests(unittest.TestCase):
 
     def test_whitespace_only_message_is_422_before_lock(self):
         response = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={"thread_id": str(self.thread_id), "message": "   \t\n "},
         )
         self.assertEqual(response.status_code, 422)
@@ -460,7 +462,7 @@ class ChatHttpTests(unittest.TestCase):
 
     def test_decision_without_pending_interrupt_returns_409_before_stream(self):
         response = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={"thread_id": str(self.thread_id), "decision": {"action": "approve"}},
         )
         self.assertEqual(response.status_code, 409)
@@ -483,7 +485,7 @@ class ChatHttpTests(unittest.TestCase):
         self.model.aget_state = aget_state_with_interrupt
 
         stale = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={
                 "thread_id": str(self.thread_id),
                 "decision": {"action": "approve", "draft_id": "draft-other"},
@@ -494,7 +496,7 @@ class ChatHttpTests(unittest.TestCase):
         self.assertEqual(self.model.calls, 0)
 
         missing_draft = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={
                 "thread_id": str(self.thread_id),
                 "decision": {"action": "approve"},
@@ -514,7 +516,7 @@ class ChatHttpTests(unittest.TestCase):
         self.model.aget_state = aget_state_with_interrupt
 
         ok = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={
                 "thread_id": str(self.thread_id),
                 "decision": {"action": "approve", "draft_id": "draft-ok"},
@@ -541,7 +543,7 @@ class ChatHttpTests(unittest.TestCase):
 
         self.model.astream = two_candidate_batches
         response = self.client.post(
-            "/api/v1/chat", headers={"x-user-id": "7"},
+            "/api/v1/chat",
             json={"thread_id": str(self.thread_id), "message": "查医疗险和重疾险"},
         )
         self.assertEqual(response.status_code, 200)
@@ -642,6 +644,7 @@ class MultiProductClauseCitationTests(unittest.TestCase):
                 await service.aclose()
 
         app.dependency_overrides[get_chat_service] = service_dependency
+        app.dependency_overrides[get_current_user_id] = lambda: 7
         self.client = self.enterContext(TestClient(app))
         self.thread_id = uuid4()
 
@@ -670,11 +673,11 @@ class MultiProductClauseCitationTests(unittest.TestCase):
 
         with patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)):
             res1 = self.client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={"thread_id": str(self.thread_id), "message": "对比产品1、2、6条款"},
             )
             res2 = self.client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={"thread_id": str(self.thread_id), "message": "再查一遍产品1等待期"},
             )
 
@@ -815,6 +818,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
                 await service.aclose()
 
         app.dependency_overrides[get_chat_service] = service_dependency
+        app.dependency_overrides[get_current_user_id] = lambda: 7
         return self.enterContext(TestClient(app))
 
     @staticmethod
@@ -855,7 +859,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
         ):
             rec_res = self.client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={"thread_id": str(self.thread_id), "message": "帮我推荐医疗险"},
             )
             self.assertEqual(rec_res.status_code, 200)
@@ -875,7 +879,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
             # 点击确认保存能够正常恢复并入库
             approve_res = self.client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={
                     "thread_id": str(self.thread_id),
                     "decision": {"action": "approve", "draft_id": draft_id},
@@ -887,7 +891,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
             # 重复提交同一个 draft_id 返回 409 拦截
             dup_res = self.client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={
                     "thread_id": str(self.thread_id),
                     "decision": {"action": "approve", "draft_id": draft_id},
@@ -998,7 +1002,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
         ):
             rec_res = client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={"thread_id": str(self.thread_id), "message": "查产品A等待期并帮我出方案"},
             )
             self.assertEqual(rec_res.status_code, 200)
@@ -1016,7 +1020,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
             # 提交 reject 带着调整意见重做，产生第二轮引用与新草稿
             rej_res = client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={
                     "thread_id": str(self.thread_id),
                     "decision": {"action": "reject", "reject_reason": "顺便看下免赔额并重出方案", "draft_id": draft1},
@@ -1033,7 +1037,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
             # 最终使用新 draft_id 确认保存成功，且旧 draft_id 或重复提交均被拦截
             approve_res = client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={
                     "thread_id": str(self.thread_id),
                     "decision": {"action": "approve", "draft_id": draft2},
@@ -1044,7 +1048,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             plan_service.create_plan.assert_awaited_once()
 
             after_res = client.post(
-                "/api/v1/chat", headers={"x-user-id": "7"},
+                "/api/v1/chat",
                 json={
                     "thread_id": str(self.thread_id),
                     "decision": {"action": "approve", "draft_id": draft2},

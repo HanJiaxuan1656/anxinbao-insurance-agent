@@ -1,10 +1,11 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.database import get_session
+from app.modules.auth.dependencies import get_current_user_id
 from app.modules.insurance_plan.schemas import (
     InsurancePlanItemRead,
     InsurancePlanRead,
@@ -23,7 +24,7 @@ def get_insurance_plan_service(
 @router.get("/{plan_id}", response_model=InsurancePlanRead)
 async def get_insurance_plan(
     plan_id: UUID,
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     service: InsurancePlanService = Depends(get_insurance_plan_service),
 ) -> InsurancePlanRead:
     """查询当前用户指定的保险方案详情。"""
@@ -37,7 +38,7 @@ async def get_insurance_plan(
 async def mark_plan_item_insured(
     plan_id: UUID,
     item_id: UUID,
-    user_id: Annotated[int, Header(alias="x-user-id")],
+    user_id: Annotated[int, Depends(get_current_user_id)],
     service: InsurancePlanService = Depends(get_insurance_plan_service),
 ) -> InsurancePlanItemRead:
     """将方案内指定产品标记为已投保，并同步更新主方案状态。"""

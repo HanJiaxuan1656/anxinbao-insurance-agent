@@ -18,9 +18,14 @@ http://localhost:5173
 ## 常用脚本
 
 ```powershell
+node --experimental-strip-types --test tests/*.test.ts  # 运行前端单元测试
 npm run lint   # ESLint 代码检查
 npm run build  # TypeScript 类型检查 + Vite 生产构建
 ```
+
+## 登录与鉴权
+
+前端通过 `AuthModal` 对接后端 `/api/v1/auth/register` 与 `/api/v1/auth/login`，将 `accessToken` 与用户信息保存在 `localStorage`（键 `insurance-mall-auth-v3`），所有受保护业务请求与 SSE 对话均携带 `Authorization: Bearer <token>`，并在启动时通过 `/api/v1/auth/me` 校验登录态有效性。
 
 ## 后端地址配置
 

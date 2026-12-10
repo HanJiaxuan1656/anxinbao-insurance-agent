@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.core.exceptions import ApplicationError
+from app.modules.auth.dependencies import get_current_user_id
 from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router,
@@ -173,6 +174,7 @@ class InsurancePlanRouterTests(unittest.TestCase):
         app.dependency_overrides[get_insurance_plan_service] = (
             lambda: InsurancePlanService(self.session)
         )
+        app.dependency_overrides[get_current_user_id] = lambda: self.owner
         self.client = self.enterContext(TestClient(app))
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.session.session.close)
@@ -180,7 +182,6 @@ class InsurancePlanRouterTests(unittest.TestCase):
     def test_get_plan_returns_owned_plan_and_rejects_foreign_or_missing(self):
         response = self.client.get(
             f"/api/v1/insurance-plans/{self.plan_id}",
-            headers={"x-user-id": str(self.owner)},
         )
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -192,14 +193,12 @@ class InsurancePlanRouterTests(unittest.TestCase):
         for target_id in (self.other_plan_id, uuid4()):
             missing = self.client.get(
                 f"/api/v1/insurance-plans/{target_id}",
-                headers={"x-user-id": str(self.owner)},
             )
             self.assertEqual(missing.status_code, 404)
             self.assertEqual(missing.json()["code"], "INSURANCE_PLAN_NOT_FOUND")
 
         invalid = self.client.get(
             "/api/v1/insurance-plans/not-a-uuid",
-            headers={"x-user-id": str(self.owner)},
         )
         self.assertEqual(invalid.status_code, 422)
 
@@ -207,14 +206,12 @@ class InsurancePlanRouterTests(unittest.TestCase):
         # 1. 仅第一项投保：方案状态流转为 applying
         first = self.client.patch(
             f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
-            headers={"x-user-id": str(self.owner)},
         )
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.json()["status"], "insured")
 
         plan_mid = self.client.get(
             f"/api/v1/insurance-plans/{self.plan_id}",
-            headers={"x-user-id": str(self.owner)},
         ).json()
         self.assertEqual(plan_mid["status"], "applying")
 
@@ -222,28 +219,24 @@ class InsurancePlanRouterTests(unittest.TestCase):
         for _ in range(2):
             second = self.client.patch(
                 f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_2}/insured",
-                headers={"x-user-id": str(self.owner)},
             )
             self.assertEqual(second.status_code, 200)
             self.assertEqual(second.json()["status"], "insured")
 
         plan_done = self.client.get(
             f"/api/v1/insurance-plans/{self.plan_id}",
-            headers={"x-user-id": str(self.owner)},
         ).json()
         self.assertEqual(plan_done["status"], "insured")
 
     def test_mark_item_insured_rejects_foreign_plan_or_mismatched_item(self):
         foreign_plan = self.client.patch(
             f"/api/v1/insurance-plans/{self.other_plan_id}/items/{self.other_item}/insured",
-            headers={"x-user-id": str(self.owner)},
         )
         self.assertEqual(foreign_plan.status_code, 404)
         self.assertEqual(foreign_plan.json()["code"], "INSURANCE_PLAN_NOT_FOUND")
 
         wrong_item = self.client.patch(
             f"/api/v1/insurance-plans/{self.plan_id}/items/{self.other_item}/insured",
-            headers={"x-user-id": str(self.owner)},
         )
         self.assertEqual(wrong_item.status_code, 404)
         self.assertEqual(wrong_item.json()["code"], "INSURANCE_PLAN_ITEM_NOT_FOUND")
@@ -254,12 +247,10 @@ class InsurancePlanRouterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "injected commit failure"):
             self.client.patch(
                 f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
-                headers={"x-user-id": str(self.owner)},
             )
         self.assertEqual(self.session.rollback_calls, 1)
         plan = self.client.get(
             f"/api/v1/insurance-plans/{self.plan_id}",
-            headers={"x-user-id": str(self.owner)},
         ).json()
         self.assertEqual(plan["status"], "uninsured")
         self.assertEqual(plan["items"][0]["status"], "uninsured")

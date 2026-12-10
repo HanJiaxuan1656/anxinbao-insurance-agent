@@ -100,6 +100,20 @@ class LoggingSettings(EnvSettings):
     """日志相关配置"""
     level: str = Field(alias="LOGGING_LEVEL", default="INFO") # 可选值：DEBUG、INFO、WARNING、ERROR、CRITICAL
 
+
+class AuthSettings(EnvSettings):
+    """登录与 JWT 鉴权配置"""
+
+    jwt_secret_key: str | None = Field(alias="JWT_SECRET_KEY", default=None)
+    jwt_algorithm: str = Field(alias="JWT_ALGORITHM", default="HS256")
+    jwt_expire_minutes: int = Field(
+        alias="JWT_EXPIRE_MINUTES",
+        default=60 * 24 * 7,
+        ge=5,
+        le=60 * 24 * 90,
+    )
+
+
 class RAGSettings(EnvSettings):
     """RAG相关配置"""
     mineru_token: str = Field(alias="MINERU_TOKEN")
@@ -123,6 +137,7 @@ class RAGSettings(EnvSettings):
 class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     dashscope: DashScopeSettings = Field(default_factory=DashScopeSettings)  
     llm: LLMSettings = Field(default_factory=LLMSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

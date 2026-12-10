@@ -1,7 +1,8 @@
-import { LockOutlined, UserOutlined } from '@ant-design/icons';
-import { Form, Input, Modal } from 'antd';
+import { LockOutlined, MailOutlined, SmileOutlined, UserOutlined } from '@ant-design/icons';
+import { Alert, Form, Input, Modal, Segmented } from 'antd';
+import { useState } from 'react';
 
-import { DEFAULT_SESSION } from './auth';
+import { login, register } from './api';
 import type { AuthSession } from './types';
 
 interface AuthModalProps {
@@ -10,58 +11,233 @@ interface AuthModalProps {
   onSuccess: (session: AuthSession) => void;
 }
 
-interface AuthFormValues {
-  username: string;
+type AuthMode = 'login' | 'register';
+
+interface LoginFormValues {
+  account: string;
   password: string;
 }
 
-export function AuthModal({
-  open,
-  onCancel,
-  onSuccess,
-}: AuthModalProps) {
-  function submit() {
-    onSuccess(DEFAULT_SESSION);
+interface RegisterFormValues {
+  username: string;
+  email: string;
+  displayName?: string;
+  password: string;
+  confirmPassword: string;
+}
+
+export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loginForm] = Form.useForm<LoginFormValues>();
+  const [registerForm] = Form.useForm<RegisterFormValues>();
+
+  function switchMode(nextMode: AuthMode) {
+    setMode(nextMode);
+    setError(null);
+  }
+
+  function handleCancel() {
+    if (submitting) return;
+    setError(null);
+    onCancel();
+  }
+
+  async function submitLogin(values: LoginFormValues) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const session = await login({
+        account: values.account.trim(),
+        password: values.password,
+      });
+      loginForm.resetFields(['password']);
+      onSuccess(session);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '登录失败，请稍后重试');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitRegister(values: RegisterFormValues) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const session = await register({
+        username: values.username.trim(),
+        email: values.email.trim(),
+        password: values.password,
+        displayName: values.displayName?.trim() || undefined,
+      });
+      registerForm.resetFields(['password', 'confirmPassword']);
+      onSuccess(session);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '注册失败，请稍后重试');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
     <Modal
+      className="auth-modal"
       open={open}
       title={null}
       footer={null}
       width={420}
-      onCancel={onCancel}
+      onCancel={handleCancel}
       destroyOnHidden
       centered
     >
       <div className="auth-modal__header">
-        <h2>欢迎来到安心保</h2>
-        <p>登录后可使用智能顾问服务</p>
+        <h2>{mode === 'login' ? '欢迎来到安心保' : '创建安心保账号'}</h2>
+        <p>{mode === 'login' ? '登录后可使用智能顾问与方案管理服务' : '注册后立即进入智能保险顾问'}</p>
       </div>
-      <Form<AuthFormValues>
-        layout="vertical"
-        initialValues={{ username: 'heima', password: '123456' }}
-        onFinish={submit}
-        requiredMark={false}
-      >
-        <Form.Item
-          label="用户名"
-          name="username"
-          rules={[{ required: true, message: '请输入用户名' }]}
+
+      <div className="auth-modal__switch">
+        <Segmented<AuthMode>
+          block
+          value={mode}
+          options={[
+            { label: '账号登录', value: 'login' },
+            { label: '新用户注册', value: 'register' },
+          ]}
+          disabled={submitting}
+          onChange={switchMode}
+        />
+      </div>
+
+      {error ? (
+        <Alert className="auth-modal__alert" type="error" showIcon message={error} />
+      ) : null}
+
+      {mode === 'login' ? (
+        <Form<LoginFormValues>
+          form={loginForm}
+          layout="vertical"
+          onFinish={(values) => void submitLogin(values)}
+          requiredMark={false}
         >
-          <Input prefix={<UserOutlined />} size="large" readOnly />
-        </Form.Item>
-        <Form.Item
-          label="密码"
-          name="password"
-          rules={[{ required: true, min: 6, message: '密码至少需要 6 位' }]}
+          <Form.Item
+            label="用户名或邮箱"
+            name="account"
+            rules={[{ required: true, whitespace: true, message: '请输入用户名或邮箱' }]}
+          >
+            <Input
+              prefix={<UserOutlined />}
+              size="large"
+              autoComplete="username"
+              placeholder="请输入用户名或邮箱"
+            />
+          </Form.Item>
+          <Form.Item
+            label="密码"
+            name="password"
+            rules={[{ required: true, message: '请输入登录密码' }]}
+          >
+            <Input.Password
+              prefix={<LockOutlined />}
+              size="large"
+              autoComplete="current-password"
+              placeholder="请输入密码"
+            />
+          </Form.Item>
+          <button className="auth-submit" type="submit" disabled={submitting}>
+            {submitting ? '登录中...' : '登录'}
+          </button>
+        </Form>
+      ) : (
+        <Form<RegisterFormValues>
+          form={registerForm}
+          layout="vertical"
+          onFinish={(values) => void submitRegister(values)}
+          requiredMark={false}
         >
-          <Input.Password prefix={<LockOutlined />} size="large" readOnly />
-        </Form.Item>
-        <button className="auth-submit" type="submit">
-          登录
-        </button>
-      </Form>
+          <Form.Item
+            label="用户名"
+            name="username"
+            rules={[{ required: true, whitespace: true, message: '请输入用户名' }]}
+          >
+            <Input
+              prefix={<UserOutlined />}
+              size="large"
+              maxLength={80}
+              autoComplete="username"
+              placeholder="请输入用户名"
+            />
+          </Form.Item>
+          <Form.Item
+            label="邮箱"
+            name="email"
+            rules={[
+              { required: true, whitespace: true, message: '请输入邮箱' },
+              { type: 'email', message: '请输入有效的邮箱地址' },
+            ]}
+          >
+            <Input
+              prefix={<MailOutlined />}
+              size="large"
+              autoComplete="email"
+              placeholder="name@example.com"
+            />
+          </Form.Item>
+          <Form.Item label="昵称（可选）" name="displayName">
+            <Input
+              prefix={<SmileOutlined />}
+              size="large"
+              maxLength={100}
+              placeholder="不填默认使用用户名"
+            />
+          </Form.Item>
+          <Form.Item
+            label="密码"
+            name="password"
+            rules={[
+              { required: true, message: '请设置密码' },
+              { min: 6, message: '密码至少需要 6 位' },
+              {
+                validator: (_, value: string) =>
+                  !value || value.trim() ? Promise.resolve() : Promise.reject(new Error('密码不能全为空白字符')),
+              },
+            ]}
+          >
+            <Input.Password
+              prefix={<LockOutlined />}
+              size="large"
+              autoComplete="new-password"
+              placeholder="至少 6 位"
+            />
+          </Form.Item>
+          <Form.Item
+            label="确认密码"
+            name="confirmPassword"
+            dependencies={['password']}
+            rules={[
+              { required: true, message: '请再次输入密码' },
+              ({ getFieldValue }) => ({
+                validator(_, value) {
+                  if (!value || getFieldValue('password') === value) {
+                    return Promise.resolve();
+                  }
+                  return Promise.reject(new Error('两次输入的密码不一致'));
+                },
+              }),
+            ]}
+          >
+            <Input.Password
+              prefix={<LockOutlined />}
+              size="large"
+              autoComplete="new-password"
+              placeholder="请再次输入密码"
+            />
+          </Form.Item>
+          <button className="auth-submit" type="submit" disabled={submitting}>
+            {submitting ? '注册中...' : '注册并登录'}
+          </button>
+        </Form>
+      )}
     </Modal>
   );
 }

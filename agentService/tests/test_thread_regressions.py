@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.modules.auth.dependencies import get_current_user_id
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from app.modules.chat_thread.router import get_service, router
 from app.modules.chat_thread.service import ChatThreadService
@@ -183,6 +184,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(router)
         app.dependency_overrides[get_service] = lambda: self.service
+        app.dependency_overrides[get_current_user_id] = lambda: 7
         self.client = self.enterContext(TestClient(app))
 
     def test_nonstring_empty_and_overlong_titles_are_422(self):
@@ -190,7 +192,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
             with self.subTest(title=title):
                 response = self.client.post(
                     "/api/v1/chat-threads",
-                    headers={"x-user-id": "7"}, json={"title": title},
+                    json={"title": title},
                 )
                 self.assertEqual(response.status_code, 422)
         self.service.add.assert_not_awaited()
@@ -198,7 +200,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
     def test_title_is_trimmed_before_length_validation(self):
         title = "x" * 200
         response = self.client.post(
-            "/api/v1/chat-threads", headers={"x-user-id": "7"},
+            "/api/v1/chat-threads",
             json={"title": " " * 50 + title + " " * 50},
         )
         self.assertEqual(response.status_code, 200)
@@ -207,7 +209,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
     def test_rename_invalid_uuid_is_422_before_service(self):
         response = self.client.patch(
             "/api/v1/chat-threads/not-a-uuid",
-            headers={"x-user-id": "7"}, json={"title": "new"},
+            json={"title": "new"},
         )
         self.assertEqual(response.status_code, 422)
         self.service.rename.assert_not_awaited()
@@ -215,7 +217,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
     def test_rename_valid_uuid_and_trimmed_title(self):
         response = self.client.patch(
             f"/api/v1/chat-threads/{self.thread_id}",
-            headers={"x-user-id": "7"}, json={"title": " new "},
+            json={"title": " new "},
         )
         self.assertEqual(response.status_code, 200)
         self.service.rename.assert_awaited_once_with(self.thread_id, 7, "new")

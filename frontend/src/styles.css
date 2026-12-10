@@ -470,6 +470,10 @@ a {
   margin: 14px 0;
 }
 
+.auth-modal__switch {
+  margin-bottom: 16px;
+}
+
 .auth-modal .ant-form {
   margin-top: 18px;
 }
