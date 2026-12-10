@@ -9,9 +9,16 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from langchain.agents import create_agent
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
 from starlette.requests import ClientDisconnect
 
+from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.tools import query_product_clause
 from app.core.exceptions import ApplicationError
 from app.infra.thread_coordination import ThreadBusyError
 from app.modules.chat.router import (
@@ -450,3 +457,249 @@ class ChatHttpTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(self.sessions.opens, 0)
         self.assertFalse(self.operations.held)
+
+    def test_decision_without_pending_interrupt_returns_409_before_stream(self):
+        response = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={"thread_id": str(self.thread_id), "decision": {"action": "approve"}},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "NO_PENDING_INTERRUPT")
+        self.assertEqual(self.model.calls, 0)
+        self.assertEqual(self.model.updated_states, [])
+        self.assertFalse(self.operations.held)
+
+    def test_decision_with_stale_or_missing_draft_id_returns_409(self):
+        self.model.pre_interrupts = (
+            SimpleNamespace(value={"draft_id": "draft-current", "confirm_info": "确认？", "plan": {}}),
+        )
+        # 模拟带 pre_interrupts 返回的 aget_state
+        async def aget_state_with_interrupt(config):
+            return SimpleNamespace(
+                values={"messages": []},
+                interrupts=self.model.pre_interrupts,
+                tasks=(),
+            )
+        self.model.aget_state = aget_state_with_interrupt
+
+        stale = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={
+                "thread_id": str(self.thread_id),
+                "decision": {"action": "approve", "draft_id": "draft-other"},
+            },
+        )
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["code"], "STALE_INTERRUPT_DRAFT")
+        self.assertEqual(self.model.calls, 0)
+
+        missing_draft = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={
+                "thread_id": str(self.thread_id),
+                "decision": {"action": "approve"},
+            },
+        )
+        self.assertEqual(missing_draft.status_code, 409)
+        self.assertEqual(missing_draft.json()["code"], "STALE_INTERRUPT_DRAFT")
+        self.assertEqual(self.model.calls, 0)
+
+    def test_decision_with_matching_draft_id_proceeds_to_stream(self):
+        async def aget_state_with_interrupt(config):
+            return SimpleNamespace(
+                values={"messages": []},
+                interrupts=(SimpleNamespace(value={"draft_id": "draft-ok", "confirm_info": "确认？", "plan": {}}),),
+                tasks=(),
+            )
+        self.model.aget_state = aget_state_with_interrupt
+
+        ok = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={
+                "thread_id": str(self.thread_id),
+                "decision": {"action": "approve", "draft_id": "draft-ok"},
+            },
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(self.model.calls, 1)
+        self.assertIn("event: done", ok.text)
+
+    def test_same_turn_multiple_candidate_products_are_merged_not_overwritten(self):
+        async def two_candidate_batches(*args, **kwargs):
+            self.model.calls += 1
+            yield (
+                (),
+                "custom",
+                {"type": "additional_info", "data": {"candidate_products": [{"id": 1, "name": "医疗险A"}]}},
+            )
+            yield (
+                (),
+                "custom",
+                {"type": "additional_info", "data": {"candidate_products": [{"id": 2, "name": "重疾险B"}, {"id": 1, "name": "医疗险A-更新"}]}},
+            )
+            yield ((), "messages", (AIMessageChunk(content="为您推荐以下组合"), {"langgraph_node": "recommendation_plan"}))
+
+        self.model.astream = two_candidate_batches
+        response = self.client.post(
+            "/api/v1/chat", headers={"x-user-id": "7"},
+            json={"thread_id": str(self.thread_id), "message": "查医疗险和重疾险"},
+        )
+        self.assertEqual(response.status_code, 200)
+        persisted = self.model.updated_states[0][1]["additional_info"]["ai-final-1"]["candidate_products"]
+        self.assertEqual([item["id"] for item in persisted], [1, 2])
+        self.assertEqual(persisted[0]["name"], "医疗险A-更新")
+        self.assertEqual(persisted[1]["name"], "重疾险B")
+
+
+class _MultiClauseFakeChatModel(BaseChatModel):
+    """按轮次触发并行 + 串行条款检索的离线模型桩。"""
+
+    def __init__(self, turns: list[list[AIMessage]]):
+        super().__init__()
+        self._turns = list(turns)
+        self._turn_index = -1
+        self._step_index = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "multi-clause-fake"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        raise NotImplementedError
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        if messages and messages[-1].type == "human":
+            self._turn_index += 1
+            self._step_index = 0
+        steps = self._turns[self._turn_index]
+        reply = steps[self._step_index]
+        self._step_index += 1
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+class MultiProductClauseCitationTests(unittest.TestCase):
+    def setUp(self):
+        self.sessions = Sessions()
+        self.operations = MemoryOperations()
+        for target in (
+            patch("app.modules.chat.service.thread_operation", self.operations.operation),
+            patch("app.modules.chat_thread.service.thread_operation", self.operations.operation),
+            patch("app.modules.chat.service.logger"),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+        turns = [
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_product_clause", "args": {"query": "等待期", "product_id": 1}, "id": "call-p1"},
+                        {"name": "query_product_clause", "args": {"query": "等待期", "product_id": 2}, "id": "call-p2"},
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_product_clause", "args": {"query": "免赔额", "product_id": 6}, "id": "call-p6"},
+                    ],
+                ),
+                AIMessage(content="产品1为90天[ref-001]，产品2为180天[ref-002]，产品6免赔额1万[ref-003]。"),
+            ],
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_product_clause", "args": {"query": "等待期", "product_id": 1}, "id": "call-t2-p1"},
+                    ],
+                ),
+                AIMessage(content="新一轮查询产品1等待期仍为90天[ref-001]。"),
+            ],
+        ]
+        sub = create_agent(
+            model=_MultiClauseFakeChatModel(turns),
+            tools=[query_product_clause],
+            checkpointer=True,
+            context_schema=InsuranceAgentContext,
+        )
+        builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+        builder.add_node("advisor", sub)
+        builder.add_edge(START, "advisor")
+        builder.add_edge("advisor", END)
+        self.agent = builder.compile(checkpointer=InMemorySaver())
+
+        app = FastAPI()
+        app.include_router(router)
+
+        async def service_dependency():
+            service = ChatService(self.agent, self.sessions)
+            try:
+                yield service
+            finally:
+                await service.aclose()
+
+        app.dependency_overrides[get_chat_service] = service_dependency
+        self.client = self.enterContext(TestClient(app))
+        self.thread_id = uuid4()
+
+    @staticmethod
+    def _parse_sse_additional_info(body: str) -> list[dict]:
+        infos: list[dict] = []
+        for chunk in body.split("\n\n"):
+            lines = chunk.splitlines()
+            event = next((line[6:].strip() for line in lines if line.startswith("event:")), None)
+            if event != "additional_info":
+                continue
+            data = "\n".join(line[5:].lstrip() for line in lines if line.startswith("data:"))
+            infos.append(json.loads(data))
+        return infos
+
+    def test_same_turn_multiple_clause_queries_do_not_overwrite_and_persist_all(self):
+        chunks_by_product = {
+            1: [SimpleNamespace(product_id=1, clause_name="产品1条款.pdf", section_path=["等待期"], content="等待期90天")],
+            2: [SimpleNamespace(product_id=2, clause_name="产品2条款.pdf", section_path=["等待期"], content="等待期180天")],
+            6: [SimpleNamespace(product_id=6, clause_name="产品6条款.pdf", section_path=["免赔额"], content="免赔额1万元")],
+        }
+
+        async def fake_retrieve(query: str, k: int, product_id: int):
+            await asyncio.sleep(0)
+            return chunks_by_product[product_id]
+
+        with patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)):
+            res1 = self.client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={"thread_id": str(self.thread_id), "message": "对比产品1、2、6条款"},
+            )
+            res2 = self.client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={"thread_id": str(self.thread_id), "message": "再查一遍产品1等待期"},
+            )
+
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res2.status_code, 200)
+
+        streamed_turn1 = {}
+        for info in self._parse_sse_additional_info(res1.text):
+            streamed_turn1.update(info)
+        self.assertEqual(sorted(streamed_turn1.keys()), ["ref-001", "ref-002", "ref-003"])
+        self.assertEqual(
+            {entry["product_id"] for entry in streamed_turn1.values()},
+            {1, 2, 6},
+        )
+
+        # 通过历史接口读取 checkpointer 持久化状态，确认首轮三条与次轮引用均完整保留
+        thread_service = ChatThreadService(self.sessions(), self.agent)
+        thread_service.repository = SimpleNamespace(find_owned=AsyncMock(return_value=SimpleNamespace(id=self.thread_id)))
+        history = asyncio.run(thread_service.get_history(self.thread_id, 7))
+        assistant_msgs = [m for m in history.messages if m.role == "assistant"]
+        self.assertEqual(len(assistant_msgs), 2)
+        self.assertEqual(sorted(assistant_msgs[0].additional_info.keys()), ["ref-001", "ref-002", "ref-003"])
+        self.assertEqual(
+            {entry["product_id"] for entry in assistant_msgs[0].additional_info.values()},
+            {1, 2, 6},
+        )
+        self.assertEqual(list(assistant_msgs[1].additional_info.keys()), ["ref-001"])
+        self.assertEqual(assistant_msgs[1].additional_info["ref-001"]["product_id"], 1)

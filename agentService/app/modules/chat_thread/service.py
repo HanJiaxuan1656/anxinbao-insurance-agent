@@ -79,10 +79,12 @@ class ChatThreadService:
         snapshot = await self.agent.aget_state(config)
         additional_infos = snapshot.values.get("additional_info", {}) or {}
 
-        # 3.只保留用户消息和可展示的最终 AI 消息，按 AI 消息 id 关联引用来源
+        # 3.只保留用户消息和可展示的最终 AI 消息，跳过内部指令并按 AI 消息 id 关联引用来源
         messages = []
         for message in snapshot.values.get("messages", []):
             if isinstance(message, HumanMessage):
+                if message.additional_kwargs.get("internal_instruction"):
+                    continue
                 role = "user"
             elif isinstance(message, AIMessage) and not message.tool_calls:
                 role = "assistant"

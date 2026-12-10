@@ -1,6 +1,8 @@
 """Offline regression tests for product queries and insurance-plan persistence."""
 
+import asyncio
 from contextlib import asynccontextmanager
+import json
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from sqlalchemy.dialects import postgresql
 from app.agents import orchestrator
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.tools import (
+    clause_ref_scope,
     find_insurance_plan,
     query_candidate_products,
     query_product_clause,
@@ -152,7 +155,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         service.repository.find_limited_by_category.assert_not_awaited()
 
     async def test_valid_plan_locks_products_and_keeps_exact_total(self):
-        session = FakeSession([SimpleNamespace(id=1, status="active"), SimpleNamespace(id=2, status="active")])
+        session = FakeSession([
+            SimpleNamespace(id=1, name="产品", category="medical", status="active"),
+            SimpleNamespace(id=2, name="产品", category="medical", status="active"),
+        ])
         data = InsurancePlanCreate.model_validate(plan_payload(
             {"product_id": 1, "annual_premium_budget": "0.10"},
             {"product_id": 2, "annual_premium_budget": "0.20"},
@@ -171,7 +177,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         session.rollback.assert_not_awaited()
 
     async def test_invalid_products_are_rejected_before_writing_and_rolled_back(self):
-        session = FakeSession([SimpleNamespace(id=1, status="inactive")])
+        session = FakeSession([SimpleNamespace(id=1, name="产品", category="medical", status="inactive")])
         data = InsurancePlanCreate.model_validate(plan_payload({"product_id": 1}, {"product_id": 2}))
         with self.assertRaisesRegex(InvalidPlanProductsError, "不存在：2.*下架.*1"):
             await InsurancePlanService(session).create_plan(1, data)
@@ -179,6 +185,70 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         session.flush.assert_not_awaited()
         session.commit.assert_not_awaited()
         session.rollback.assert_awaited_once()
+
+    async def test_mismatched_product_name_or_category_is_rejected_on_save_and_before_confirm(self):
+        real_product = SimpleNamespace(
+            id=1,
+            name="达尔文12号重大疾病保险",
+            category="critical_illness",
+            status="active",
+        )
+        session = FakeSession([real_product])
+        mismatched = InsurancePlanCreate.model_validate(
+            plan_payload({
+                "product_id": 1,
+                "product_name": "众安尊享e生百万医疗险",
+                "category": "medical",
+            })
+        )
+        with self.assertRaisesRegex(InvalidPlanProductsError, "信息不一致.*达尔文12号重大疾病保险"):
+            await InsurancePlanService(session).create_plan(1, mismatched)
+        self.assertEqual(session.added, [])
+        session.rollback.assert_awaited_once()
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield FakeSession([real_product])
+
+        with (
+            patch("app.agents.orchestrator.AsyncSessionFactory", fake_session_factory),
+            patch("app.agents.orchestrator.interrupt") as interrupt_mock,
+        ):
+            pre_result = await orchestrator.validate_plan_node(
+                {"pending_plan": mismatched.model_dump(mode="json"), "retry_after_reject": 0}
+            )
+        interrupt_mock.assert_not_called()
+        self.assertIsInstance(pre_result, Command)
+        self.assertEqual(pre_result.goto, "recommendation_plan")
+        self.assertIsNone(pre_result.update["pending_plan"])
+        self.assertIsNone(pre_result.update["pending_draft_id"])
+        self.assertEqual(pre_result.update["retry_after_reject"], 1)
+        self.assertTrue(pre_result.update["messages"][0].additional_kwargs.get("internal_instruction"))
+        self.assertIn("信息不一致", pre_result.update["messages"][0].content)
+
+    async def test_validate_plan_node_issues_draft_id_and_normalizes_valid_plan(self):
+        real_product = SimpleNamespace(
+            id=1,
+            name="达尔文12号重大疾病保险",
+            category="critical_illness",
+            status="active",
+        )
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield FakeSession([real_product])
+
+        draft = plan_payload({
+            "product_id": 1,
+            "product_name": " 达尔文12号重大疾病保险 ",
+            "category": "critical_illness",
+        })
+        with patch("app.agents.orchestrator.AsyncSessionFactory", fake_session_factory):
+            result = await orchestrator.validate_plan_node({"pending_plan": draft})
+
+        self.assertIsInstance(result, dict)
+        self.assertTrue(result["pending_draft_id"])
+        self.assertEqual(result["pending_plan"]["items"][0]["product_name"], "达尔文12号重大疾病保险")
 
     async def test_candidate_tool_returns_a_correctable_validation_error(self):
         with patch("app.agents.tools.AsyncSessionFactory") as factory:
@@ -287,6 +357,81 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "error")
         self.assertIn("重复", result.content)
         factory.assert_not_called()
+
+    async def test_clause_tool_allocates_unique_refs_across_multiple_and_concurrent_calls(self):
+        chunks_by_product = {
+            1: [
+                SimpleNamespace(product_id=1, clause_name="产品1条款.pdf", section_path=["等待期"], content="等待期90天"),
+                SimpleNamespace(product_id=1, clause_name="产品1条款.pdf", section_path=["免责"], content="免责条款A"),
+            ],
+            2: [
+                SimpleNamespace(product_id=2, clause_name="产品2条款.pdf", section_path=["等待期"], content="等待期180天"),
+                SimpleNamespace(product_id=2, clause_name="产品2条款.pdf", section_path=["身故"], content="身故保障B"),
+            ],
+            3: [],
+            4: [
+                SimpleNamespace(product_id=4, clause_name="产品4条款.pdf", section_path=["报销"], content="报销比例100%"),
+            ],
+        }
+        emitted: list[dict] = []
+
+        async def fake_retrieve(query: str, k: int, product_id: int):
+            await asyncio.sleep(0)
+            return chunks_by_product[product_id]
+
+        with (
+            patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)),
+            patch("app.agents.tools.emit_additional_info", side_effect=emitted.append),
+        ):
+            with clause_ref_scope():
+                first = await query_product_clause.ainvoke({
+                    "type": "tool_call", "name": query_product_clause.name, "id": "c1",
+                    "args": {"query": "等待期", "product_id": 1},
+                })
+                empty = await query_product_clause.ainvoke({
+                    "type": "tool_call", "name": query_product_clause.name, "id": "c-empty",
+                    "args": {"query": "不存在", "product_id": 3},
+                })
+                concurrent = await asyncio.gather(
+                    query_product_clause.ainvoke({
+                        "type": "tool_call", "name": query_product_clause.name, "id": "c2",
+                        "args": {"query": "等待期", "product_id": 2},
+                    }),
+                    query_product_clause.ainvoke({
+                        "type": "tool_call", "name": query_product_clause.name, "id": "c4",
+                        "args": {"query": "报销", "product_id": 4},
+                    }),
+                )
+
+            standalone = await query_product_clause.ainvoke({
+                "type": "tool_call", "name": query_product_clause.name, "id": "c-standalone",
+                "args": {"query": "等待期", "product_id": 2},
+            })
+
+        first_sources = json.loads(first.content)
+        self.assertEqual(list(first_sources.keys()), ["ref-001", "ref-002"])
+        self.assertEqual(empty.content, "没有查询到相关保险条款。")
+
+        concurrent_sources = {}
+        for msg in concurrent:
+            concurrent_sources.update(json.loads(msg.content))
+        self.assertEqual(sorted(concurrent_sources.keys()), ["ref-003", "ref-004", "ref-005"])
+
+        merged_emitted = {}
+        for payload in emitted[:3]:
+            merged_emitted.update(payload)
+        self.assertEqual(
+            sorted(merged_emitted.keys()),
+            ["ref-001", "ref-002", "ref-003", "ref-004", "ref-005"],
+        )
+        self.assertEqual(
+            {item["product_id"] for item in merged_emitted.values()},
+            {1, 2, 4},
+        )
+
+        # 脱离作用域的独立调用重新从 ref-001 开始，互不串扰
+        standalone_sources = json.loads(standalone.content)
+        self.assertEqual(list(standalone_sources.keys()), ["ref-001", "ref-002"])
 
 
 if __name__ == "__main__":

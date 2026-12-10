@@ -91,11 +91,14 @@ class ChitchatAgent:
 
 
 def _plain_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """仅保留纯文本对话消息，过滤推荐分支残留的工具调用与工具结果。"""
+    """仅保留纯文本对话消息，过滤推荐分支残留的工具调用与内部纠偏指令。"""
     return [
         message
         for message in messages
-        if isinstance(message, HumanMessage)
+        if (
+            isinstance(message, HumanMessage)
+            and not message.additional_kwargs.get("internal_instruction")
+        )
         or (isinstance(message, AIMessage) and not message.tool_calls and message.text)
     ]
 

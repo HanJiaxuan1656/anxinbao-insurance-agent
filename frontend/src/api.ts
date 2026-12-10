@@ -244,7 +244,12 @@ function parseInterrupt(data: string): PlanInterrupt | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Partial<PlanInterrupt>;
   if (!('plan' in candidate) || typeof candidate.confirm_info !== 'string') return null;
+  const draftId =
+    typeof candidate.draft_id === 'string' && candidate.draft_id.trim()
+      ? candidate.draft_id.trim()
+      : null;
   return {
+    draft_id: draftId,
     plan: candidate.plan,
     confirm_info: candidate.confirm_info,
     action: Array.isArray(candidate.action)

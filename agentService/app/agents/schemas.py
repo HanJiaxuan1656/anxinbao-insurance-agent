@@ -56,9 +56,11 @@ class InsuranceAgentState(MessagesState):
     additional_info: NotRequired[Annotated[
         dict[str, AdditionalInfo], merge_additional_info
     ]]
-    # 方案草稿：推荐子图生成、父图确认节点消费。
+    # 方案草稿：推荐子图生成、校验节点核对后由父图确认节点消费。
     # 中断从工具内移到父图节点后，避免 resume 重跑整个 ReAct 循环。
     pending_plan: NotRequired[dict[str, Any] | None]
+    # 与当前待确认草稿绑定的唯一标识，用于校验决策归属，防止跨会话或重复提交。
+    pending_draft_id: NotRequired[str | None]
     # 当前用户 id 属于调用级元数据，由 Runtime Context 提供，不进 State。
     # 拒绝方案后的重做计数：None 表示普通轮次；整数表示已重试次数。
     # 仅用于兜底"模型只说要重做却不调用工具"的情况，由 route 节点清零。

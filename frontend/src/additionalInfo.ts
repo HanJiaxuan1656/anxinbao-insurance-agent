@@ -131,6 +131,36 @@ export function attachInfoToLastAssistantMessage<T extends { role: string; addit
   return messages;
 }
 
+function productEntryKey(product: AdditionalProduct): string | null {
+  const primary = product.id ?? product.product_id;
+  if (primary === undefined || primary === null || primary === '') return null;
+  const planId = product.plan_id ? String(product.plan_id) : '';
+  return `${String(primary)}::${planId}`;
+}
+
+function mergeProductLists(
+  existing: AdditionalProduct[],
+  incoming: AdditionalProduct[],
+): AdditionalProduct[] {
+  const merged = [...existing];
+  const indexByKey = new Map<string, number>();
+  merged.forEach((product, index) => {
+    const key = productEntryKey(product);
+    if (key) indexByKey.set(key, index);
+  });
+
+  for (const product of incoming) {
+    const key = productEntryKey(product);
+    if (key && indexByKey.has(key)) {
+      merged[indexByKey.get(key)!] = product;
+      continue;
+    }
+    if (key) indexByKey.set(key, merged.length);
+    merged.push(product);
+  }
+  return merged;
+}
+
 function mergeAdditionalInfo(existing: AdditionalInfo[], incoming: AdditionalInfo[]): AdditionalInfo[] {
   const merged = [...existing];
   for (const item of incoming) {
@@ -139,7 +169,13 @@ function mergeAdditionalInfo(existing: AdditionalInfo[], incoming: AdditionalInf
         (entry) => entry.type === 'products' && entry.title === item.title,
       );
       if (idx >= 0) {
-        merged[idx] = item;
+        const current = merged[idx];
+        if (current.type === 'products') {
+          merged[idx] = {
+            ...current,
+            products: mergeProductLists(current.products, item.products),
+          };
+        }
         continue;
       }
     }

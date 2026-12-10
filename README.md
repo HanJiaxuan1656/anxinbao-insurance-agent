@@ -38,8 +38,8 @@
 
 ## 核心特性
 
-- **多智能体编排**：LangGraph 父图 7 节点（路由 / 闲聊 / 方案推荐 / 方案确认 / 理赔 / 转人工 / 兜底），其中闲聊与方案推荐为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
-- **Human-in-the-loop**：方案保存前通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写库并推送方案卡片。
+- **多智能体编排**：LangGraph 父图 8 节点（路由 / 闲聊 / 方案推荐 / 草稿核验 / 方案确认 / 理赔 / 转人工 / 兜底），其中闲聊与方案推荐为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
+- **Human-in-the-loop**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写库并推送方案卡片。
 - **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
 - **逐句引用溯源**：工具层为条款块编号 `ref-001…`，流式推送前端渲染为可点击角标；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
 - **并发一致性**：PostgreSQL advisory lock 实现跨 worker 的同会话互斥；checkpointer 独立连接池避免长 SSE 占满业务池；会话删除在单事务内完成；前端切换会话或主动停止时通过 `AbortController` 中止在途请求。
@@ -82,7 +82,7 @@ flowchart TB
 
 ```
 START → route →┬→ chitchat ────────────────→ END
-               ├→ recommendation_plan ─┬→ confirm_plan → END
+               ├→ recommendation_plan ─┬→ validate_plan → confirm_plan → END
                │                       └→ END（无草稿）
                ├→ claim / human_handoff / fallback → END
                └→ retry_recommendation → recommendation_plan（拒绝后模型未调用工具时补推）
@@ -103,13 +103,13 @@ hm-insurance/
 │   │   │   ├── middleware.py     # 首轮自动注入用户画像
 │   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
-│   │   ├── modules/              # chat / chat_thread / insurance_plan / product
+│   │   ├── modules/              # chat / chat_thread / human_ticket / insurance_plan / product
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（117 项）
+│   ├── tests/                    # unittest 离线回归测试（131 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
@@ -247,6 +247,9 @@ VITE_BACKEND_PORT=8001
 | GET | `/api/v1/chat-threads/{thread_id}/messages` | 会话历史（含引用与待确认卡片） |
 | GET | `/api/v1/insurance-plans/{plan_id}` | 查询指定保险方案详情与明细状态 |
 | PATCH | `/api/v1/insurance-plans/{plan_id}/items/{item_id}/insured` | 标记方案内产品已投保并联动主方案状态 |
+| POST | `/api/v1/human-tickets` | 创建（或按 `thread_id` + `draft_id` 幂等获取）人工服务工单 |
+| GET | `/api/v1/human-tickets` | 当前用户人工服务工单列表 |
+| GET | `/api/v1/human-tickets/{ticket_id}` | 查询指定人工服务工单详情 |
 | POST | `/api/v1/chat` | 发送消息 / 提交确认结果（SSE 流式响应） |
 
 `/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源 / 候选产品 / 已保存方案明细卡片）、`interrupt`（方案确认卡片）、`error`、`done`，另有 `: ping` 心跳。
@@ -262,7 +265,7 @@ VITE_BACKEND_PORT=8001
 
 ### 方案确认与重做
 
-`save_insurance_plan` 只把方案写成 `pending_plan` 草稿，不写库。父图检测到草稿后进入 `confirm_plan`，`interrupt` 暂停等待用户：
+`save_insurance_plan` 只把方案写成 `pending_plan` 草稿，不写库。父图检测到草稿后先进入 `validate_plan` 核对产品编号、名称、险种与在售状态的一致性并签发 `draft_id`（不一致或下架则在重试上限内直接退回重做，不展示错误卡片），通过后才进入 `confirm_plan` 暂停等待用户决策（提交决策时服务侧校验草稿与当前挂起中断匹配）：
 
 - **approve**：校验草稿后写入 `insurance_plans` 与明细表并实时推送方案产品卡片；若校验发现产品无效或已下架，则清空草稿并引导重新推荐；
 - **reject**：清空草稿，把原因作为修改诉求跳回推荐子图，重新查询候选产品并生成新草稿；
@@ -288,19 +291,20 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）与�
 
 ## 测试与构建
 
-后端离线回归测试（117 项）：
+后端离线回归测试（131 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储测试基于内存 SQLite）。覆盖范围包括聊天前置校验、SSE 心跳与断流清理、会话互斥、画像首轮注入、方案查询与投保状态联动、方案删除回滚、RAG 并发锁与导入失败补偿等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储测试基于内存 SQLite）。覆盖范围包括聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案查询与投保状态联动、方案删除回滚、人工服务工单幂等与脱敏、RAG 并发锁与导入失败补偿等。
 
-前端代码检查与构建：
+前端单元测试、代码检查与构建：
 
 ```bash
 cd frontend
+node --experimental-strip-types --test tests/advisorState.test.ts
 npm run lint
 npm run build
 ```
@@ -310,7 +314,7 @@ npm run build
 为保持诚实，以下功能在当前版本中**尚未落地**，不应视为已实现：
 
 - **认证与权限**：身份完全由前端 localStorage 会话与 `x-user-id` 请求头决定，服务端无 JWT 签名校验。生产环境应接入服务端认证与用户隔离。
-- **理赔 / 转人工 / 兜底节点**：目前返回固定文案，未接入真实业务系统。
+- **理赔 / 转人工 / 兜底节点**：对话编排节点目前仍返回固定文案；人工服务工单（`modules/human_ticket`）已完成持久化表结构与幂等/脱敏 HTTP 接口，尚未接入 LangGraph 对话流与前端交互。
 - **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

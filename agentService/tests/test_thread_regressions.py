@@ -135,6 +135,32 @@ class ThreadServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ref-001", history.messages[1].additional_info)
         self.assertEqual(history.interrupt["confirm_info"], "确认保存？")
 
+    async def test_get_history_filters_internal_instruction_human_messages(self):
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        self.service.repository.find_owned.return_value = SimpleNamespace(id=self.thread_id)
+        snapshot = SimpleNamespace(
+            values={
+                "messages": [
+                    HumanMessage(content="帮我推荐保险"),
+                    HumanMessage(
+                        content="请实际调用 query_candidate_products 查询候选产品。",
+                        additional_kwargs={"internal_instruction": True},
+                    ),
+                    AIMessage(id="ai-1", content="已为您重新生成方案。"),
+                ],
+                "additional_info": {},
+            },
+            interrupts=(),
+            tasks=(),
+        )
+        self.service.agent.aget_state = AsyncMock(return_value=snapshot)
+        history = await self.service.get_history(self.thread_id, 7)
+        self.assertEqual([(m.role, m.content) for m in history.messages], [
+            ("user", "帮我推荐保险"),
+            ("assistant", "已为您重新生成方案。"),
+        ])
+
 
 class ThreadHttpValidationTests(unittest.TestCase):
     def setUp(self):

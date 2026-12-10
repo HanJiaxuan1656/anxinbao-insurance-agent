@@ -48,9 +48,15 @@ export interface ChatHistory {
 }
 
 export interface PlanInterrupt {
+  draft_id?: string | null;
   plan: unknown;
   confirm_info: string;
   action: Array<'approve' | 'reject' | 'discard'>;
+}
+
+export interface PendingInterrupt {
+  threadId: string;
+  interrupt: PlanInterrupt;
 }
 
 export interface ClauseSource {

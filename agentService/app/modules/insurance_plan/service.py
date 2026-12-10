@@ -19,6 +19,25 @@ class InsurancePlanService:
         self.session = session
         self.repository = InsurancePlanRepository(session)
 
+    async def validate_plan_products(
+        self,
+        data: InsurancePlanCreate,
+    ) -> InsurancePlanCreate:
+        """在展示确认卡前核对草稿产品与产品库的一致性，并规范名称和险种。"""
+        products_by_id = await self.repository.validate_products(
+            data, for_update=False
+        )
+        normalized_items = [
+            item.model_copy(
+                update={
+                    "product_name": products_by_id[item.product_id].name,
+                    "category": products_by_id[item.product_id].category,
+                }
+            )
+            for item in data.items
+        ]
+        return data.model_copy(update={"items": normalized_items})
+
     async def create_plan(
         self,
         user_id: int,

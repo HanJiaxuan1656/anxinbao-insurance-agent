@@ -1,5 +1,6 @@
 from contextlib import AsyncExitStack
 from typing import Any, Literal
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -26,6 +27,14 @@ from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 # 拒绝方案后，模型可能只回一句"我要重新推荐"却不调用工具；
 # 最多补推两次明确指令，超过上限就结束，避免无限循环。
 MAX_REJECT_RETRY = 2
+
+
+def _internal_instruction_message(content: str) -> HumanMessage:
+    """构造仅用于驱动模型重做的内部提示，不在历史接口和闲聊中展示给用户。"""
+    return HumanMessage(
+        content=content,
+        additional_kwargs={"internal_instruction": True},
+    )
 
 
 # 一、定义节点
@@ -55,6 +64,7 @@ async def route_node(
                 "previous_workflow": previous_workflow,
                 "active_workflow": "chitchat",
                 "pending_plan": None,
+                "pending_draft_id": None,
                 "retry_after_reject": None,
             },
             goto=END,
@@ -66,6 +76,7 @@ async def route_node(
             "previous_workflow": previous_workflow,
             "active_workflow": result.intent,
             "pending_plan": None,
+            "pending_draft_id": None,
             "retry_after_reject": None,
         },
         goto=result.intent,
@@ -88,6 +99,58 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
     return ""
 
 
+# 2.0 方案草稿入卡前校验：核对产品编号、名称、险种与在售状态，并签发草稿标识
+async def validate_plan_node(
+    state: InsuranceAgentState,
+) -> dict[str, Any] | Command:
+    """在展示确认卡之前核对草稿与产品库一致性，避免错配草稿进入用户确认。"""
+    pending_plan = state.get("pending_plan")
+    if not pending_plan:
+        return {"pending_plan": None, "pending_draft_id": None}
+
+    try:
+        plan = InsurancePlanCreate.model_validate(pending_plan)
+        async with AsyncSessionFactory() as session:
+            validated_plan = await InsurancePlanService(session).validate_plan_products(
+                plan
+            )
+    except (InvalidPlanProductsError, ValueError) as error:
+        count = state.get("retry_after_reject", 0) or 0
+        cleared = {"pending_plan": None, "pending_draft_id": None}
+        if count < MAX_REJECT_RETRY:
+            return Command(
+                update={
+                    **cleared,
+                    "retry_after_reject": count + 1,
+                    "messages": [
+                        _internal_instruction_message(
+                            f"刚才生成的方案草稿校验未通过（{error}）。"
+                            "请重新调用 query_candidate_products 核对产品编号、名称和险种，"
+                            "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
+                        )
+                    ],
+                },
+                goto="recommendation_plan",
+            )
+        return Command(
+            update={
+                **cleared,
+                "retry_after_reject": None,
+                "messages": [
+                    AIMessage(
+                        f"方案草稿核对失败：{error}。请告诉我您的需求，我为您重新推荐。"
+                    )
+                ],
+            },
+            goto=END,
+        )
+
+    return {
+        "pending_plan": validated_plan.model_dump(mode="json"),
+        "pending_draft_id": str(uuid4()),
+    }
+
+
 # 2.人工确认保险方案节点
 async def confirm_plan_node(
     state: InsuranceAgentState,
@@ -99,12 +162,14 @@ async def confirm_plan_node(
     用户拒绝时带着原因跳回推荐节点，让模型按原因重新生成方案并再次确认。
     """
     pending_plan = state.get("pending_plan")
+    draft_id = state.get("pending_draft_id")
     user_id = runtime.context.user_id
     if not pending_plan:
         return {"messages": [AIMessage("没有待确认的保险方案。")]}
 
     decision = interrupt(
         {
+            "draft_id": draft_id,
             "plan": pending_plan,
             "confirm_info": "是否确认保存这份保险推荐方案？",
             "action": ["approve", "reject", "discard"],
@@ -112,7 +177,7 @@ async def confirm_plan_node(
     )
 
     # 恢复后清空草稿，避免刷新后再次弹出确认卡片。
-    cleared: dict[str, Any] = {"pending_plan": None}
+    cleared: dict[str, Any] = {"pending_plan": None, "pending_draft_id": None}
 
     action = decision.get("action") if isinstance(decision, dict) else None
 
@@ -157,12 +222,10 @@ async def confirm_plan_node(
                     **cleared,
                     "retry_after_reject": count + 1,
                     "messages": [
-                        HumanMessage(
-                            content=(
-                                f"刚才确认的方案校验未通过（{error}）。"
-                                "请重新调用 query_candidate_products 查询有效产品，"
-                                "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
-                            )
+                        _internal_instruction_message(
+                            f"刚才确认的方案校验未通过（{error}）。"
+                            "请重新调用 query_candidate_products 查询有效产品，"
+                            "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
                         )
                     ],
                 },
@@ -196,12 +259,10 @@ async def retry_recommendation_node(state: InsuranceAgentState) -> Command:
         update={
             "retry_after_reject": count + 1,
             "messages": [
-                HumanMessage(
-                    content=(
-                        "请实际调用 query_candidate_products 查询候选产品，"
-                        "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
-                        "不要只用文字说明你准备怎么做。"
-                    )
+                _internal_instruction_message(
+                    "请实际调用 query_candidate_products 查询候选产品，"
+                    "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
+                    "不要只用文字说明你准备怎么做。"
                 )
             ],
         },
@@ -210,9 +271,9 @@ async def retry_recommendation_node(state: InsuranceAgentState) -> Command:
 
 
 def route_after_recommendation(state: InsuranceAgentState) -> str:
-    """推荐子图跑完后的去向：有草稿去确认，重做轮次补推，否则结束。"""
+    """推荐子图跑完后的去向：有草稿先核验再去确认，重做轮次补推，否则结束。"""
     if state.get("pending_plan"):
-        return "confirm_plan"
+        return "validate_plan"
     if state.get("retry_after_reject") is not None:
         count = state.get("retry_after_reject", 0) or 0
         if count < MAX_REJECT_RETRY:
@@ -252,6 +313,7 @@ def init_insurance_orchestrator(
     builder.add_node("chitchat", init_chitchat_agent(resources=resources))
     builder.add_node("recommendation_plan", init_insurance_advisor(resources=resources))
     builder.add_node("retry_recommendation", retry_recommendation_node)
+    builder.add_node("validate_plan", validate_plan_node)
     builder.add_node("confirm_plan", confirm_plan_node)
     builder.add_node("claim", claim_node)
     builder.add_node("human_handoff", human_handoff_node)
@@ -259,16 +321,17 @@ def init_insurance_orchestrator(
 
     builder.add_edge(START, "route")
     builder.add_edge("chitchat", END)
-    # 有草稿去确认；重做轮次没生成草稿则补推工具调用，超过上限才结束。
+    # 有草稿先经 validate_plan 核对产品一致性后再进入确认；重做轮次没生成草稿则补推工具调用。
     builder.add_conditional_edges(
         "recommendation_plan",
         route_after_recommendation,
         {
-            "confirm_plan": "confirm_plan",
+            "validate_plan": "validate_plan",
             "retry_recommendation": "retry_recommendation",
             END: END,
         },
     )
+    builder.add_edge("validate_plan", "confirm_plan")
     builder.add_edge("confirm_plan", END)
     builder.add_edge("claim", END)
     builder.add_edge("human_handoff", END)

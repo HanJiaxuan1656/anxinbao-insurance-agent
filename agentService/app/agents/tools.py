@@ -1,7 +1,10 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import re
 from typing import Annotated, Any
-from langgraph.config import get_stream_writer
+from langgraph.config import get_config, get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
 from fastapi.encoders import jsonable_encoder
@@ -88,10 +91,11 @@ async def save_insurance_plan(
     本工具不会立即写库，父图会暂停并向用户展示确认卡片。
     """
 
-    # 产品合法性由父图确认节点在真正写库时校验；此处只负责生成草稿。
+    # 产品合法性由父图确认节点在展示确认卡前和落库时统一校验；此处生成新草稿并清空旧草稿标识。
     return Command(
         update={
             "pending_plan": plan.model_dump(mode="json"),
+            "pending_draft_id": None,
             "messages": [
                 ToolMessage(
                     content="方案草稿已生成，已提交用户确认，等待确认结果。",
@@ -172,6 +176,57 @@ async def delete_insurance_plan(
 _SUP_TAG_PATTERN = re.compile(r"<\s*sup\s*>\s*(\d+)\s*<\s*/\s*sup\s*>", re.IGNORECASE)
 
 
+class ClauseRefCounter:
+    """为同一轮对话内的多次条款检索分配连续、不冲突的编号起点。"""
+
+    def __init__(self, start: int = 1) -> None:
+        self._next = start
+
+    def allocate(self, count: int) -> int:
+        if count <= 0:
+            return self._next
+        start = self._next
+        self._next += count
+        return start
+
+
+_clause_ref_counter: ContextVar[ClauseRefCounter | None] = ContextVar(
+    "clause_ref_counter",
+    default=None,
+)
+
+
+@contextmanager
+def clause_ref_scope() -> Iterator[ClauseRefCounter]:
+    """在脱离 LangGraph 配置的调用/测试中，为多次条款检索绑定共享编号作用域。"""
+    existing = _clause_ref_counter.get()
+    if existing is not None:
+        yield existing
+        return
+    counter = ClauseRefCounter()
+    token = _clause_ref_counter.set(counter)
+    try:
+        yield counter
+    finally:
+        _clause_ref_counter.reset(token)
+
+
+def _allocate_clause_ref_start(count: int) -> int:
+    try:
+        configurable = get_config().get("configurable", {})
+    except RuntimeError:
+        configurable = {}
+    counter = configurable.get("clause_ref_counter")
+    if isinstance(counter, ClauseRefCounter):
+        return counter.allocate(count)
+
+    scoped = _clause_ref_counter.get()
+    if scoped is not None:
+        return scoped.allocate(count)
+
+    return 1
+
+
 def _normalize_clause_content(content: str) -> str:
     """把条款文本里的脚注 HTML 标签转成「（注N）」。"""
     return _SUP_TAG_PATTERN.sub(r"（注\1）", content)
@@ -196,6 +251,7 @@ async def query_product_clause(
     if not chunks:
         return "没有查询到相关保险条款。"
 
+    start = _allocate_clause_ref_start(len(chunks))
     # 把model转换字典数据
     sources = {
         # 给文档编号，最终格式 {"ref-001": {"content": ""}}
@@ -205,7 +261,7 @@ async def query_product_clause(
             "section_path": chunk.section_path,
             "content": _normalize_clause_content(chunk.content),
         }
-        for i, chunk in enumerate(chunks, start=1)
+        for i, chunk in enumerate(chunks, start=start)
     }
 
     # 把sources写到自定义事件中

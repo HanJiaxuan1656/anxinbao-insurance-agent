@@ -28,29 +28,62 @@ class InsurancePlanRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def create(
+    async def validate_products(
         self,
-        user_id: int,
         data: InsurancePlanCreate,
-    ) -> InsurancePlan:
+        *,
+        for_update: bool = False,
+    ) -> dict[int, Product]:
+        """校验方案中每个产品的存在性、在售状态及名称/险种一致性。"""
         product_ids = [item.product_id for item in data.items]
-        products = (
-            await self.session.scalars(
-                select(Product)
-                .where(Product.id.in_(product_ids))
-                .with_for_update(read=True)
-            )
-        ).all()
+        statement = select(Product).where(Product.id.in_(product_ids))
+        if for_update:
+            statement = statement.with_for_update(read=True)
+        products = (await self.session.scalars(statement)).all()
         products_by_id = {product.id: product for product in products}
-        missing = [product_id for product_id in product_ids if product_id not in products_by_id]
-        inactive = [product.id for product in products if product.status != "active"]
+
+        missing = [
+            product_id
+            for product_id in product_ids
+            if product_id not in products_by_id
+        ]
+        inactive = [
+            product.id for product in products if product.status != "active"
+        ]
+        mismatched = []
+        for item in data.items:
+            product = products_by_id.get(item.product_id)
+            if product is None or product.status != "active":
+                continue
+            if (
+                item.product_name.strip() != product.name.strip()
+                or item.category != product.category
+            ):
+                mismatched.append(
+                    f"产品 {item.product_id} 信息不一致"
+                    f"（草稿为「{item.product_name}」/{item.category}，"
+                    f"实际为「{product.name}」/{product.category}）"
+                )
+
         errors = []
         if missing:
             errors.append(f"以下产品不存在：{', '.join(map(str, missing))}")
         if inactive:
             errors.append(f"以下产品已下架或不可推荐：{', '.join(map(str, inactive))}")
+        if mismatched:
+            errors.extend(mismatched)
         if errors:
-            raise InvalidPlanProductsError("；".join(errors) + "。请重新查询候选产品后修正方案。")
+            raise InvalidPlanProductsError(
+                "；".join(errors) + "。请重新查询候选产品后修正方案。"
+            )
+        return products_by_id
+
+    async def create(
+        self,
+        user_id: int,
+        data: InsurancePlanCreate,
+    ) -> InsurancePlan:
+        await self.validate_products(data, for_update=True)
 
         # 1.计算方案年缴总预算
         item_budgets = [

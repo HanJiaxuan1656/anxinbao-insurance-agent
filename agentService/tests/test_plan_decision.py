@@ -219,6 +219,30 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         sent = seen_inputs[0]
         self.assertEqual([m.content for m in sent[1:]], ["查方案", "暂无方案", "今天天气真好"])
 
+    async def test_confirm_plan_includes_draft_id_and_chitchat_filters_internal_instructions(self):
+        state = {"pending_plan": pending_plan(), "pending_draft_id": "draft-xyz", "retry_after_reject": None}
+        seen_interrupt_payload = {}
+
+        def fake_interrupt(payload):
+            seen_interrupt_payload.update(payload)
+            return {"action": "discard"}
+
+        with patch.object(orchestrator, "interrupt", side_effect=fake_interrupt):
+            result = await orchestrator.confirm_plan_node(state, runtime())
+
+        self.assertEqual(seen_interrupt_payload["draft_id"], "draft-xyz")
+        self.assertIsNone(result["pending_draft_id"])
+
+        filtered = chitchat._plain_dialogue_messages([
+            HumanMessage(content="用户真实问题"),
+            HumanMessage(content="内部重试提示", additional_kwargs={"internal_instruction": True}),
+            AIMessage(content="助手回答"),
+        ])
+        self.assertEqual([m.content for m in filtered], ["用户真实问题", "助手回答"])
+
+        retry_cmd = await orchestrator.retry_recommendation_node({"retry_after_reject": 0})
+        self.assertTrue(retry_cmd.update["messages"][0].additional_kwargs.get("internal_instruction"))
+
 
 if __name__ == "__main__":
     unittest.main()

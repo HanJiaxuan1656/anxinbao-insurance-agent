@@ -9,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
 from app.agents.schemas import AdditionalInfo, InsuranceAgentContext
+from app.agents.tools import ClauseRefCounter
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
 from app.infra.database import AsyncSessionFactory
@@ -18,6 +19,76 @@ from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from app.modules.chat_thread.repository import ChatThreadRepository
 
 logger = get_logger(__name__)
+
+_PRODUCT_LIST_KEYS = ("candidate_products", "plan_items")
+
+
+class NoPendingInterruptError(ApplicationError):
+    status_code = 409
+    code = "NO_PENDING_INTERRUPT"
+    message = "当前没有待确认的保险方案"
+
+
+class StaleInterruptDraftError(ApplicationError):
+    status_code = 409
+    code = "STALE_INTERRUPT_DRAFT"
+    message = "方案草稿已更新或不属于当前会话，请刷新后确认最新方案"
+
+
+def _extract_interrupts(snapshot: Any) -> tuple[Any, ...]:
+    interrupts = tuple(getattr(snapshot, "interrupts", None) or ())
+    if interrupts:
+        return interrupts
+    for task in getattr(snapshot, "tasks", ()) or ():
+        task_interrupts = getattr(task, "interrupts", None)
+        if task_interrupts:
+            return tuple(task_interrupts)
+    return ()
+
+
+def _product_entry_key(item: Any) -> tuple[str, str, str] | None:
+    if not isinstance(item, dict):
+        return None
+    item_id = item.get("id")
+    plan_id = str(item.get("plan_id") or "")
+    if item_id is not None:
+        return ("id", str(item_id), plan_id)
+    product_id = item.get("product_id")
+    if product_id is not None:
+        return ("product_id", str(product_id), plan_id)
+    return None
+
+
+def _merge_product_entries(existing: list[Any], incoming: list[Any]) -> list[Any]:
+    merged = list(existing)
+    index_by_key: dict[tuple[str, str, str], int] = {}
+    for index, item in enumerate(merged):
+        key = _product_entry_key(item)
+        if key is not None:
+            index_by_key[key] = index
+
+    for item in incoming:
+        key = _product_entry_key(item)
+        if key is not None and key in index_by_key:
+            merged[index_by_key[key]] = item
+            continue
+        if key is not None:
+            index_by_key[key] = len(merged)
+        merged.append(item)
+    return merged
+
+
+def _merge_sse_additional_info(
+    collected: AdditionalInfo, incoming: AdditionalInfo
+) -> None:
+    """合并同轮推送的附加信息，产品列表按条目标识去重追加而非整批覆盖。"""
+    for key, value in incoming.items():
+        if key in _PRODUCT_LIST_KEYS and isinstance(value, list):
+            existing = collected.get(key)
+            if isinstance(existing, list):
+                collected[key] = _merge_product_entries(existing, value)
+                continue
+        collected[key] = value
 
 
 class ChatService:
@@ -51,7 +122,16 @@ class ChatService:
                 )
                 if thread is None:
                     raise ChatThreadNotFoundError
-            self._stream = self._stream_events(user_id, request)
+            pre_snapshot = None
+            if request.decision is not None:
+                config: dict[str, Any] = {
+                    "configurable": {"thread_id": str(request.thread_id)}
+                }
+                pre_snapshot = await self.agent.aget_state(config)
+                self._validate_pending_interrupt(pre_snapshot, request.decision)
+            self._stream = self._stream_events(
+                user_id, request, pre_snapshot=pre_snapshot
+            )
             return self._stream
         except BaseException:
             await self._release_operation()
@@ -113,8 +193,34 @@ class ChatService:
             {"additional_info": {final_message.id: collected_info}},
         )
 
+    @staticmethod
+    def _validate_pending_interrupt(
+        snapshot: Any, decision: dict[str, Any]
+    ) -> None:
+        interrupts = _extract_interrupts(snapshot)
+        if not interrupts:
+            raise NoPendingInterruptError
+        interrupt_value = getattr(interrupts[0], "value", None)
+        active_draft_id = (
+            interrupt_value.get("draft_id")
+            if isinstance(interrupt_value, dict)
+            else None
+        )
+        submitted_draft_id = decision.get("draft_id")
+        if active_draft_id is not None and (
+            submitted_draft_id is None
+            or str(submitted_draft_id) != str(active_draft_id)
+        ):
+            raise StaleInterruptDraftError
+        if active_draft_id is None and submitted_draft_id is not None:
+            raise StaleInterruptDraftError
+
     async def _stream_events(
-        self, user_id: int, request: ChatRequest
+        self,
+        user_id: int,
+        request: ChatRequest,
+        *,
+        pre_snapshot: Any | None = None,
     ) -> AsyncIterator[ServerSentEvent]:
         config: dict[str, Any] = {
             "configurable": {"thread_id": str(request.thread_id)}
@@ -123,7 +229,8 @@ class ChatService:
         info_persisted = False
         baseline_count = 0
         try:
-            pre_snapshot = await self.agent.aget_state(config)
+            if pre_snapshot is None:
+                pre_snapshot = await self.agent.aget_state(config)
             baseline_count = len(pre_snapshot.values.get("messages", []))
 
             if request.decision is not None:
@@ -148,9 +255,16 @@ class ChatService:
             else:
                 graph_input = {"messages": [HumanMessage(content=request.message)]}
 
+            stream_config: dict[str, Any] = {
+                "configurable": {
+                    **config["configurable"],
+                    # 同轮多次检索条款时按本次请求共享递增值分配编号，避免 ref-001 相互覆盖。
+                    "clause_ref_counter": ClauseRefCounter(),
+                }
+            }
             stream = self.agent.astream(
                 graph_input,
-                config,
+                stream_config,
                 context=InsuranceAgentContext(user_id=user_id),
                 stream_mode=["messages", "custom"],
                 subgraphs=True,
@@ -169,7 +283,7 @@ class ChatService:
                             else payload
                         )
                         if isinstance(sse_data, dict):
-                            collected_info.update(sse_data)
+                            _merge_sse_additional_info(collected_info, sse_data)
                         yield ServerSentEvent(
                             data=sse_data,
                             event="additional_info",
@@ -204,13 +318,7 @@ class ChatService:
             # interrupt 时本轮没有新的可展示回答：先把中断交给前端，
             # 只在本轮确实生成过新 AIMessage 时才绑定引用，避免误绑到上一轮旧消息。
             snapshot = await self.agent.aget_state(config)
-            interrupts = getattr(snapshot, "interrupts", None) or ()
-            if not interrupts:
-                for task in getattr(snapshot, "tasks", ()) or ():
-                    task_interrupts = getattr(task, "interrupts", None)
-                    if task_interrupts:
-                        interrupts = task_interrupts
-                        break
+            interrupts = _extract_interrupts(snapshot)
             if interrupts:
                 for item in interrupts:
                     yield ServerSentEvent(data=item.value, event="interrupt")
