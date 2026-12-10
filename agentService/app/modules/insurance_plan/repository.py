@@ -136,6 +136,7 @@ class InsurancePlanRepository:
             product_id=item.product_id,
             product_name=product.name,
             category=product.category,
+            image_url=product.image_url,
             priority=item.priority,
             recommendation_reason=item.recommendation_reason,
             annual_premium_budget=item.annual_premium_budget,

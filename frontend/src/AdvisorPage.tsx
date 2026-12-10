@@ -13,7 +13,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Spin } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
@@ -61,6 +61,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(null);
   const [planItemStatuses, setPlanItemStatuses] = useState<Record<string, ProductPlanStatus>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const instantScrollRef = useRef(false);
   const activeThreadIdRef = useRef<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
@@ -99,6 +100,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     try {
       const history = await getChatHistory(userId, threadId, controller.signal);
       if (controller.signal.aborted || requestSeq !== historySeqRef.current) return;
+      instantScrollRef.current = true;
       setMessages(normalizeHistoryMessages(history.messages));
       setPendingInterrupt(history.interrupt);
     } catch (reason) {
@@ -237,7 +239,13 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     };
   }, [createThread, loadMessages, onSessionExpired, userId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (instantScrollRef.current) {
+      const container = bottomRef.current?.parentElement;
+      if (container) container.scrollTop = container.scrollHeight;
+      instantScrollRef.current = false;
+      return;
+    }
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, sending]);
 

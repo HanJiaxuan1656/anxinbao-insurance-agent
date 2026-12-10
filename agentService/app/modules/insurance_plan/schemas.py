@@ -106,6 +106,7 @@ class InsurancePlanItemRead(BaseModel):
     product_id: int
     product_name: str
     category: str
+    image_url: str | None = None
     priority: int
     recommendation_reason: str | None
     annual_premium_budget: Decimal | None
