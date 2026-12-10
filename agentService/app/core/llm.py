@@ -1,10 +1,10 @@
 """生成类模型的统一入口。
 
 本项目的模型分两类：
-1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 条款整理，
+1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 转人工受理 / 条款整理，
    可在 205 本机 Ollama 与阿里百炼之间自由切换：全局改 CHAT_PROVIDER，
    单个节点改 ROUTE_PROVIDER / ADVISOR_PROVIDER / CHITCHAT_PROVIDER /
-   CLAUSE_PROVIDER（留空则跟随全局）。
+   HANDOFF_PROVIDER / CLAUSE_PROVIDER（留空则跟随全局）。
 2. 检索类（不在本模块）：Embedding、Rerank，固定走百炼，
    见 app/rag/vector_store.py、app/rag/retriever.py。
 """
@@ -27,12 +27,12 @@ def build_chat_model(
 ):
     """构造生成类模型，通道由 provider 或全局 CHAT_PROVIDER 决定。
 
-    provider 为 None 或空字符串时回退到全局 settings.llm.provider，供四个节点
+    provider 为 None 或空字符串时回退到全局 settings.llm.provider，供五个节点
     分别指定自己的通道（Ollama / 百炼）；.env 里留空即解析为空字符串。
     传值时只影响本次构造。
 
     max_tokens 仅 RAG 条款整理会传：整篇 PDF 转 Markdown 需要大输出预算。
-    其余三个节点不传，使用模型默认输出长度。
+    其余节点不传，使用模型默认输出长度。
     """
     llm = settings.llm
     # .env 里留空写成 "KEY=" 会得到空字符串，与 None 同样视为跟随全局

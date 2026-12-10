@@ -1405,6 +1405,99 @@ a {
   padding: 14px 18px 16px;
 }
 
+.handoff-form {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 16px 18px 4px;
+}
+
+.handoff-form > .ant-alert {
+  grid-column: 1 / -1;
+}
+
+.handoff-form label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.handoff-form label > span {
+  color: #52676a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.handoff-form__wide {
+  grid-column: 1 / -1;
+}
+
+.ticket-list {
+  display: grid;
+  gap: 12px;
+}
+
+.ticket-item {
+  background: #fbfdfd;
+  border: 1px solid #e0e9e8;
+  border-radius: 7px;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.ticket-item__top {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.ticket-item__top strong {
+  color: #1d3134;
+  font-size: 15px;
+}
+
+.ticket-item p {
+  color: #52676a;
+  line-height: 1.6;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-item dl {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.ticket-item dl > div {
+  background: #f5f8f8;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.ticket-item dt {
+  color: #7b898c;
+  font-size: 11px;
+  margin-bottom: 3px;
+}
+
+.ticket-item dd {
+  color: #1d3134;
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-item small {
+  color: #8b989b;
+  font-size: 11px;
+}
+
 .chat-composer {
   align-items: flex-end;
   border-top: 1px solid #e3e8e8;

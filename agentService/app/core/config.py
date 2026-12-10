@@ -80,6 +80,7 @@ class LLMSettings(EnvSettings):
     route_provider: str | None = Field(alias="ROUTE_PROVIDER", default=None)
     advisor_provider: str | None = Field(alias="ADVISOR_PROVIDER", default=None)
     chitchat_provider: str | None = Field(alias="CHITCHAT_PROVIDER", default=None)
+    handoff_provider: str | None = Field(alias="HANDOFF_PROVIDER", default=None)
     clause_provider: str | None = Field(alias="CLAUSE_PROVIDER", default=None)
 
     # 通道 A：原生 Ollama

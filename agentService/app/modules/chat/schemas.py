@@ -27,5 +27,8 @@ class ChatRequest(BaseModel):
             if action == "reject" and not str(
                 self.decision.get("reject_reason") or ""
             ).strip():
-                raise ValueError("继续调整方案时必须提供 reject_reason")
+                raise ValueError("继续调整时必须提供 reject_reason")
+            payload = self.decision.get("payload")
+            if payload is not None and not isinstance(payload, dict):
+                raise ValueError("decision.payload 必须是对象")
         return self

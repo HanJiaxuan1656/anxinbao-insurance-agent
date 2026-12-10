@@ -2,7 +2,7 @@
 
 一个基于 **FastAPI + LangGraph + RAG** 的保险咨询应用。用户可以用自然语言咨询保险产品、获取带条款引用的回答、让 AI 搭配保险方案，并在保存前人工确认或填写调整意见重新推荐。
 
-后端采用「父图分发 + 两个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
+后端采用「父图分发 + 三个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
 
 > 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示。
 
@@ -16,7 +16,7 @@
 
 ### 2. 智能咨询与方案推荐
 
-用户用自然语言说明需求，顾问会先询问缺失信息（被保人、险种、预算、社保情况），再检索候选产品生成方案草稿，弹出确认卡片而非直接写库；确认保存后会推送带“去投保”入口的方案卡片，支持继续进入投保流程并同步各产品投保状态（`uninsured` → `applying` → `insured`）。
+用户用自然语言说明需求，顾问会先询问缺失信息（被保人、险种、预算、社保情况），再用文字列出候选产品与推荐理由并追问是否生成正式方案；用户明确要求后才生成方案草稿、弹出确认卡片而非直接写库，确认保存后写入 `insurance_plans` 与明细表。投保流程页目前仅做步骤流转演示。
 
 ![咨询与方案确认](docs/images/02-chat-and-confirm.png)
 
@@ -36,10 +36,15 @@
 
 ![引用详情抽屉](docs/images/05-citation-detail.png)
 
+### 5. 转人工服务与工单确认
+
+用户说「转人工」或提出投诉、纠纷、核保复议、理赔争议时，顾问会结合前文归纳咨询分类与问题描述，追问缺失的姓名和有效联系电话；信息齐全后弹出可编辑的工单确认卡片（咨询类型、联系人、电话、关联保单号、方便回电时间、问题描述），六个字段均可直接在卡片上修改，提交时按会话与草稿 ID 幂等建单。模型自动归纳的问题描述以用户第一人称口吻填写，避免「用户反映…」这类第三人称内部备注。页面上方「人工工单」抽屉可查看状态与脱敏后的联系信息。
+
 ## 核心特性
 
-- **多智能体编排**：LangGraph 父图 9 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 草稿核验 / 方案确认 / 理赔 / 转人工 / 兜底），其中闲聊与方案推荐为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
-- **Human-in-the-loop**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写库并推送方案卡片。
+- **多智能体编排**：LangGraph 父图 11 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 方案草稿核验 / 方案确认 / 理赔 / 转人工受理 / 工单草稿核验 / 工单确认 / 兜底），其中闲聊、方案推荐与转人工受理为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
+- **Human-in-the-loop**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。
+- **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类，`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉查看进度。
 - **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
 - **逐句引用溯源**：工具层通过请求级计数器 `ClauseRefCounter` 为同轮多次条款检索分配连续唯一编号（`ref-001`、`ref-002`…），避免多产品对比互相覆盖；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
 - **认证与数据隔离**：提供用户名/邮箱注册与登录，采用 `pwdlib (Argon2)` 加盐哈希存储密码、`PyJWT` 签发 Bearer Token；所有会话、方案与工单接口均在服务端验签并校验 `active` 状态后提取 `user_id`。
@@ -69,12 +74,18 @@ flowchart TB
     ORCH --> ROUTE[route<br/>意图路由]
     ROUTE --> CHAT[chitchat 子图]
     ROUTE --> ADV[recommendation_plan<br/>子图]
-    ROUTE --> OTHER[claim / human<br/>/ fallback 占位]
-    ADV --> VAL[validate_plan<br/>草稿核验]
+    ROUTE --> HAND[human_handoff<br/>转人工子图]
+    ROUTE --> OTHER[claim / fallback<br/>占位]
+    ADV --> VAL[validate_plan<br/>方案草稿核验]
     VAL --> CONF[confirm_plan<br/>中断确认]
     CONF -->|approve| DB
     CONF -->|reject + 原因| ADV
+    HAND --> HVAL[validate_handoff<br/>工单草稿核验]
+    HVAL --> HCONF[confirm_handoff<br/>工单确认]
+    HCONF -->|approve| TICKETS[(人工服务工单)]
+    HCONF -->|载荷校验失败| HAND
     ADV --> TOOLS[六个业务工具]
+    HAND --> HTOOLS[画像 / 工单草稿工具]
     TOOLS --> RET[retriever<br/>混合检索 + 重排]
     RET --> MIL[Milvus 向量库]
     RET --> PG1[(PostgreSQL<br/>父块)]
@@ -84,10 +95,12 @@ flowchart TB
 主图节点流转：
 
 ```
-START → route →┬→ chitchat ────────────────→ END
+START → route →┬→ chitchat ────────────────────────────────→ END
                ├→ recommendation_plan ─┬→ validate_plan → confirm_plan → END
                │                       └→ END（无草稿）
-               ├→ claim / human_handoff / fallback → END
+               ├→ human_handoff ───────┬→ validate_handoff → confirm_handoff → END
+               │                       └→ END（未收集齐信息）
+               ├→ claim / fallback → END（占位文案）
                └→ retry_recommendation → recommendation_plan（拒绝后模型未调用工具时补推）
 ```
 
@@ -102,7 +115,8 @@ hm-insurance/
 │   │   │   ├── intent_router.py  # 两级意图识别
 │   │   │   ├── insurance_advisor.py # 推荐子图 + 系统提示词
 │   │   │   ├── chitchat.py       # 闲聊子图（连续计数 + 阈值引导）
-│   │   │   ├── tools.py          # 六个业务工具
+│   │   │   ├── human_handoff.py  # 转人工子图（信息收集 + 工单草稿）
+│   │   │   ├── tools.py          # 七个业务工具（推荐六个 + 工单草稿）
 │   │   │   ├── middleware.py     # 首轮自动注入用户画像
 │   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
@@ -112,14 +126,14 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（140 项）
+│   ├── tests/                    # unittest 离线回归测试（160 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
 │   ├── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
 │   ├── src/advisorState.ts       # 会话隔离、草稿决策与错误回滚纯函数
 │   ├── src/ApplicationPage.tsx   # 投保流程演示页
-│   ├── tests/                    # Node 内置测试（8 项）
+│   ├── tests/                    # Node 内置测试（12 项）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
@@ -134,7 +148,7 @@ hm-insurance/
 - Python 3.11+（建议 3.12）与 pip
 - Node.js 18+ 与 npm
 - 已就绪的 PostgreSQL 16（首次启动需执行 `deploy/postgres/init/*.sql` 建表）
-- 已就绪的 Milvus 2.6+，并通过 SSH 隧道映射到本机 `127.0.0.1:19530`
+- 已就绪的 Milvus 3.0（客户端依赖 `pymilvus==3.0.3`），并通过 SSH 隧道映射到本机 `127.0.0.1:19530`
 - 一个 DashScope（阿里百炼）API Key，以及 MinerU Token
 
 ### 1. 准备基础设施
@@ -172,7 +186,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 | 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
 | 模型 | `CHAT_PROVIDER` | 生成类模型全局通道开关：`ollama` / `dashscope` | `dashscope` |
-| 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
+| 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `HANDOFF_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 转人工受理 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
 | 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
 | 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
 | 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据，**Embedding 固定依赖，切 Ollama 时仍需保留** | — |
@@ -265,7 +279,7 @@ VITE_BACKEND_PORT=8001
 | GET | `/api/v1/human-tickets/{ticket_id}` | Bearer | 查询指定人工服务工单详情 |
 | POST | `/api/v1/chat` | Bearer | 发送消息 / 提交确认结果（SSE 流式响应） |
 
-`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源 / 候选产品 / 已保存方案明细卡片）、`interrupt`（方案确认卡片）、`error`、`done`，另有 `: ping` 心跳。
+`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
 
 ## 关键实现说明
 
@@ -287,11 +301,20 @@ VITE_BACKEND_PORT=8001
 
 若确认卡片展示期间用户未点击按钮而在输入框直接发出新消息，路由节点会主动清空残留草稿，防止后续普通咨询后重复弹出旧方案卡片。中断放在父图独立节点而非工具内部，是因为工具内 `interrupt` 在恢复时会重放整个 ReAct 循环，导致重复查询与重复生成方案。
 
+### 转人工工单确认
+
+意图路由把投诉、纠纷、核保人工复议、理赔争议与明确的「转人工」请求分到 `human_handoff` 子图，并在多轮追问期间保持该工作流，避免简短的姓名或电话被误判成普通咨询。子图结合历史对话归纳咨询分类与问题描述，只在姓名、有效联系电话、问题描述齐全时调用 `save_handoff_draft` 写入 `pending_handoff`。父图 `validate_handoff` 用 `HandoffTicketCreate` 校验并签发 `draft_id`，`confirm_handoff` 以 `interrupt` 暂停展示可编辑确认卡：
+
+- **approve**：把卡片内编辑的字段与草稿按白名单合并后再次校验，按 `thread_id + draft_id` 幂等写入 `human_handoff_tickets`，返回脱敏后的手机号与保单号；合并后校验不通过则在重试上限内退回受理子图重新收集；
+- **discard**：清空草稿直接结束本轮。
+
+提交决策时服务侧先校验挂起中断的类型与草稿 ID，再校验工单载荷，过期卡片、跨会话提交与非法字段都在写库前被拦截。确认卡片刷新后由历史接口按 `interrupt_type=handoff_confirm` 恢复；已建工单可在页面上方「人工工单」抽屉查看。
+
 ### 附加信息与引用的双通道
 
-custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）与结构化产品/方案卡片（`candidate_products` / `plan_items`）走两条路：
+custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走两条路：
 
-- **实时通道**：工具与确认节点内安全调用 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` 捕获 → 转 SSE `additional_info` → 前端同步渲染可点击角标或方案卡片；
+- **实时通道**：条款检索工具内安全调用 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` 捕获 → 转 SSE `additional_info` → 前端同步渲染可点击角标；
 - **持久通道**：流中累积到局部变量 → 流结束后仅按**本轮新产生**的最终 `AIMessage.id` 写入 `State.additional_info`（避免未产出新回复的 `interrupt` 误覆上一轮消息）→ checkpointer 落库 → 刷新后由历史接口按消息 id 恢复。
 
 前端通过正则扫描 `[ref-xxx]` 标记，与来源字典匹配才渲染为角标，未匹配则原样显示文本。
@@ -304,14 +327,14 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）与�
 
 ## 测试与构建
 
-后端离线回归测试（140 项）：
+后端离线回归测试（160 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案查询与投保状态联动、方案删除回滚、人工服务工单幂等与脱敏、RAG 并发锁与导入失败补偿等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案查询与投保状态联动、方案删除回滚、转人工工单草稿校验与确认/载荷校验退回、中断类型识别与工单载荷校验、工单幂等与脱敏、问题描述用户视角契约、RAG 并发锁与导入失败补偿等。
 
 前端单元测试、代码检查与构建：
 
@@ -326,8 +349,8 @@ npm run build
 
 为保持诚实，以下功能在当前版本中**尚未落地**，不应视为已实现：
 
-- **理赔 / 转人工 / 兜底节点**：对话编排节点目前仍返回固定文案；人工服务工单（`modules/human_ticket`）已完成持久化表结构与幂等/脱敏 HTTP 接口，尚未接入 LangGraph 对话流与前端交互。
-- **投保试算与订单/保单闭环**：数据库已预置费率表、试算适配器、订单与保单表结构，但后端尚未实现保费试算与下单出单接口，前端投保页目前仅做步骤流转演示并更新方案项投保状态。
+- **理赔 / 兜底节点**：对话编排节点目前仍返回固定文案；转人工流程已接入 LangGraph 与前端确认/工单列表交互。
+- **投保试算与订单/保单闭环**：数据库已预置费率表、试算适配器、订单与保单表结构，但后端尚未实现保费试算、下单出单与方案列表接口，前端也没有独立方案列表页；投保页目前仅做步骤流转演示并更新方案项投保状态。
 - **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

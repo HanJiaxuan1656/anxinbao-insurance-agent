@@ -27,6 +27,10 @@ npm run build  # TypeScript 类型检查 + Vite 生产构建
 
 前端通过 `AuthModal` 对接后端 `/api/v1/auth/register` 与 `/api/v1/auth/login`，将 `accessToken` 与用户信息保存在 `localStorage`（键 `insurance-mall-auth-v3`），所有受保护业务请求与 SSE 对话均携带 `Authorization: Bearer <token>`，并在启动时通过 `/api/v1/auth/me` 校验登录态有效性。
 
+## 转人工与工单交互
+
+`AdvisorPage` 依据 SSE `interrupt` 事件的 `interrupt_type` 分流确认卡片：`plan_confirm` 渲染方案确认卡，`handoff_confirm` 渲染 `HandoffConfirmCard`（咨询类型、联系人、电话、关联保单号、方便回电时间与问题描述均可直接在卡片上编辑，提交前由 `validateHandoffDraftForm` 校验，只提供「确认提交工单」与「暂不提交」两个动作）。页面上方「人工工单」按钮打开抽屉，通过 `/api/v1/human-tickets` 查看当前用户的工单状态与脱敏联系信息；「继续调整」弹窗仅用于方案确认卡。前端单元测试 12 项覆盖中断识别、工单表单规范化与校验、决策载荷构建及会话隔离。
+
 ## 后端地址配置
 
 本地开发默认代理到 `http://127.0.0.1:8001`。如需覆盖，复制 `.env.example` 为 `.env.local` 后修改 `VITE_BACKEND_HOST` 和 `VITE_BACKEND_PORT`。

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NotRequired
+from uuid import UUID
 
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
@@ -9,6 +10,7 @@ class InsuranceAgentContext:
     """保险顾问Agent运行时上下文"""
 
     user_id: int
+    thread_id: UUID | None = None
 
 
 
@@ -65,3 +67,7 @@ class InsuranceAgentState(MessagesState):
     # 拒绝方案后的重做计数：None 表示普通轮次；整数表示已重试次数。
     # 仅用于兜底"模型只说要重做却不调用工具"的情况，由 route 节点清零。
     retry_after_reject: NotRequired[int | None]
+    # 转人工工单草稿：由转人工子图收集、父图校验签发 draft_id 后交由确认节点消费。
+    pending_handoff: NotRequired[dict[str, Any] | None]
+    pending_handoff_draft_id: NotRequired[str | None]
+    retry_handoff_count: NotRequired[int | None]

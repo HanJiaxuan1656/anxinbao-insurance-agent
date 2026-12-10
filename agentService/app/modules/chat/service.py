@@ -7,6 +7,7 @@ from fastapi.sse import ServerSentEvent
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
+from pydantic import ValidationError
 
 from app.agents.schemas import AdditionalInfo, InsuranceAgentContext
 from app.agents.tools import ClauseRefCounter
@@ -18,6 +19,10 @@ from app.infra.thread_coordination import thread_operation
 from app.modules.chat.schemas import ChatRequest
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from app.modules.chat_thread.repository import ChatThreadRepository
+from app.modules.human_ticket.schemas import (
+    format_handoff_validation_error,
+    merge_handoff_payload,
+)
 
 logger = get_logger(__name__)
 
@@ -27,13 +32,58 @@ _PRODUCT_LIST_KEYS = ("candidate_products", "plan_items")
 class NoPendingInterruptError(ApplicationError):
     status_code = 409
     code = "NO_PENDING_INTERRUPT"
-    message = "当前没有待确认的保险方案"
+    message = "当前没有待确认的操作"
 
 
 class StaleInterruptDraftError(ApplicationError):
     status_code = 409
     code = "STALE_INTERRUPT_DRAFT"
-    message = "方案草稿已更新或不属于当前会话，请刷新后确认最新方案"
+    message = "确认信息已更新或不属于当前会话，请刷新后重试"
+
+
+class InvalidHandoffPayloadError(ApplicationError):
+    status_code = 422
+    code = "INVALID_HANDOFF_PAYLOAD"
+    message = "人工工单信息校验失败"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
+def _extract_interrupt_type(interrupt_value: Any) -> str:
+    """识别当前中断的业务类型，兼容未显式携带 interrupt_type 的旧方案中断。"""
+    if isinstance(interrupt_value, dict):
+        explicit = interrupt_value.get("interrupt_type")
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+        if "ticket" in interrupt_value:
+            return "handoff_confirm"
+    return "plan_confirm"
+
+
+def _decision_message_text(interrupt_type: str, decision: dict[str, Any]) -> str:
+    """按中断类型生成写入对话历史的决策文本。"""
+    action = decision.get("action")
+    if interrupt_type == "handoff_confirm":
+        if action == "approve":
+            return "确认提交人工服务工单"
+        if action == "discard":
+            return "暂不提交，取消本次转人工申请"
+        reason = decision.get("reject_reason")
+        return (
+            f"继续调整人工服务申请，补充说明：{reason}"
+            if reason
+            else "继续调整人工服务申请"
+        )
+
+    if action == "approve":
+        return "确认保存保险方案"
+    if action == "discard":
+        return "暂不生成方案，取消本次方案草稿"
+    reason = decision.get("reject_reason")
+    return f"取消保存保险方案，原因：{reason}" if reason else "取消保存保险方案"
 
 
 def _product_entry_key(item: Any) -> tuple[str, str, str] | None:
@@ -113,16 +163,21 @@ class ChatService:
                 if thread is None:
                     raise ChatThreadNotFoundError
             pre_snapshot = None
+            pre_interrupts: tuple[Any, ...] = ()
             if request.decision is not None:
                 config: dict[str, Any] = {
                     "configurable": {"thread_id": str(request.thread_id)}
                 }
-                pre_snapshot, interrupts = await resolve_pending_interrupts(
+                pre_snapshot, pre_interrupts = await resolve_pending_interrupts(
                     self.agent, config
                 )
-                self._validate_pending_interrupt(interrupts, request.decision)
+                self._validate_pending_interrupt(pre_interrupts, request.decision)
+                self._validate_decision_payload(pre_interrupts, request.decision)
             self._stream = self._stream_events(
-                user_id, request, pre_snapshot=pre_snapshot
+                user_id,
+                request,
+                pre_snapshot=pre_snapshot,
+                pre_interrupts=pre_interrupts,
             )
             return self._stream
         except BaseException:
@@ -206,12 +261,38 @@ class ChatService:
         if active_draft_id is None and submitted_draft_id is not None:
             raise StaleInterruptDraftError
 
+    @staticmethod
+    def _validate_decision_payload(
+        interrupts: tuple[Any, ...], decision: dict[str, Any]
+    ) -> None:
+        if not interrupts or decision.get("action") != "approve":
+            return
+        interrupt_value = getattr(interrupts[0], "value", None)
+        if _extract_interrupt_type(interrupt_value) != "handoff_confirm":
+            return
+        base_ticket = (
+            interrupt_value.get("ticket")
+            if isinstance(interrupt_value, dict)
+            else None
+        )
+        override = decision.get("payload")
+        try:
+            merge_handoff_payload(
+                base_ticket if isinstance(base_ticket, dict) else None,
+                override if isinstance(override, dict) else None,
+            )
+        except ValidationError as error:
+            raise InvalidHandoffPayloadError(
+                format_handoff_validation_error(error)
+            ) from error
+
     async def _stream_events(
         self,
         user_id: int,
         request: ChatRequest,
         *,
         pre_snapshot: Any | None = None,
+        pre_interrupts: tuple[Any, ...] = (),
     ) -> AsyncIterator[ServerSentEvent]:
         config: dict[str, Any] = {
             "configurable": {"thread_id": str(request.thread_id)}
@@ -225,20 +306,17 @@ class ChatService:
             baseline_count = len(pre_snapshot.values.get("messages", []))
 
             if request.decision is not None:
-                # 恢复中断：同时把用户确认写进历史，保证刷新后与前端一致。
-                action = request.decision.get("action")
-                if action == "approve":
-                    decision_text = "确认保存保险方案"
-                elif action == "discard":
-                    decision_text = "暂不生成方案，取消本次方案草稿"
-                else:
-                    # 调整方向要作为真实诉求进入历史，模型跳回推荐节点后才能据此重做方案。
-                    reason = request.decision.get("reject_reason")
-                    decision_text = (
-                        f"取消保存保险方案，原因：{reason}"
-                        if reason
-                        else "取消保存保险方案"
-                    )
+                # 恢复中断：按中断类型写回对应的确认历史，保证刷新后与前端一致。
+                active_interrupts = pre_interrupts or extract_interrupts(pre_snapshot)
+                interrupt_value = (
+                    getattr(active_interrupts[0], "value", None)
+                    if active_interrupts
+                    else None
+                )
+                interrupt_type = _extract_interrupt_type(interrupt_value)
+                decision_text = _decision_message_text(
+                    interrupt_type, request.decision
+                )
                 graph_input = Command(
                     resume=request.decision,
                     update={"messages": [HumanMessage(content=decision_text)]},
@@ -256,7 +334,9 @@ class ChatService:
             stream = self.agent.astream(
                 graph_input,
                 stream_config,
-                context=InsuranceAgentContext(user_id=user_id),
+                context=InsuranceAgentContext(
+                    user_id=user_id, thread_id=request.thread_id
+                ),
                 stream_mode=["messages", "custom"],
                 subgraphs=True,
             )

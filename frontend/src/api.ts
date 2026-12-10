@@ -7,9 +7,12 @@ import {
 import type {
   AuthSession,
   ChatHistory,
+  ChatInterrupt,
   ChatThread,
+  HandoffTicketDraft,
+  HumanTicket,
   InsuranceCategory,
-  PlanInterrupt,
+  InterruptAction,
   Product,
   UserSummary,
 } from './types';
@@ -20,6 +23,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -191,6 +195,25 @@ export async function deleteChatThread(accessToken: string, threadId: string): P
   });
 }
 
+export function listHumanTickets(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<HumanTicket[]> {
+  return authorizedRequest<HumanTicket[]>('/human-tickets', accessToken, { signal });
+}
+
+export function getHumanTicket(
+  accessToken: string,
+  ticketId: string,
+  signal?: AbortSignal,
+): Promise<HumanTicket> {
+  return authorizedRequest<HumanTicket>(
+    `/human-tickets/${encodeURIComponent(ticketId)}`,
+    accessToken,
+    { signal },
+  );
+}
+
 export async function streamChat(
   accessToken: string,
   threadId: string,
@@ -198,7 +221,7 @@ export async function streamChat(
   handlers: {
     onMessage: (chunk: string) => void;
     onAdditionalInfo?: (info: unknown) => void;
-    onInterrupt?: (interrupt: PlanInterrupt) => void;
+    onInterrupt?: (interrupt: ChatInterrupt) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -237,7 +260,7 @@ function handleSseEvent(
   handlers: {
     onMessage: (chunk: string) => void;
     onAdditionalInfo?: (info: unknown) => void;
-    onInterrupt?: (interrupt: PlanInterrupt) => void;
+    onInterrupt?: (interrupt: ChatInterrupt) => void;
   },
 ) {
   const lines = eventText.split(/\r?\n/);
@@ -261,8 +284,8 @@ function handleSseEvent(
     return;
   }
   if (event === 'error') {
-    const parsed = parseJsonLike(data) as { message?: string } | null;
-    throw new ApiError(parsed?.message ?? data, 500);
+    const parsed = parseJsonLike(data) as { message?: string; code?: string } | null;
+    throw new ApiError(parsed?.message ?? data, 500, parsed?.code);
   }
   // done / ping 等事件无需处理，正常结束
 }
@@ -276,25 +299,57 @@ function parseSseMessage(data: string): string {
   }
 }
 
-function parseInterrupt(data: string): PlanInterrupt | null {
-  const parsed = parseJsonLike(data);
+export function parseInterrupt(raw: unknown): ChatInterrupt | null {
+  const parsed = typeof raw === 'string' ? parseJsonLike(raw) : raw;
   const value = Array.isArray(parsed) ? parsed[0] : parsed;
   if (!value || typeof value !== 'object') return null;
-  const candidate = value as Partial<PlanInterrupt>;
-  if (!('plan' in candidate) || typeof candidate.confirm_info !== 'string') return null;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.confirm_info !== 'string') return null;
+
   const draftId =
     typeof candidate.draft_id === 'string' && candidate.draft_id.trim()
       ? candidate.draft_id.trim()
       : null;
+  const actions: InterruptAction[] = Array.isArray(candidate.action)
+    ? candidate.action.filter(
+        (item): item is InterruptAction =>
+          item === 'approve' || item === 'reject' || item === 'discard',
+      )
+    : ['approve', 'reject', 'discard'];
+
+  if (
+    candidate.interrupt_type === 'handoff_confirm' ||
+    (candidate.ticket && typeof candidate.ticket === 'object')
+  ) {
+    const rawTicket =
+      candidate.ticket && typeof candidate.ticket === 'object'
+        ? (candidate.ticket as Record<string, unknown>)
+        : {};
+    const ticket: HandoffTicketDraft = {
+      category: typeof rawTicket.category === 'string' ? rawTicket.category : '其他人工服务',
+      reason: typeof rawTicket.reason === 'string' ? rawTicket.reason : '',
+      contact_name: typeof rawTicket.contact_name === 'string' ? rawTicket.contact_name : '',
+      contact_phone: typeof rawTicket.contact_phone === 'string' ? rawTicket.contact_phone : '',
+      policy_no: typeof rawTicket.policy_no === 'string' ? rawTicket.policy_no : null,
+      preferred_time:
+        typeof rawTicket.preferred_time === 'string' ? rawTicket.preferred_time : null,
+    };
+    return {
+      interrupt_type: 'handoff_confirm',
+      draft_id: draftId,
+      ticket,
+      confirm_info: candidate.confirm_info,
+      action: actions,
+    };
+  }
+
+  if (!('plan' in candidate)) return null;
   return {
+    interrupt_type: 'plan_confirm',
     draft_id: draftId,
     plan: candidate.plan,
     confirm_info: candidate.confirm_info,
-    action: Array.isArray(candidate.action)
-      ? candidate.action.filter((item): item is PlanInterrupt['action'][number] =>
-          item === 'approve' || item === 'reject' || item === 'discard',
-        )
-      : ['approve', 'reject', 'discard'],
+    action: actions,
   };
 }
 

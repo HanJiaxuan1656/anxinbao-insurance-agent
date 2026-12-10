@@ -1,5 +1,6 @@
 import {
   ArrowLeftOutlined,
+  AuditOutlined,
   CheckCircleOutlined,
   CustomerServiceOutlined,
   DeleteOutlined,
@@ -7,21 +8,26 @@ import {
   MessageOutlined,
   FilePdfOutlined,
   PlusOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
   ShoppingCartOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Spin } from 'antd';
+import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Select, Spin, Tag } from 'antd';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
+  HANDOFF_CATEGORIES,
   buildDecisionSubmission,
   getVisiblePendingInterrupt,
+  isHandoffInterrupt,
+  normalizeHandoffDraftForm,
   removeTrailingEmptyAssistant,
   rollbackFailedDecision,
   shouldAcceptHistoryResult,
+  validateHandoffDraftForm,
 } from './advisorState';
 import {
   ApiError,
@@ -30,6 +36,8 @@ import {
   getChatHistory,
   getInsurancePlan,
   listChatThreads,
+  listHumanTickets,
+  parseInterrupt,
   renameChatThread,
   streamChat,
 } from './api';
@@ -38,7 +46,11 @@ import { MarkdownMessage } from './MarkdownMessage';
 import type {
   AdditionalInfo,
   AuthSession,
+  ChatInterrupt,
   ClauseSource,
+  HandoffInterrupt,
+  HandoffTicketDraft,
+  HumanTicket,
   PendingInterrupt,
   PlanInterrupt,
 } from './types';
@@ -73,18 +85,24 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const [rejectReason, setRejectReason] = useState('');
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(null);
   const [planItemStatuses, setPlanItemStatuses] = useState<Record<string, ProductPlanStatus>>({});
+  const [ticketsDrawerOpen, setTicketsDrawerOpen] = useState(false);
+  const [tickets, setTickets] = useState<HumanTicket[]>([]);
+  const [loadingTickets, setLoadingTickets] = useState(false);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const instantScrollRef = useRef(false);
   const activeThreadIdRef = useRef<string | null>(null);
   const loadingMessagesRef = useRef(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
+  const ticketsAbortRef = useRef<AbortController | null>(null);
   const historySeqRef = useRef(0);
   const accessToken = session.accessToken;
   const visiblePendingInterrupt = getVisiblePendingInterrupt(pendingInterrupt, activeThreadId);
+  const visibleInterrupt = visiblePendingInterrupt?.interrupt ?? null;
   const planIdsKey = useMemo(
-    () => collectPlanIds(messages, visiblePendingInterrupt?.interrupt ?? null).join('|'),
-    [messages, visiblePendingInterrupt],
+    () => collectPlanIds(messages, visibleInterrupt).join('|'),
+    [messages, visibleInterrupt],
   );
 
   useEffect(() => {
@@ -100,7 +118,40 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     stopGeneration();
     historyAbortRef.current?.abort();
     historyAbortRef.current = null;
+    ticketsAbortRef.current?.abort();
+    ticketsAbortRef.current = null;
   }, [stopGeneration]);
+
+  const loadHumanTickets = useCallback(async () => {
+    ticketsAbortRef.current?.abort();
+    const controller = new AbortController();
+    ticketsAbortRef.current = controller;
+    setLoadingTickets(true);
+    setTicketsError(null);
+    try {
+      const loaded = await listHumanTickets(accessToken, controller.signal);
+      if (!controller.signal.aborted) {
+        setTickets(loaded);
+      }
+    } catch (reason) {
+      if (isAbortError(reason) || controller.signal.aborted) return;
+      if (isUnauthorized(reason)) {
+        onSessionExpired();
+        return;
+      }
+      setTicketsError(reason instanceof Error ? reason.message : '人工工单加载失败');
+    } finally {
+      if (ticketsAbortRef.current === controller) {
+        ticketsAbortRef.current = null;
+        setLoadingTickets(false);
+      }
+    }
+  }, [accessToken, onSessionExpired]);
+
+  function openTicketsDrawer() {
+    setTicketsDrawerOpen(true);
+    void loadHumanTickets();
+  }
 
   useEffect(() => abortAllRequests, [abortAllRequests]);
 
@@ -128,8 +179,9 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       }
       instantScrollRef.current = true;
       setMessages(normalizeHistoryMessages(history.messages));
+      const normalizedInterrupt = parseInterrupt(history.interrupt);
       setPendingInterrupt(
-        history.interrupt ? { threadId, interrupt: history.interrupt } : null,
+        normalizedInterrupt ? { threadId, interrupt: normalizedInterrupt } : null,
       );
     } catch (reason) {
       if (isAbortError(reason) || controller.signal.aborted) return;
@@ -334,12 +386,14 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     };
   }, [onSessionExpired, planIdsKey, accessToken]);
 
-  async function sendMessage() {
-    const content = input.trim();
+  async function sendMessage(overrideContent?: string) {
+    const content = (overrideContent ?? input).trim();
     if (!content || sending || loadingMessagesRef.current) return;
     historyAbortRef.current?.abort();
     historySeqRef.current += 1;
-    setInput('');
+    if (overrideContent === undefined) {
+      setInput('');
+    }
     setSending(true);
     setError(null);
     setPendingInterrupt(null);
@@ -424,6 +478,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   async function submitDecision(
     action: 'approve' | 'reject' | 'discard',
     reason?: string,
+    handoffPayload?: HandoffTicketDraft,
   ) {
     const targetPending = getVisiblePendingInterrupt(
       pendingInterrupt,
@@ -437,6 +492,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       action,
       targetPending,
       reason,
+      handoffPayload,
     );
     let receivedResponse = false;
     setPendingInterrupt(null);
@@ -476,6 +532,13 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         },
         controller.signal,
       );
+      if (
+        action === 'approve' &&
+        isHandoffInterrupt(targetPending.interrupt) &&
+        ticketsDrawerOpen
+      ) {
+        void loadHumanTickets();
+      }
     } catch (err) {
       if (activeThreadIdRef.current !== threadId) {
         return;
@@ -538,6 +601,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         </div>
         <div>
           <span>{session.user.displayName || session.user.username}</span>
+          <Button icon={<AuditOutlined />} onClick={openTicketsDrawer}>人工工单</Button>
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回商城</Button>
         </div>
       </header>
@@ -613,19 +677,29 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                 </div>
               ))
             )}
-            {visiblePendingInterrupt && !loadingMessages ? (
-              <PlanInterruptCard
-                interrupt={visiblePendingInterrupt.interrupt}
-                loading={sending}
-                onApprove={() => void submitDecision('approve')}
-                onReject={() => {
-                  setRejectReason('');
-                  setRejectReasonOpen(true);
-                }}
-                onDiscard={() => void submitDecision('discard')}
-                onApplyProduct={onApplyProduct}
-                planItemStatuses={planItemStatuses}
-              />
+            {visibleInterrupt && !loadingMessages ? (
+              isHandoffInterrupt(visibleInterrupt) ? (
+                <HandoffConfirmCard
+                  key={`handoff-${visibleInterrupt.draft_id ?? 'draft'}`}
+                  interrupt={visibleInterrupt}
+                  loading={sending}
+                  onApprove={(payload) => void submitDecision('approve', undefined, payload)}
+                  onDiscard={() => void submitDecision('discard')}
+                />
+              ) : (
+                <PlanInterruptCard
+                  interrupt={visibleInterrupt}
+                  loading={sending}
+                  onApprove={() => void submitDecision('approve')}
+                  onReject={() => {
+                    setRejectReason('');
+                    setRejectReasonOpen(true);
+                  }}
+                  onDiscard={() => void submitDecision('discard')}
+                  onApplyProduct={onApplyProduct}
+                  planItemStatuses={planItemStatuses}
+                />
+              )
             ) : null}
             <div ref={bottomRef} />
           </div>
@@ -713,6 +787,222 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
           />
         ) : null}
       </Drawer>
+      <Drawer
+        open={ticketsDrawerOpen}
+        title="人工服务工单"
+        width={460}
+        onClose={() => setTicketsDrawerOpen(false)}
+        extra={
+          <Button
+            type="text"
+            icon={<ReloadOutlined />}
+            aria-label="刷新工单"
+            onClick={() => void loadHumanTickets()}
+          />
+        }
+      >
+        {loadingTickets ? <div className="chat-loading"><Spin /></div> : null}
+        {ticketsError ? <Alert type="error" showIcon message={ticketsError} /> : null}
+        {!loadingTickets && !ticketsError && tickets.length === 0 ? (
+          <Empty description="暂无人工服务工单" />
+        ) : null}
+        <div className="ticket-list">
+          {tickets.map((ticket) => (
+            <div className="ticket-item" key={ticket.id}>
+              <div className="ticket-item__top">
+                <strong>{ticket.category}</strong>
+                <Tag color={ticketStatusColor(ticket.status)}>
+                  {ticketStatusLabel(ticket.status)}
+                </Tag>
+              </div>
+              <p>{ticket.reason}</p>
+              <dl>
+                <div>
+                  <dt>工单编号</dt>
+                  <dd>{ticket.id.slice(0, 8)}</dd>
+                </div>
+                <div>
+                  <dt>提交时间</dt>
+                  <dd>{formatThreadTime(ticket.created_at)}</dd>
+                </div>
+                {ticket.contact_name ? (
+                  <div>
+                    <dt>联系人</dt>
+                    <dd>{ticket.contact_name}</dd>
+                  </div>
+                ) : null}
+                {ticket.contact_phone ? (
+                  <div>
+                    <dt>联系电话</dt>
+                    <dd>{ticket.contact_phone}</dd>
+                  </div>
+                ) : null}
+                {ticket.policy_no ? (
+                  <div>
+                    <dt>关联保单号</dt>
+                    <dd>{ticket.policy_no}</dd>
+                  </div>
+                ) : null}
+                {ticket.preferred_time ? (
+                  <div>
+                    <dt>方便联系时间</dt>
+                    <dd>{ticket.preferred_time}</dd>
+                  </div>
+                ) : null}
+              </dl>
+              <small>手机号与保单号在接口返回时已脱敏</small>
+            </div>
+          ))}
+        </div>
+      </Drawer>
+    </div>
+  );
+}
+
+interface HandoffConfirmCardProps {
+  interrupt: HandoffInterrupt;
+  loading: boolean;
+  onApprove: (payload: HandoffTicketDraft) => void;
+  onDiscard: () => void;
+}
+
+const TICKET_STATUS_LABELS: Record<string, string> = {
+  open: '待受理',
+  in_progress: '处理中',
+  resolved: '已解决',
+  closed: '已关闭',
+};
+
+function ticketStatusLabel(status: string): string {
+  return TICKET_STATUS_LABELS[status] ?? status;
+}
+
+function ticketStatusColor(status: string): string {
+  if (status === 'resolved') return 'green';
+  if (status === 'in_progress') return 'blue';
+  if (status === 'closed') return 'default';
+  return 'gold';
+}
+
+function HandoffConfirmCard({
+  interrupt,
+  loading,
+  onApprove,
+  onDiscard,
+}: HandoffConfirmCardProps) {
+  const [draft, setDraft] = useState<HandoffTicketDraft>(() =>
+    normalizeHandoffDraftForm(interrupt.ticket),
+  );
+  const [formError, setFormError] = useState<string | null>(null);
+
+  function update<K extends keyof HandoffTicketDraft>(
+    field: K,
+    value: HandoffTicketDraft[K],
+  ) {
+    setDraft((current) => ({ ...current, [field]: value }));
+    setFormError(null);
+  }
+
+  function submit() {
+    const normalized = normalizeHandoffDraftForm(draft);
+    const errorText = validateHandoffDraftForm(normalized);
+    if (errorText) {
+      setFormError(errorText);
+      return;
+    }
+    setDraft(normalized);
+    onApprove(normalized);
+  }
+
+  return (
+    <div className="plan-interrupt handoff-interrupt">
+      <div className="plan-interrupt__header">
+        <div>
+          <span>人工服务确认</span>
+          <h3>{interrupt.confirm_info}</h3>
+        </div>
+        <CustomerServiceOutlined />
+      </div>
+      <div className="handoff-form">
+        {formError ? <Alert type="error" showIcon message={formError} /> : null}
+        <label>
+          <span>咨询类型</span>
+          <Select
+            value={draft.category}
+            options={HANDOFF_CATEGORIES.map((category) => ({
+              value: category,
+              label: category,
+            }))}
+            onChange={(value) => update('category', value)}
+          />
+        </label>
+        <label>
+          <span>联系姓名</span>
+          <Input
+            value={draft.contact_name}
+            maxLength={100}
+            placeholder="请填写联系姓名"
+            onChange={(event) => update('contact_name', event.target.value)}
+          />
+        </label>
+        <label>
+          <span>联系电话</span>
+          <Input
+            value={draft.contact_phone}
+            maxLength={40}
+            placeholder="6 至 20 位数字，可含 +-() 和空格"
+            onChange={(event) => update('contact_phone', event.target.value)}
+          />
+        </label>
+        <label>
+          <span>关联保单号（可选）</span>
+          <Input
+            value={draft.policy_no ?? ''}
+            maxLength={80}
+            placeholder="如有保单号可一并提供"
+            onChange={(event) => update('policy_no', event.target.value || null)}
+          />
+        </label>
+        <label>
+          <span>方便联系时间（可选）</span>
+          <Input
+            value={draft.preferred_time ?? ''}
+            maxLength={100}
+            placeholder="例如：工作日下午"
+            onChange={(event) => update('preferred_time', event.target.value || null)}
+          />
+        </label>
+        <label className="handoff-form__wide">
+          <span>遇到的问题</span>
+          <Input.TextArea
+            value={draft.reason}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+            maxLength={2000}
+            showCount
+            placeholder="请描述您遇到的具体问题或诉求"
+            onChange={(event) => update('reason', event.target.value)}
+          />
+        </label>
+      </div>
+      <div className="plan-actions">
+        <Button
+          type="primary"
+          icon={<CheckCircleOutlined />}
+          loading={loading}
+          disabled={!interrupt.action.includes('approve')}
+          onClick={submit}
+        >
+          确认提交工单
+        </Button>
+        <Button
+          danger
+          icon={<StopOutlined />}
+          disabled={loading || !interrupt.action.includes('discard')}
+          onClick={onDiscard}
+        >
+          暂不提交
+        </Button>
+      </div>
     </div>
   );
 }
@@ -1050,7 +1340,7 @@ function planIdOf(plan: unknown): string | null {
   return planId || null;
 }
 
-function collectPlanIds(messages: ChatMessage[], interrupt: PlanInterrupt | null): string[] {
+function collectPlanIds(messages: ChatMessage[], interrupt: ChatInterrupt | null): string[] {
   const planIds = new Set<string>();
   messages.forEach((message) => {
     (message.additionalInfo ?? []).forEach((info) => {
@@ -1060,7 +1350,7 @@ function collectPlanIds(messages: ChatMessage[], interrupt: PlanInterrupt | null
       });
     });
   });
-  if (interrupt) {
+  if (interrupt && 'plan' in interrupt) {
     addPlanId(planIds, planIdOf(interrupt.plan));
     extractPlanItems(interrupt.plan).forEach((item) => addPlanId(planIds, item.plan_id));
   }

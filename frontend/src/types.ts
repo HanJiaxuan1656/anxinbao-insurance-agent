@@ -44,20 +44,56 @@ export interface ChatMessage {
 export interface ChatHistory {
   thread_id: string;
   messages: ChatMessage[];
-  interrupt: PlanInterrupt | null;
+  interrupt: ChatInterrupt | null;
   additional_info?: unknown;
 }
 
+export type InterruptAction = 'approve' | 'reject' | 'discard';
+
 export interface PlanInterrupt {
+  interrupt_type?: 'plan_confirm';
   draft_id?: string | null;
   plan: unknown;
   confirm_info: string;
-  action: Array<'approve' | 'reject' | 'discard'>;
+  action: InterruptAction[];
 }
+
+export interface HandoffTicketDraft {
+  category: string;
+  reason: string;
+  contact_name: string;
+  contact_phone: string;
+  policy_no?: string | null;
+  preferred_time?: string | null;
+}
+
+export interface HandoffInterrupt {
+  interrupt_type: 'handoff_confirm';
+  draft_id?: string | null;
+  ticket: HandoffTicketDraft;
+  confirm_info: string;
+  action: InterruptAction[];
+}
+
+export type ChatInterrupt = PlanInterrupt | HandoffInterrupt;
 
 export interface PendingInterrupt {
   threadId: string;
-  interrupt: PlanInterrupt;
+  interrupt: ChatInterrupt;
+}
+
+export interface HumanTicket {
+  id: string;
+  thread_id: string;
+  category: string;
+  reason: string;
+  contact_name: string | null;
+  contact_phone: string | null;
+  policy_no: string | null;
+  preferred_time: string | null;
+  status: 'open' | 'in_progress' | 'resolved' | 'closed' | string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ClauseSource {

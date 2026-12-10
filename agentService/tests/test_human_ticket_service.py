@@ -129,14 +129,24 @@ class HumanTicketServiceTests(unittest.TestCase):
             self._run(self.service.get_ticket(self.other_user, ticket.id))
 
     def test_create_schema_normalizes_and_rejects_invalid_input(self):
-        data = HandoffTicketCreate(category="  咨询  ", reason="  需要帮助  ")
+        # contact_name / contact_phone 已是必填项：每个用例都要带上，
+        # 否则会因缺字段提前失败，掩盖真正要验证的校验规则。
+        valid = {"contact_name": "  张三  ", "contact_phone": "13800138000"}
+        data = HandoffTicketCreate(category="  咨询  ", reason="  需要帮助  ", **valid)
         self.assertEqual(data.category, "咨询")
         self.assertEqual(data.reason, "需要帮助")
+        self.assertEqual(data.contact_name, "张三")
         for kwargs in (
-            {"category": "  ", "reason": "有效"},
-            {"category": "有效", "reason": "  "},
-            {"category": "有效", "reason": "x" * 2001},
-            {"category": "有效", "reason": "有效", "contact_phone": "abc"},
+            {"category": "  ", "reason": "有效", **valid},
+            {"category": "有效", "reason": "  ", **valid},
+            {"category": "有效", "reason": "x" * 2001, **valid},
+            {
+                "category": "有效",
+                "reason": "有效",
+                "contact_name": "  ",
+                "contact_phone": "13800138000",
+            },
+            {"category": "有效", "reason": "有效", "contact_name": "张三", "contact_phone": "abc"},
         ):
             with self.assertRaises(ValueError):
                 HandoffTicketCreate(**kwargs)

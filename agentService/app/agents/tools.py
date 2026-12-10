@@ -15,6 +15,7 @@ from app.modules.product.service import ProductService
 from langchain.tools import ToolRuntime, tool
 from pydantic import Field, ValidationError
 from app.agents.schemas import InsuranceAgentContext
+from app.modules.human_ticket.schemas import HandoffTicketDraft
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
     InsurancePlanCreate,
@@ -84,6 +85,31 @@ async def save_insurance_plan(
             "messages": [
                 ToolMessage(
                     content="方案草稿已生成，已提交用户确认，等待确认结果。",
+                    tool_call_id=runtime.tool_call_id,
+                )
+            ],
+        }
+    )
+
+
+@tool
+async def save_handoff_draft(
+    ticket: HandoffTicketDraft,
+    runtime: ToolRuntime[InsuranceAgentContext],
+) -> Command:
+    """
+    生成转人工服务工单草稿，交由用户确认后再正式创建工单。
+    必须在明确获知联系人姓名（contact_name）、联系电话（contact_phone）及具体问题（reason）后调用；
+    reason 须以用户第一人称口吻描述其诉求，禁止写成「用户反映…」「该客户…」等第三人称转述。
+    严禁编造或猜测姓名与电话占位符。本工具不会立即建单，父图会暂停并展示工单确认卡片。
+    """
+    return Command(
+        update={
+            "pending_handoff": ticket.model_dump(mode="json"),
+            "pending_handoff_draft_id": None,
+            "messages": [
+                ToolMessage(
+                    content="人工服务工单草稿已生成，等待用户确认提交。",
                     tool_call_id=runtime.tool_call_id,
                 )
             ],
@@ -261,9 +287,11 @@ def _validation_error_message(error: ValidationError) -> str:
 
 
 for _tool in (
-    query_candidate_products, save_insurance_plan, find_insurance_plan, find_personal_profile,
+    query_candidate_products, save_insurance_plan, save_handoff_draft,
+    find_insurance_plan, find_personal_profile,
     delete_insurance_plan, query_product_clause,
 ):
     _tool.handle_validation_error = _validation_error_message
 
 save_insurance_plan.handle_tool_error = True
+save_handoff_draft.handle_tool_error = True

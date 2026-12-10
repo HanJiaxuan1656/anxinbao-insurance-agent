@@ -1,6 +1,75 @@
-import type { ChatMessage, PendingInterrupt } from './types';
+import type {
+  ChatInterrupt,
+  ChatMessage,
+  HandoffInterrupt,
+  HandoffTicketDraft,
+  PendingInterrupt,
+} from './types';
 
 export type DecisionAction = 'approve' | 'reject' | 'discard';
+
+/** 与后端 HANDOFF_CATEGORIES 保持一致，供工单确认卡片下拉选择。 */
+export const HANDOFF_CATEGORIES = [
+  '理赔咨询',
+  '核保与健康告知',
+  '退保与保单变更',
+  '投诉与纠纷',
+  '产品与方案咨询',
+  '其他人工服务',
+] as const;
+
+export function isHandoffInterrupt(
+  interrupt: ChatInterrupt,
+): interrupt is HandoffInterrupt {
+  return interrupt.interrupt_type === 'handoff_confirm' || 'ticket' in interrupt;
+}
+
+export function normalizeHandoffDraftForm(draft: HandoffTicketDraft): HandoffTicketDraft {
+  const optionalText = (value: string | null | undefined) => {
+    const trimmed = value?.trim() ?? '';
+    return trimmed ? trimmed : null;
+  };
+  return {
+    category: draft.category.trim(),
+    reason: draft.reason.trim(),
+    contact_name: draft.contact_name.trim(),
+    contact_phone: draft.contact_phone.trim(),
+    policy_no: optionalText(draft.policy_no),
+    preferred_time: optionalText(draft.preferred_time),
+  };
+}
+
+export function validateHandoffDraftForm(draft: HandoffTicketDraft): string | null {
+  const normalized = normalizeHandoffDraftForm(draft);
+  if (!normalized.category) return '请选择或填写咨询类型';
+  if (normalized.category.length > 50) return '咨询类型不能超过 50 个字符';
+  if (!normalized.contact_name) return '请填写联系姓名';
+  if (normalized.contact_name.length > 100) return '联系姓名不能超过 100 个字符';
+  if (!normalized.contact_phone) return '请填写联系电话';
+  const digits = normalized.contact_phone.replace(/\D/g, '');
+  if (
+    digits.length < 6 ||
+    digits.length > 20 ||
+    /[^0-9+\-() ]/.test(normalized.contact_phone)
+  ) {
+    return '请输入有效的联系电话（6至20位数字，可含 +-() 和空格）';
+  }
+  if (!normalized.reason) return '请填写遇到的问题';
+  if (normalized.reason.length > 2000) return '遇到的问题不能超过 2000 个字符';
+  if (normalized.policy_no) {
+    if (
+      normalized.policy_no.length > 80 ||
+      !/[a-zA-Z0-9]/.test(normalized.policy_no) ||
+      /[^a-zA-Z0-9\-_/]/.test(normalized.policy_no)
+    ) {
+      return '保单号格式无效（仅支持字母、数字及 -_/）';
+    }
+  }
+  if (normalized.preferred_time && normalized.preferred_time.length > 100) {
+    return '方便联系时间不能超过 100 个字符';
+  }
+  return null;
+}
 
 export function getVisiblePendingInterrupt(
   pending: PendingInterrupt | null,
@@ -28,15 +97,22 @@ export function buildDecisionSubmission(
   action: DecisionAction,
   pending: PendingInterrupt,
   reason?: string,
+  handoffPayload?: HandoffTicketDraft,
 ): {
   decision: Record<string, unknown>;
   userText: string;
 } {
   const draftId = pending.interrupt.draft_id;
+  const handoff = isHandoffInterrupt(pending.interrupt);
   const trimmedReason = reason?.trim() || '未填写调整方向';
   const decision: Record<string, unknown> =
     action === 'approve'
-      ? { action: 'approve' }
+      ? {
+          action: 'approve',
+          ...(handoff && handoffPayload
+            ? { payload: normalizeHandoffDraftForm(handoffPayload) }
+            : {}),
+        }
       : action === 'discard'
         ? { action: 'discard' }
         : { action: 'reject', reject_reason: trimmedReason };
@@ -45,8 +121,11 @@ export function buildDecisionSubmission(
     decision.draft_id = draftId;
   }
 
-  const userText =
-    action === 'approve'
+  const userText = handoff
+    ? action === 'approve'
+      ? '确认提交人工服务工单'
+      : '暂不提交人工服务工单'
+    : action === 'approve'
       ? '确认保存保险方案'
       : action === 'discard'
         ? '暂不生成方案'

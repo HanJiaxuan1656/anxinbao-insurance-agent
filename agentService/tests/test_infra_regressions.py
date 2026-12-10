@@ -327,8 +327,14 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(fail_build)
                 self.assertEqual(closed, ["async", "sync"])
 
-    async def test_orchestrator_closes_route_chitchat_and_advisor_clients(self):
-        from app.agents import chitchat, insurance_advisor, intent_router, orchestrator
+    async def test_orchestrator_closes_all_subgraph_clients(self):
+        from app.agents import (
+            chitchat,
+            human_handoff,
+            insurance_advisor,
+            intent_router,
+            orchestrator,
+        )
 
         closed = []
 
@@ -341,6 +347,8 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                 root_async_client=SimpleNamespace(close=close_async),
             )
             model.with_structured_output = lambda *args, **kwargs: model
+            # 转人工子图会 bind_tools，其余子图只用 with_structured_output / astream
+            model.bind_tools = lambda *args, **kwargs: model
             return model
 
         fake_node = lambda state: state
@@ -348,8 +356,10 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(intent_router, "build_chat_model", return_value=new_model("route")),
             patch.object(chitchat, "build_chat_model", return_value=new_model("chitchat")),
             patch.object(insurance_advisor, "build_chat_model", return_value=new_model("advisor")),
+            patch.object(human_handoff, "build_chat_model", return_value=new_model("handoff")),
             patch.object(insurance_advisor, "create_agent", return_value=fake_node),
             patch.object(chitchat.ChitchatAgent, "build", return_value=fake_node),
+            patch.object(human_handoff.HumanHandoffAgent, "build", return_value=fake_node),
             patch.object(orchestrator.StateGraph, "compile", return_value=object()),
             patch.object(insurance_advisor, "logger"),
         ):
@@ -365,6 +375,7 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                 "route:sync", "route:async",
                 "chitchat:sync", "chitchat:async",
                 "advisor:sync", "advisor:async",
+                "handoff:sync", "handoff:async",
             },
         )
 

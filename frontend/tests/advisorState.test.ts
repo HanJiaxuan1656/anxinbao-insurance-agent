@@ -6,12 +6,20 @@ import {
   normalizeAdditionalInfo,
 } from '../src/additionalInfo.ts';
 import {
+  HANDOFF_CATEGORIES,
   buildDecisionSubmission,
   getVisiblePendingInterrupt,
+  isHandoffInterrupt,
+  normalizeHandoffDraftForm,
   rollbackFailedDecision,
   shouldAcceptHistoryResult,
+  validateHandoffDraftForm,
 } from '../src/advisorState.ts';
-import type { ChatMessage, PendingInterrupt } from '../src/types.ts';
+import type {
+  ChatMessage,
+  HandoffInterrupt,
+  PendingInterrupt,
+} from '../src/types.ts';
 
 function samplePending(threadId: string, draftId = 'draft-1'): PendingInterrupt {
   return {
@@ -23,6 +31,27 @@ function samplePending(threadId: string, draftId = 'draft-1'): PendingInterrupt 
       action: ['approve', 'reject', 'discard'],
     },
   };
+}
+
+function sampleHandoffInterrupt(): HandoffInterrupt {
+  return {
+    interrupt_type: 'handoff_confirm',
+    draft_id: 'draft-h1',
+    ticket: {
+      category: '理赔咨询',
+      reason: '住院理赔材料不清楚',
+      contact_name: '张三',
+      contact_phone: '13800138000',
+      policy_no: null,
+      preferred_time: null,
+    },
+    confirm_info: '请确认人工服务工单信息',
+    action: ['approve', 'discard'],
+  };
+}
+
+function sampleHandoffPending(threadId: string): PendingInterrupt {
+  return { threadId, interrupt: sampleHandoffInterrupt() };
 }
 
 test('切换会话后旧确认卡对新会话不可见，防止误提交到新会话', () => {
@@ -159,4 +188,62 @@ test('同轮多次收到候选产品时合并去重而不覆盖前一批产品',
       [2, '重疾险B'],
     ],
   );
+});
+
+test('转人工中断可被识别，方案中断不会被误判', () => {
+  assert.equal(isHandoffInterrupt(sampleHandoffInterrupt()), true);
+  assert.equal(isHandoffInterrupt(samplePending('thread-A').interrupt), false);
+  assert.equal(HANDOFF_CATEGORIES.length, 6);
+  assert.ok(HANDOFF_CATEGORIES.includes('理赔咨询'));
+});
+
+test('工单表单规范化去掉首尾空白并把空可选项转为 null', () => {
+  assert.deepEqual(
+    normalizeHandoffDraftForm({
+      category: '  理赔咨询  ',
+      reason: '  需要协助  ',
+      contact_name: '  张三 ',
+      contact_phone: ' 13800138000 ',
+      policy_no: '  ',
+      preferred_time: '',
+    }),
+    {
+      category: '理赔咨询',
+      reason: '需要协助',
+      contact_name: '张三',
+      contact_phone: '13800138000',
+      policy_no: null,
+      preferred_time: null,
+    },
+  );
+});
+
+test('工单表单校验拦截缺失姓名、非法电话与非法保单号', () => {
+  const ticket = sampleHandoffInterrupt().ticket;
+  assert.equal(validateHandoffDraftForm(ticket), null);
+  assert.match(validateHandoffDraftForm({ ...ticket, contact_phone: 'abc' }) ?? '', /联系电话/);
+  assert.match(validateHandoffDraftForm({ ...ticket, contact_name: ' ' }) ?? '', /联系姓名/);
+  assert.match(validateHandoffDraftForm({ ...ticket, policy_no: '中文保单号' }) ?? '', /保单号/);
+  assert.match(validateHandoffDraftForm({ ...ticket, reason: '' }) ?? '', /遇到的问题/);
+});
+
+test('转人工决策：approve 携带规范化 payload，discard 不带 payload', () => {
+  const pending = sampleHandoffPending('thread-A');
+  const payload = {
+    ...sampleHandoffInterrupt().ticket,
+    contact_phone: '13900139000',
+    policy_no: '',
+  };
+
+  const approved = buildDecisionSubmission('approve', pending, undefined, payload);
+  assert.deepEqual(approved.decision, {
+    action: 'approve',
+    payload: { ...payload, policy_no: null },
+    draft_id: 'draft-h1',
+  });
+  assert.equal(approved.userText, '确认提交人工服务工单');
+
+  const discarded = buildDecisionSubmission('discard', pending, undefined, payload);
+  assert.deepEqual(discarded.decision, { action: 'discard', draft_id: 'draft-h1' });
+  assert.equal(discarded.userText, '暂不提交人工服务工单');
 });
