@@ -12,6 +12,7 @@ from app.agents.schemas import AdditionalInfo, InsuranceAgentContext
 from app.agents.tools import ClauseRefCounter
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.infra.checkpointer import extract_interrupts, resolve_pending_interrupts
 from app.infra.database import AsyncSessionFactory
 from app.infra.thread_coordination import thread_operation
 from app.modules.chat.schemas import ChatRequest
@@ -33,17 +34,6 @@ class StaleInterruptDraftError(ApplicationError):
     status_code = 409
     code = "STALE_INTERRUPT_DRAFT"
     message = "方案草稿已更新或不属于当前会话，请刷新后确认最新方案"
-
-
-def _extract_interrupts(snapshot: Any) -> tuple[Any, ...]:
-    interrupts = tuple(getattr(snapshot, "interrupts", None) or ())
-    if interrupts:
-        return interrupts
-    for task in getattr(snapshot, "tasks", ()) or ():
-        task_interrupts = getattr(task, "interrupts", None)
-        if task_interrupts:
-            return tuple(task_interrupts)
-    return ()
 
 
 def _product_entry_key(item: Any) -> tuple[str, str, str] | None:
@@ -127,8 +117,10 @@ class ChatService:
                 config: dict[str, Any] = {
                     "configurable": {"thread_id": str(request.thread_id)}
                 }
-                pre_snapshot = await self.agent.aget_state(config)
-                self._validate_pending_interrupt(pre_snapshot, request.decision)
+                pre_snapshot, interrupts = await resolve_pending_interrupts(
+                    self.agent, config
+                )
+                self._validate_pending_interrupt(interrupts, request.decision)
             self._stream = self._stream_events(
                 user_id, request, pre_snapshot=pre_snapshot
             )
@@ -195,9 +187,8 @@ class ChatService:
 
     @staticmethod
     def _validate_pending_interrupt(
-        snapshot: Any, decision: dict[str, Any]
+        interrupts: tuple[Any, ...], decision: dict[str, Any]
     ) -> None:
-        interrupts = _extract_interrupts(snapshot)
         if not interrupts:
             raise NoPendingInterruptError
         interrupt_value = getattr(interrupts[0], "value", None)
@@ -318,7 +309,7 @@ class ChatService:
             # interrupt 时本轮没有新的可展示回答：先把中断交给前端，
             # 只在本轮确实生成过新 AIMessage 时才绑定引用，避免误绑到上一轮旧消息。
             snapshot = await self.agent.aget_state(config)
-            interrupts = _extract_interrupts(snapshot)
+            interrupts = extract_interrupts(snapshot)
             if interrupts:
                 for item in interrupts:
                     yield ServerSentEvent(data=item.value, event="interrupt")

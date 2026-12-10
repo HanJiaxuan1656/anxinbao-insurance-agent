@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -72,3 +73,52 @@ async def delete_thread_atomically(
                 (thread_id, user_id),
             )
         return True
+
+
+def extract_interrupts(snapshot: Any) -> tuple[Any, ...]:
+    """从单个 LangGraph StateSnapshot 中提取待处理中断。"""
+    interrupts = tuple(getattr(snapshot, "interrupts", None) or ())
+    if interrupts:
+        return interrupts
+    for task in getattr(snapshot, "tasks", ()) or ():
+        task_interrupts = getattr(task, "interrupts", None)
+        if task_interrupts:
+            return tuple(task_interrupts)
+    return ()
+
+
+async def resolve_pending_interrupts(
+    agent: Any,
+    config: dict[str, Any],
+    snapshot: Any | None = None,
+) -> tuple[Any, tuple[Any, ...]]:
+    """获取最新状态及挂起中的中断；兼容流结束后 aupdate_state 生成 update 检查点的场景。
+
+    LangGraph 在 interrupt 暂停后若再调用 aupdate_state 持久化附加信息，
+    会生成 source="update" 的新检查点，其 next 仍指向中断节点，但 __interrupt__
+    写入记录仍留在紧邻的上一条 loop 检查点中。
+    """
+    if snapshot is None:
+        snapshot = await agent.aget_state(config)
+    interrupts = extract_interrupts(snapshot)
+    if interrupts:
+        return snapshot, interrupts
+
+    next_nodes = tuple(getattr(snapshot, "next", None) or ())
+    metadata = getattr(snapshot, "metadata", None) or {}
+    if (
+        next_nodes
+        and metadata.get("source") == "update"
+        and callable(getattr(agent, "aget_state_history", None))
+    ):
+        async for historical in agent.aget_state_history(config, limit=10):
+            if tuple(getattr(historical, "next", None) or ()) != next_nodes:
+                break
+            hist_interrupts = extract_interrupts(historical)
+            if hist_interrupts:
+                return snapshot, hist_interrupts
+            hist_meta = getattr(historical, "metadata", None) or {}
+            if hist_meta.get("source") != "update":
+                break
+
+    return snapshot, ()

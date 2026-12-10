@@ -1,8 +1,6 @@
 """confirm_plan_node 三种决策分支的离线测试：approve / reject / discard。"""
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from decimal import Decimal
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -19,10 +17,6 @@ from langgraph.types import Command
 from app.agents import chitchat, orchestrator
 from app.agents.schemas import RouteResult
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
-from app.modules.insurance_plan.schemas import (
-    InsurancePlanItemRead,
-    InsurancePlanRead,
-)
 
 
 def pending_plan() -> dict:
@@ -88,56 +82,26 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("plan-1", result["messages"][0].text)
         service.create_plan.assert_awaited_once()
 
-    async def test_approve_emits_plan_items_when_get_plan_is_available(self):
+    async def test_approve_does_not_emit_plan_items_to_frontend(self):
         state = {"pending_plan": pending_plan(), "retry_after_reject": None}
         plan_id = uuid4()
-        item_id = uuid4()
-        now = datetime.now(timezone.utc)
-        saved_plan = InsurancePlanRead(
-            id=plan_id,
-            plan_name="测试方案",
-            summary="说明",
-            insured_profile={},
-            annual_premium_budget=Decimal("500.00"),
-            status="uninsured",
-            created_at=now,
-            updated_at=now,
-            items=[
-                InsurancePlanItemRead(
-                    id=item_id,
-                    product_id=1,
-                    product_name="测试医疗险",
-                    category="medical",
-                    priority=1,
-                    recommendation_reason="基础医疗",
-                    annual_premium_budget=Decimal("500.00"),
-                    status="uninsured",
-                )
-            ],
-        )
 
         @asynccontextmanager
         async def fake_session_factory():
             yield object()
 
-        service = SimpleNamespace(
-            create_plan=AsyncMock(return_value=plan_id),
-            get_plan=AsyncMock(return_value=saved_plan),
-        )
+        service = SimpleNamespace(create_plan=AsyncMock(return_value=plan_id))
         with (
             patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
             patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
             patch.object(orchestrator, "InsurancePlanService", return_value=service),
-            patch.object(orchestrator, "emit_additional_info") as emit,
         ):
             result = await orchestrator.confirm_plan_node(state, runtime())
 
         self.assertIn(str(plan_id), result["messages"][0].text)
-        emit.assert_called_once()
-        payload = emit.call_args.args[0]
-        self.assertEqual(payload["plan_items"][0]["plan_id"], str(plan_id))
-        self.assertEqual(payload["plan_items"][0]["id"], str(item_id))
-        self.assertEqual(payload["plan_items"][0]["status"], "uninsured")
+        service.create_plan.assert_awaited_once()
+        # 保存成功只回文本，不再向前端推送方案产品卡片，也不再额外查询方案。
+        self.assertFalse(hasattr(service, "get_plan"))
 
     async def test_approve_invalid_products_returns_fallback_message_when_retry_exhausted(self):
         state = {

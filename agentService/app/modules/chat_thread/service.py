@@ -7,7 +7,10 @@ from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from langgraph.graph.state import CompiledStateGraph
 from uuid import UUID
 from langchain_core.messages import AIMessage, HumanMessage
-from app.infra.checkpointer import delete_thread_atomically
+from app.infra.checkpointer import (
+    delete_thread_atomically,
+    resolve_pending_interrupts,
+)
 from app.infra.thread_coordination import thread_operation
 from app.modules.chat_thread.schemas import (
     ChatHistoryResponse,
@@ -74,9 +77,9 @@ class ChatThreadService:
         if thread is None:
             raise ChatThreadNotFoundError
 
-        # 2.读取Agent最新状态
+        # 2.读取Agent最新状态与挂起中断（兼容中断后写入 additional_info 产生的 update 检查点）
         config = {"configurable": {"thread_id": str(thread_id)}}
-        snapshot = await self.agent.aget_state(config)
+        snapshot, interrupts = await resolve_pending_interrupts(self.agent, config)
         additional_infos = snapshot.values.get("additional_info", {}) or {}
 
         # 3.只保留用户消息和可展示的最终 AI 消息，跳过内部指令并按 AI 消息 id 关联引用来源
@@ -101,14 +104,6 @@ class ChatThreadService:
                 )
 
         # 4.未处理的 interrupt 也要返回，防止刷新后确认卡片丢失
-        interrupts = getattr(snapshot, "interrupts", None) or ()
-        if not interrupts:
-            for task in getattr(snapshot, "tasks", ()) or ():
-                task_interrupts = getattr(task, "interrupts", None)
-                if task_interrupts:
-                    interrupts = task_interrupts
-                    break
-
         return ChatHistoryResponse(
             thread_id=thread_id,
             messages=messages,

@@ -703,3 +703,352 @@ class MultiProductClauseCitationTests(unittest.TestCase):
         )
         self.assertEqual(list(assistant_msgs[1].additional_info.keys()), ["ref-001"])
         self.assertEqual(assistant_msgs[1].additional_info["ref-001"]["product_id"], 1)
+
+
+class RecommendationApprovalRoundTripTests(unittest.TestCase):
+    """覆盖推荐后落库 candidate_products(aupdate_state) 再恢复确认的完整闭环。"""
+
+    def setUp(self):
+        self.sessions = Sessions()
+        self.operations = MemoryOperations()
+        for target in (
+            patch("app.modules.chat.service.thread_operation", self.operations.operation),
+            patch("app.modules.chat_thread.service.thread_operation", self.operations.operation),
+            patch("app.modules.chat.service.logger"),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+        turns = [
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_candidate_products", "args": {"categories": ["medical"]}, "id": "tc-cand"},
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "save_insurance_plan",
+                            "args": {
+                                "plan": {
+                                    "plan_name": "基础医疗保障",
+                                    "items": [{"product_id": 1, "product_name": "产品A", "category": "medical"}],
+                                }
+                            },
+                            "id": "tc-save",
+                        },
+                    ],
+                ),
+                AIMessage(content="已为您生成方案草稿，请确认。"),
+            ],
+        ]
+        self.client = self._build_client(turns)
+        self.thread_id = uuid4()
+
+    def _build_client(
+        self,
+        turns: list[list[AIMessage]],
+        *,
+        model_cls: type[_MultiClauseFakeChatModel] = _MultiClauseFakeChatModel,
+    ):
+        from app.agents import orchestrator
+        from app.agents.middleware import load_profile_on_first_turn
+        from app.agents.schemas import RouteResult
+        from app.agents.tools import (
+            query_candidate_products,
+            query_product_clause,
+            save_insurance_plan,
+        )
+
+        advisor = create_agent(
+            model=model_cls(turns),
+            tools=[query_candidate_products, query_product_clause, save_insurance_plan],
+            middleware=[load_profile_on_first_turn],
+            checkpointer=True,
+            context_schema=InsuranceAgentContext,
+        )
+        fake_router = SimpleNamespace(
+            route=AsyncMock(return_value=RouteResult(intent="recommendation_plan", reason="推荐方案"))
+        )
+
+        async def bound_route(state):
+            return await orchestrator.route_node(state, router=fake_router)
+
+        builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+        builder.add_node("route", bound_route)
+        builder.add_node("recommendation_plan", advisor)
+        builder.add_node("retry_recommendation", orchestrator.retry_recommendation_node)
+        builder.add_node("validate_plan", orchestrator.validate_plan_node)
+        builder.add_node("confirm_plan", orchestrator.confirm_plan_node)
+        builder.add_edge(START, "route")
+        builder.add_conditional_edges(
+            "recommendation_plan",
+            orchestrator.route_after_recommendation,
+            {
+                "validate_plan": "validate_plan",
+                "retry_recommendation": "retry_recommendation",
+                END: END,
+            },
+        )
+        builder.add_edge("validate_plan", "confirm_plan")
+        builder.add_edge("confirm_plan", END)
+        self.agent = builder.compile(checkpointer=InMemorySaver())
+
+        app = FastAPI()
+        app.include_router(router)
+
+        @app.exception_handler(ApplicationError)
+        async def application_error(request, exc):
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"code": exc.code, "message": exc.message},
+            )
+
+        async def service_dependency():
+            service = ChatService(self.agent, self.sessions)
+            try:
+                yield service
+            finally:
+                await service.aclose()
+
+        app.dependency_overrides[get_chat_service] = service_dependency
+        return self.enterContext(TestClient(app))
+
+    @staticmethod
+    def _parse_sse_interrupt(body: str) -> dict:
+        for chunk in body.split("\n\n"):
+            lines = chunk.splitlines()
+            event = next((line[6:].strip() for line in lines if line.startswith("event:")), None)
+            if event != "interrupt":
+                continue
+            data = "\n".join(line[5:].lstrip() for line in lines if line.startswith("data:"))
+            return json.loads(data)
+        raise AssertionError("SSE stream did not emit interrupt event")
+
+    def test_recommend_persists_candidates_keeps_interrupt_and_approves(self):
+        from app.agents import orchestrator
+
+        saved_plan_id = uuid4()
+        plan_service = SimpleNamespace(
+            find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
+            validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
+            create_plan=AsyncMock(return_value=saved_plan_id),
+            get_plan=AsyncMock(return_value=None),
+        )
+        product_service = SimpleNamespace(
+            list_candidates=AsyncMock(return_value=[{"id": 1, "name": "产品A", "category": "medical"}])
+        )
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield SimpleNamespace()
+
+        with (
+            patch("app.agents.tools.AsyncSessionFactory", fake_session_factory),
+            patch("app.agents.tools.ProductService", return_value=product_service),
+            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
+            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+        ):
+            rec_res = self.client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={"thread_id": str(self.thread_id), "message": "帮我推荐医疗险"},
+            )
+            self.assertEqual(rec_res.status_code, 200)
+            interrupt_payload = self._parse_sse_interrupt(rec_res.text)
+            draft_id = interrupt_payload["draft_id"]
+            self.assertTrue(draft_id)
+
+            # 刷新历史时，中断确认卡片依然保留，且不再附带候选产品卡片数据
+            thread_service = ChatThreadService(self.sessions(), self.agent)
+            thread_service.repository = SimpleNamespace(
+                find_owned=AsyncMock(return_value=SimpleNamespace(id=self.thread_id))
+            )
+            history = asyncio.run(thread_service.get_history(self.thread_id, 7))
+            self.assertIsNotNone(history.interrupt)
+            self.assertEqual(history.interrupt["draft_id"], draft_id)
+            self.assertNotIn("candidate_products", history.messages[-1].additional_info or {})
+
+            # 点击确认保存能够正常恢复并入库
+            approve_res = self.client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "approve", "draft_id": draft_id},
+                },
+            )
+            self.assertEqual(approve_res.status_code, 200)
+            self.assertIn(str(saved_plan_id), approve_res.text)
+            plan_service.create_plan.assert_awaited_once()
+
+            # 重复提交同一个 draft_id 返回 409 拦截
+            dup_res = self.client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "approve", "draft_id": draft_id},
+                },
+            )
+            self.assertEqual(dup_res.status_code, 409)
+            self.assertEqual(dup_res.json()["code"], "NO_PENDING_INTERRUPT")
+
+    def test_clause_query_plus_recommend_persists_sources_across_interrupt_reject_and_approve(self):
+        from langchain_core.messages import HumanMessage
+        from app.agents import orchestrator
+
+        class _TurnAwareFakeChatModel(_MultiClauseFakeChatModel):
+            """首轮带 profile 预加载 ToolMessage 时，仍按最新 HumanMessage 切换轮次。"""
+
+            _last_human_id: str | None = None
+
+            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+                latest_human = next(
+                    (m for m in reversed(messages) if isinstance(m, HumanMessage)),
+                    None,
+                )
+                human_key = getattr(latest_human, "id", None) or getattr(
+                    latest_human, "content", None
+                )
+                if human_key != self._last_human_id:
+                    self._last_human_id = human_key
+                    self._turn_index += 1
+                    self._step_index = 0
+                steps = self._turns[self._turn_index]
+                reply = steps[self._step_index]
+                self._step_index += 1
+                return ChatResult(generations=[ChatGeneration(message=reply)])
+
+        turns = [
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_product_clause", "args": {"query": "等待期", "product_id": 1}, "id": "tc-clause-1"},
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "save_insurance_plan",
+                            "args": {
+                                "plan": {
+                                    "plan_name": "方案一",
+                                    "items": [{"product_id": 1, "product_name": "产品A", "category": "medical"}],
+                                }
+                            },
+                            "id": "tc-save-1",
+                        },
+                    ],
+                ),
+                AIMessage(content="等待期为90天[ref-001]，已为您生成方案一草稿。"),
+            ],
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "query_product_clause", "args": {"query": "免赔额", "product_id": 1}, "id": "tc-clause-2"},
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "save_insurance_plan",
+                            "args": {
+                                "plan": {
+                                    "plan_name": "方案二",
+                                    "items": [{"product_id": 1, "product_name": "产品A", "category": "medical"}],
+                                }
+                            },
+                            "id": "tc-save-2",
+                        },
+                    ],
+                ),
+                AIMessage(content="免赔额为1万元[ref-001]，已按您的要求调整为方案二草稿。"),
+            ],
+        ]
+        client = self._build_client(turns, model_cls=_TurnAwareFakeChatModel)
+
+        saved_plan_id = uuid4()
+        plan_service = SimpleNamespace(
+            find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
+            validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
+            create_plan=AsyncMock(return_value=saved_plan_id),
+        )
+
+        async def fake_retrieve(query: str, k: int, product_id: int):
+            if "免赔额" in query:
+                return [SimpleNamespace(product_id=1, clause_name="产品A条款.pdf", section_path=["免赔额"], content="免赔额1万元")]
+            return [SimpleNamespace(product_id=1, clause_name="产品A条款.pdf", section_path=["等待期"], content="等待期90天")]
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield SimpleNamespace()
+
+        with (
+            patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)),
+            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
+            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+        ):
+            rec_res = client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={"thread_id": str(self.thread_id), "message": "查产品A等待期并帮我出方案"},
+            )
+            self.assertEqual(rec_res.status_code, 200)
+            draft1 = self._parse_sse_interrupt(rec_res.text)["draft_id"]
+
+            # aupdate_state 写入条款引用生成 update 检查点后，历史接口仍能同时恢复引用来源与待确认中断
+            thread_service = ChatThreadService(self.sessions(), self.agent)
+            thread_service.repository = SimpleNamespace(
+                find_owned=AsyncMock(return_value=SimpleNamespace(id=self.thread_id))
+            )
+            hist1 = asyncio.run(thread_service.get_history(self.thread_id, 7))
+            self.assertIsNotNone(hist1.interrupt)
+            self.assertEqual(hist1.interrupt["draft_id"], draft1)
+            self.assertEqual(hist1.messages[-1].additional_info["ref-001"]["content"], "等待期90天")
+
+            # 提交 reject 带着调整意见重做，产生第二轮引用与新草稿
+            rej_res = client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "reject", "reject_reason": "顺便看下免赔额并重出方案", "draft_id": draft1},
+                },
+            )
+            self.assertEqual(rej_res.status_code, 200)
+            draft2 = self._parse_sse_interrupt(rej_res.text)["draft_id"]
+            self.assertNotEqual(draft2, draft1)
+
+            hist2 = asyncio.run(thread_service.get_history(self.thread_id, 7))
+            self.assertIsNotNone(hist2.interrupt)
+            self.assertEqual(hist2.interrupt["draft_id"], draft2)
+            self.assertEqual(hist2.messages[-1].additional_info["ref-001"]["content"], "免赔额1万元")
+
+            # 最终使用新 draft_id 确认保存成功，且旧 draft_id 或重复提交均被拦截
+            approve_res = client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "approve", "draft_id": draft2},
+                },
+            )
+            self.assertEqual(approve_res.status_code, 200)
+            self.assertIn(str(saved_plan_id), approve_res.text)
+            plan_service.create_plan.assert_awaited_once()
+
+            after_res = client.post(
+                "/api/v1/chat", headers={"x-user-id": "7"},
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "approve", "draft_id": draft2},
+                },
+            )
+            self.assertEqual(after_res.status_code, 409)
+            self.assertEqual(after_res.json()["code"], "NO_PENDING_INTERRUPT")

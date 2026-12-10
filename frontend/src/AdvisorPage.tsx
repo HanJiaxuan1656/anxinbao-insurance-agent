@@ -37,8 +37,6 @@ import { formatCategoryLabel } from './categoryLabels';
 import { MarkdownMessage } from './MarkdownMessage';
 import type {
   AdditionalInfo,
-  AdditionalPolicy,
-  AdditionalProduct,
   AuthSession,
   ClauseSource,
   PendingInterrupt,
@@ -606,8 +604,6 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                     {message.content ? (
                       <MessageContent
                         message={message}
-                        onApplyProduct={onApplyProduct}
-                        planItemStatuses={planItemStatuses}
                         onSourceClick={(source, answerContent) =>
                           setSelectedSource({ source, answerContent })
                         }
@@ -733,13 +729,9 @@ interface PlanInterruptCardProps {
 
 function MessageContent({
   message,
-  onApplyProduct,
-  planItemStatuses,
   onSourceClick,
 }: {
   message: ChatMessage;
-  onApplyProduct: (target: ApplyProductTarget) => void;
-  planItemStatuses: Record<string, ProductPlanStatus>;
   onSourceClick: (source: ClauseSource, answerContent: string) => void;
 }) {
   const sources = extractClauseSources(message.additionalInfo);
@@ -771,12 +763,6 @@ function MessageContent({
           ))}
         </div>
       ) : null}
-      <ProductInfoPanel
-        info={message.additionalInfo}
-        onApplyProduct={onApplyProduct}
-        planItemStatuses={planItemStatuses}
-      />
-      <PolicyInfoPanel info={message.additionalInfo} />
     </>
   );
 }
@@ -803,213 +789,6 @@ function buildSourceRefs(content: string, sources: ClauseSource[]) {
 function findSourceIndex(content: string, sourceId: string): number {
   const pattern = new RegExp(`\\[?${escapeRegExp(sourceId)}\\]?`);
   return content.search(pattern);
-}
-
-function ProductInfoPanel({
-  info,
-  onApplyProduct,
-  planItemStatuses,
-}: {
-  info: AdditionalInfo[] | undefined;
-  onApplyProduct: (target: ApplyProductTarget) => void;
-  planItemStatuses: Record<string, ProductPlanStatus>;
-}) {
-  const groups = (info ?? []).filter((item): item is Extract<AdditionalInfo, { type: 'products' }> =>
-    item.type === 'products',
-  );
-  if (groups.length === 0) return null;
-  return (
-    <div className="additional-products">
-      {groups.map((group, groupIndex) => (
-        <section key={`${group.title}-${groupIndex}`}>
-          <h4>{group.title}</h4>
-          <div className="additional-product-grid">
-            {group.products.map((product, index) => (
-              <ProductInfoCard
-                product={product}
-                key={textOf(product.product_id ?? product.id ?? index)}
-                onApplyProduct={onApplyProduct}
-                planItemStatuses={planItemStatuses}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function ProductInfoCard({
-  product,
-  onApplyProduct,
-  planItemStatuses,
-}: {
-  product: AdditionalProduct;
-  onApplyProduct: (target: ApplyProductTarget) => void;
-  planItemStatuses: Record<string, ProductPlanStatus>;
-}) {
-  const name = textOf(product.name ?? product.product_name ?? '保险产品');
-  const premium = product.annual_premium_budget ?? product.min_premium;
-  const reason = product.recommendation_reason ?? product.reason;
-  const status = productPlanStatus(product.status);
-  const productId = productIdOf(product);
-  const planId = textOf(product.plan_id).trim() || null;
-  const itemId = textOf(product.id).trim() || null;
-  const showApplyStatus = hasOwn(product, 'status') && hasOwn(product, 'plan_id') && status !== null;
-  const displayStatus = showApplyStatus
-    ? itemId ? planItemStatuses[itemId] ?? status : status
-    : null;
-  return (
-    <article className="additional-product-card">
-      <ProductInfoImage
-        imageUrl={product.image_url}
-        name={name}
-        category={product.category}
-      />
-      <div className="additional-product-card__body">
-      <div className="additional-product-card__title">
-        <strong>{name}</strong>
-        {product.category ? <span>{formatCategoryLabel(product.category)}</span> : null}
-      </div>
-      {product.description ? <p>{textOf(product.description)}</p> : null}
-      {reason ? <p>{textOf(reason)}</p> : null}
-      {Array.isArray(product.highlights) && product.highlights.length ? (
-        <ul>
-          {product.highlights.slice(0, 3).map((highlight) => (
-            <li key={highlight}>{highlight}</li>
-          ))}
-        </ul>
-      ) : null}
-      {premium ? <small>预算参考：¥{textOf(premium)} / 年</small> : null}
-        {displayStatus ? (
-          <ProductStatusAction
-            productId={productId}
-            planId={planId}
-            itemId={itemId}
-            status={displayStatus}
-            onApplyProduct={onApplyProduct}
-          />
-      ) : null}
-      </div>
-    </article>
-  );
-}
-
-function ProductInfoImage({
-  imageUrl,
-  name,
-  category,
-}: {
-  imageUrl?: string | null;
-  name: string;
-  category?: string;
-}) {
-  const [imageFailed, setImageFailed] = useState(false);
-  const fallback = category ? formatCategoryLabel(category) : name.slice(0, 4);
-  return (
-    <div className="additional-product-card__image">
-      {imageUrl && !imageFailed ? (
-        <img
-          src={imageUrl}
-          alt={name}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setImageFailed(true)}
-        />
-      ) : (
-        <span>{fallback}</span>
-      )}
-    </div>
-  );
-}
-
-function PolicyInfoPanel({ info }: { info: AdditionalInfo[] | undefined }) {
-  const groups = (info ?? []).filter((item): item is Extract<AdditionalInfo, { type: 'policies' }> =>
-    item.type === 'policies',
-  );
-  if (groups.length === 0) return null;
-  return (
-    <div className="additional-policies">
-      {groups.map((group, groupIndex) => (
-        <section key={`${group.title}-${groupIndex}`}>
-          <h4>{group.title}</h4>
-          <div className="policy-card-grid">
-            {group.policies.map((policy, index) => (
-              <PolicyInfoCard policy={policy} key={textOf(policy.id ?? policy.policy_number ?? index)} />
-            ))}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function PolicyInfoCard({ policy }: { policy: AdditionalPolicy }) {
-  const productName = textOf(policy.product?.name ?? policy.policy_snapshot?.product_name ?? '保险产品');
-  const category = textOf(policy.product?.category ?? policy.policy_snapshot?.category);
-  const coverageAmount = policy.coverage_amount ?? policy.coverage_snapshot?.coverage_amount ?? policy.coverage_snapshot?.annual_limit;
-  return (
-    <article className="policy-card">
-      <div className="policy-card__top">
-        <div>
-          <strong>{productName}</strong>
-          {policy.policy_number ? <span>{textOf(policy.policy_number)}</span> : null}
-        </div>
-        <em className={`policy-status policy-status--${textOf(policy.status || 'active')}`}>
-          {formatPolicyStatus(policy.status)}
-        </em>
-      </div>
-      <dl>
-        {category ? <PolicyField label="险种" value={formatCategoryLabel(category)} /> : null}
-        <PolicyField label="被保人" value={textOf(policy.insured_name || '未提供')} />
-        {policy.insured_phone ? <PolicyField label="联系电话" value={textOf(policy.insured_phone)} /> : null}
-        <PolicyField label="保障期间" value={policyPeriod(policy)} />
-        {coverageAmount ? <PolicyField label="保额/限额" value={`¥${formatMoney(coverageAmount)}`} /> : null}
-        {policy.premium_amount ? <PolicyField label="保费" value={`¥${formatMoney(policy.premium_amount)} / 年`} /> : null}
-      </dl>
-    </article>
-  );
-}
-
-function PolicyField({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </div>
-  );
-}
-
-function policyPeriod(policy: AdditionalPolicy): string {
-  const start = formatDate(policy.effective_at);
-  const end = formatDate(policy.expires_at);
-  if (start && end) return `${start} 至 ${end}`;
-  return start || end || '未提供';
-}
-
-function formatDate(value: unknown): string {
-  const text = textOf(value);
-  return text ? text.slice(0, 10) : '';
-}
-
-function formatMoney(value: unknown): string {
-  const amount = Number(value);
-  return Number.isFinite(amount) ? amount.toLocaleString('zh-CN') : textOf(value);
-}
-
-function formatPolicyStatus(value: unknown): string {
-  switch (textOf(value)) {
-    case 'active':
-      return '生效中';
-    case 'pending':
-      return '待生效';
-    case 'expired':
-      return '已失效';
-    case 'terminated':
-      return '已终止';
-    default:
-      return textOf(value || '未知');
-  }
 }
 
 interface SelectedSource {
@@ -1386,10 +1165,6 @@ function extractPlanItems(plan: unknown): Array<Record<string, unknown>> {
 function textOf(value: unknown): string {
   if (value === null || value === undefined) return '';
   return typeof value === 'string' ? value : String(value);
-}
-
-function hasOwn(record: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, key);
 }
 
 function normalizeHistoryMessages(messages: ChatMessage[]): ChatMessage[] {

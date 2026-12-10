@@ -38,18 +38,6 @@ def emit_additional_info(data: dict[str, Any]) -> None:
     writer({"type": "additional_info", "data": data})
 
 
-def flatten_plan_items(plans: list[InsurancePlanRead]) -> list[dict[str, Any]]:
-    """将方案列表展平为前端方案卡片所需的结构化明细列表。"""
-    items: list[dict[str, Any]] = []
-    for plan in plans:
-        for item in plan.items:
-            items.append({
-                **item.model_dump(mode="json"),
-                "plan_id": str(plan.id),
-                "plan_name": plan.plan_name,
-            })
-    return items
-
 @tool
 async def query_candidate_products(
     categories: CandidateCategories,
@@ -74,11 +62,8 @@ async def query_candidate_products(
             premium_min,
             limit_per_category
         )
-        # 3.返回给AI并向前端推送候选产品卡片数据
-        encoded = jsonable_encoder(products)
-        if encoded:
-            emit_additional_info({"candidate_products": encoded})
-        return encoded
+        # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
+        return jsonable_encoder(products)
 
 @tool
 async def save_insurance_plan(
@@ -119,10 +104,6 @@ async def find_insurance_plan(
         plans: list[InsurancePlanRead] = await service.find_plan(
             user_id=runtime.context.user_id
         )
-
-    plan_items = flatten_plan_items(plans)
-    if plan_items:
-        emit_additional_info({"plan_items": plan_items})
 
     return jsonable_encoder(plans)
 

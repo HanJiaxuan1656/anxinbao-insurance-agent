@@ -10,7 +10,6 @@ from langgraph.runtime import Runtime
 
 from app.agents.intent_router import IntentRouter
 from app.agents.insurance_advisor import init_insurance_advisor
-from app.agents.tools import emit_additional_info, flatten_plan_items
 from app.agents.schemas import (
     InsuranceAgentContext,
     InsuranceAgentState,
@@ -209,11 +208,6 @@ async def confirm_plan_node(
                 user_id=user_id,
                 data=plan,
             )
-            saved_plan = (
-                await service.get_plan(user_id=user_id, plan_id=plan_id)
-                if callable(getattr(service, "get_plan", None))
-                else None
-            )
     except (InvalidPlanProductsError, ValueError) as error:
         count = state.get("retry_after_reject", 0) or 0
         if count < MAX_REJECT_RETRY:
@@ -238,11 +232,6 @@ async def confirm_plan_node(
                 AIMessage(f"保存方案失败：{error}。请告诉我您的需求，我为您重新推荐。")
             ],
         }
-
-    if saved_plan is not None:
-        plan_items = flatten_plan_items([saved_plan])
-        if plan_items:
-            emit_additional_info({"plan_items": plan_items})
 
     return {
         **cleared,
