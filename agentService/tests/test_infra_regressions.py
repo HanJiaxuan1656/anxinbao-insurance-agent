@@ -330,6 +330,7 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_orchestrator_closes_all_subgraph_clients(self):
         from app.agents import (
             chitchat,
+            claim_agent,
             human_handoff,
             insurance_advisor,
             intent_router,
@@ -356,9 +357,11 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(intent_router, "build_chat_model", return_value=new_model("route")),
             patch.object(chitchat, "build_chat_model", return_value=new_model("chitchat")),
             patch.object(insurance_advisor, "build_chat_model", return_value=new_model("advisor")),
+            patch.object(claim_agent, "build_chat_model", return_value=new_model("claim")),
             patch.object(human_handoff, "build_chat_model", return_value=new_model("handoff")),
             patch.object(insurance_advisor, "create_agent", return_value=fake_node),
             patch.object(chitchat.ChitchatAgent, "build", return_value=fake_node),
+            patch.object(claim_agent.ClaimAgent, "build", return_value=fake_node),
             patch.object(human_handoff.HumanHandoffAgent, "build", return_value=fake_node),
             patch.object(orchestrator.StateGraph, "compile", return_value=object()),
             patch.object(insurance_advisor, "logger"),
@@ -375,6 +378,7 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                 "route:sync", "route:async",
                 "chitchat:sync", "chitchat:async",
                 "advisor:sync", "advisor:async",
+                "claim:sync", "claim:async",
                 "handoff:sync", "handoff:async",
             },
         )

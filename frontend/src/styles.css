@@ -1660,6 +1660,22 @@ a {
   gap: 12px;
 }
 
+.agent-detail__form label {
+  display: grid;
+  gap: 6px;
+}
+
+.agent-detail__form label > span {
+  color: #52676a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.claim-policy-meta {
+  color: #6b7d80;
+  font-size: 12px;
+}
+
 .chat-composer {
   align-items: flex-end;
   border-top: 1px solid #e3e8e8;
@@ -1964,6 +1980,10 @@ a {
   font-size: 13px;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.profile-kv__wide {
+  grid-column: 1 / -1;
 }
 
 .profile-order-items {

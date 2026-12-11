@@ -1,6 +1,9 @@
 import type {
   ChatInterrupt,
   ChatMessage,
+  ClaimCreatePayload,
+  ClaimDraft,
+  ClaimInterrupt,
   HandoffInterrupt,
   HandoffTicketDraft,
   InsurancePlan,
@@ -85,6 +88,70 @@ export function isHandoffInterrupt(
   return interrupt.interrupt_type === 'handoff_confirm' || 'ticket' in interrupt;
 }
 
+export function isClaimInterrupt(
+  interrupt: ChatInterrupt,
+): interrupt is ClaimInterrupt {
+  return interrupt.interrupt_type === 'claim_confirm' || 'claim' in interrupt;
+}
+
+export interface ClaimDraftFormState {
+  policy_id: string;
+  amount: string;
+  description: string;
+}
+
+export function normalizeClaimDraftForm(draft: ClaimDraft): ClaimDraftFormState {
+  const amount =
+    draft.amount === null || draft.amount === undefined
+      ? ''
+      : String(draft.amount).trim();
+  return {
+    policy_id: draft.policy_id.trim(),
+    amount,
+    description: draft.description.trim(),
+  };
+}
+
+export function validateClaimDraftForm(form: ClaimDraftFormState): {
+  error: string | null;
+  payload?: ClaimCreatePayload;
+} {
+  const policyId = form.policy_id.trim();
+  const rawAmount = form.amount.trim();
+  const description = form.description.trim();
+
+  if (!policyId) {
+    return { error: '请选择需要理赔的保障中保单' };
+  }
+
+  let parsedAmount: number | null = null;
+  if (rawAmount) {
+    if (!/^\d+(\.\d{1,2})?$/.test(rawAmount)) {
+      return { error: '申请理赔金额格式无效（最多保留两位小数）' };
+    }
+    parsedAmount = Number(rawAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+      return { error: '申请理赔金额不能为负数' };
+    }
+  }
+
+  if (description.length < 2) {
+    return { error: '请填写至少 2 个字的出险及理赔说明' };
+  }
+  if (description.length > 1000) {
+    return { error: '出险及理赔说明不能超过 1000 个字符' };
+  }
+
+  return {
+    error: null,
+    payload: {
+      policy_id: policyId,
+      amount: parsedAmount,
+      description,
+    },
+  };
+}
+
 export function normalizeHandoffDraftForm(draft: HandoffTicketDraft): HandoffTicketDraft {
   const optionalText = (value: string | null | undefined) => {
     const trimmed = value?.trim() ?? '';
@@ -159,12 +226,14 @@ export function buildDecisionSubmission(
   pending: PendingInterrupt,
   reason?: string,
   handoffPayload?: HandoffTicketDraft,
+  claimPayload?: ClaimCreatePayload,
 ): {
   decision: Record<string, unknown>;
   userText: string;
 } {
   const draftId = pending.interrupt.draft_id;
   const handoff = isHandoffInterrupt(pending.interrupt);
+  const claim = isClaimInterrupt(pending.interrupt);
   const trimmedReason = reason?.trim() || '未填写调整方向';
   const decision: Record<string, unknown> =
     action === 'approve'
@@ -173,6 +242,7 @@ export function buildDecisionSubmission(
           ...(handoff && handoffPayload
             ? { payload: normalizeHandoffDraftForm(handoffPayload) }
             : {}),
+          ...(claim && claimPayload ? { payload: claimPayload } : {}),
         }
       : action === 'discard'
         ? { action: 'discard' }
@@ -186,11 +256,15 @@ export function buildDecisionSubmission(
     ? action === 'approve'
       ? '确认提交人工服务工单'
       : '暂不提交人工服务工单'
-    : action === 'approve'
-      ? '确认保存保险方案'
-      : action === 'discard'
-        ? '暂不生成方案'
-        : `继续调整方案，调整方向：${trimmedReason}`;
+    : claim
+      ? action === 'approve'
+        ? '确认提交理赔申请'
+        : '暂不提交理赔申请'
+      : action === 'approve'
+        ? '确认保存保险方案'
+        : action === 'discard'
+          ? '暂不生成方案'
+          : `继续调整方案，调整方向：${trimmedReason}`;
 
   return { decision, userText };
 }

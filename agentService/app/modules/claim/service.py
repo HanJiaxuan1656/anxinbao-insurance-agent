@@ -1,13 +1,21 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ApplicationError
 from app.modules.policy.repository import PolicyRepository
 from app.modules.policy.service import PolicyNotFoundError
 
+from .agent_schemas import (
+    CLAIM_ALLOWED_TRANSITIONS,
+    CLAIM_STATUS_LABELS,
+    AgentClaimRead,
+    AgentClaimUpdate,
+)
 from .repository import ClaimRepository
-from .schemas import ClaimCreate, ClaimRead
+from .schemas import ClaimCreate, ClaimDraft, ClaimRead
 
 
 class ClaimNotFoundError(ApplicationError):
@@ -20,6 +28,30 @@ class PolicyNotClaimableError(ApplicationError):
     status_code = 409
     code = "POLICY_NOT_CLAIMABLE"
     message = "仅保障中的有效保单支持发起理赔申请"
+
+
+class ClaimConflictError(ApplicationError):
+    status_code = 409
+    code = "CLAIM_CONFLICT"
+    message = "该会话草稿已绑定其他用户的理赔申请"
+
+
+class AgentClaimNotFoundError(ApplicationError):
+    status_code = 404
+    code = "AGENT_CLAIM_NOT_FOUND"
+    message = "理赔案件不存在"
+
+
+class ClaimStatusTransitionError(ApplicationError):
+    status_code = 409
+    code = "INVALID_CLAIM_TRANSITION"
+    message = "当前理赔状态不支持变更为目标状态"
+
+
+class ClaimAmountRequiredError(ApplicationError):
+    status_code = 422
+    code = "CLAIM_AMOUNT_REQUIRED"
+    message = "审核通过或完成赔付时必须明确理赔核定金额"
 
 
 class ClaimService:
@@ -36,6 +68,26 @@ class ClaimService:
         if claim is None:
             raise ClaimNotFoundError
         return claim
+
+    async def validate_claim_draft(
+        self, user_id: int, data: ClaimCreate
+    ) -> ClaimDraft:
+        """校验对话理赔草稿对应的保单归属与保障状态，并补齐真实保单展示信息。"""
+        owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
+        if owned is None:
+            raise PolicyNotFoundError
+        policy, product = owned
+        if policy.status != "active":
+            raise PolicyNotClaimableError
+        return ClaimDraft(
+            policy_id=policy.id,
+            amount=data.amount,
+            description=data.description,
+            policy_number=policy.policy_number,
+            product_name=product.name,
+            insurer=product.insurer,
+            claim_type=product.category,
+        )
 
     async def create_claim(self, user_id: int, data: ClaimCreate) -> ClaimRead:
         owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
@@ -58,3 +110,94 @@ class ClaimService:
         except Exception:
             await self.session.rollback()
             raise
+
+    async def create_or_get_claim_from_draft(
+        self,
+        *,
+        user_id: int,
+        thread_id: UUID,
+        draft_id: UUID,
+        data: ClaimCreate,
+    ) -> ClaimRead:
+        """按 (thread_id, draft_id) 幂等创建对话报案理赔单。"""
+        existing = await self.repository.find_by_idempotency(thread_id, draft_id)
+        if existing is not None:
+            claim, policy, product = existing
+            if claim.user_id != user_id:
+                raise ClaimConflictError
+            return self.repository._to_read(claim, policy, product)
+
+        owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
+        if owned is None:
+            raise PolicyNotFoundError
+        policy, product = owned
+        if policy.status != "active":
+            raise PolicyNotClaimableError
+
+        try:
+            created = await self.repository.create_for_policy(
+                user_id=user_id,
+                policy=policy,
+                product=product,
+                amount=data.amount,
+                description=data.description,
+                thread_id=thread_id,
+                draft_id=draft_id,
+            )
+            await self.session.commit()
+            return created
+        except IntegrityError:
+            await self.session.rollback()
+            existing = await self.repository.find_by_idempotency(thread_id, draft_id)
+            if existing is None:
+                raise
+            claim, existing_policy, existing_product = existing
+            if claim.user_id != user_id:
+                raise ClaimConflictError
+            return self.repository._to_read(claim, existing_policy, existing_product)
+        except BaseException:
+            await self.session.rollback()
+            raise
+
+    async def list_all_claims(
+        self, status: str | None = None
+    ) -> list[AgentClaimRead]:
+        return await self.repository.list_all(status)
+
+    async def update_claim(
+        self, claim_id: UUID, data: AgentClaimUpdate
+    ) -> AgentClaimRead:
+        found = await self.repository.find_any_with_relations(claim_id)
+        if found is None:
+            raise AgentClaimNotFoundError
+        claim, policy, product, user = found
+
+        allowed = CLAIM_ALLOWED_TRANSITIONS.get(claim.status, frozenset())
+        if data.status not in allowed:
+            current_label = CLAIM_STATUS_LABELS.get(claim.status, claim.status)
+            target_label = CLAIM_STATUS_LABELS.get(data.status, data.status)
+            if claim.status == "paid":
+                raise ClaimStatusTransitionError("已赔付案件为终态，不可再变更状态")
+            raise ClaimStatusTransitionError(
+                f"当前状态「{current_label}」不允许变更为「{target_label}」"
+            )
+
+        next_amount = data.amount if data.amount is not None else claim.amount
+        if data.status in ("approved", "paid") and next_amount is None:
+            raise ClaimAmountRequiredError
+
+        now = datetime.now(timezone.utc)
+        claim.status = data.status
+        if data.amount is not None:
+            claim.amount = data.amount
+        claim.review_note = data.review_note
+        claim.reviewed_at = now
+        claim.updated_at = now
+        try:
+            await self.session.flush()
+            await self.session.refresh(claim)
+            await self.session.commit()
+        except BaseException:
+            await self.session.rollback()
+            raise
+        return AgentClaimRead.from_parts(claim, policy, product, user)

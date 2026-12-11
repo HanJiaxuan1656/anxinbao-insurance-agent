@@ -183,6 +183,8 @@ class ProfileAssetsApiTests(unittest.TestCase):
                 CREATE TABLE claims (
                     id CHAR(32) PRIMARY KEY,
                     user_id BIGINT NOT NULL,
+                    thread_id CHAR(32),
+                    draft_id CHAR(32),
                     policy_id CHAR(32) REFERENCES policies(id),
                     product_id BIGINT REFERENCES products(id),
                     claim_number VARCHAR(60) UNIQUE,
@@ -190,7 +192,9 @@ class ProfileAssetsApiTests(unittest.TestCase):
                     amount NUMERIC(14,2),
                     description TEXT,
                     status VARCHAR(30) NOT NULL,
+                    review_note TEXT,
                     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    reviewed_at DATETIME,
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )
             """)
@@ -397,6 +401,52 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(backfilled_policy["product_name"], "全能意外险")
         self.assertEqual(backfilled_policy["insured_name"], "陈旧档")
         self.assertEqual(orders[0]["items"][0]["product_name"], "全能意外险")
+
+    def test_backfill_syncs_chinese_relation_and_fills_existing_null_insured_name(self):
+        # 模拟已有保单和订单记录，但早期入库时未识别到中文「关系」字段导致 insured_name 为 NULL
+        rel_plan_id = uuid4()
+        rel_item_id = uuid4()
+        existing_policy_id = uuid4()
+        app_no = f"APP-{rel_item_id.hex[:16].upper()}"
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO insurance_plans
+                    (id, user_id, plan_name, summary, insured_profile, annual_premium_budget, status)
+                VALUES
+                    (:plan_id, :owner, '女朋友保障方案', '女性重疾医疗', '{"关系": "用户女朋友", "年龄": "23岁", "性别": "女"}', 985.00, 'insured')
+            """), {"plan_id": rel_plan_id.hex, "owner": self.owner})
+            connection.execute(text("""
+                INSERT INTO insurance_plan_items
+                    (id, plan_id, product_id, priority, recommendation_reason, annual_premium_budget, status)
+                VALUES
+                    (:item_id, :plan_id, 1, 1, '覆盖住院医疗', 255.00, 'insured')
+            """), {"item_id": rel_item_id.hex, "plan_id": rel_plan_id.hex})
+            connection.execute(text("""
+                INSERT INTO orders
+                    (id, user_id, order_number, idempotency_key, items, quote_ids, total_premium, status)
+                VALUES
+                    (:oid, :owner, 'ORD-EXIST-001', :idem_key, '[]', '[]', 255.00, 'completed')
+            """), {
+                "oid": uuid4().hex,
+                "owner": self.owner,
+                "idem_key": f"plan-item:{rel_plan_id}:{rel_item_id}",
+            })
+            connection.execute(text("""
+                INSERT INTO policies
+                    (id, user_id, product_id, policy_number, application_no, status, effective_at, holder_name, insured_name, premium_amount)
+                VALUES
+                    (:pid, :owner, 1, 'POL-EXIST-001', :app_no, 'active', '2026-12-11 00:00:00', NULL, NULL, 255.00)
+            """), {
+                "pid": existing_policy_id.hex,
+                "owner": self.owner,
+                "app_no": app_no,
+            })
+
+        policies = self.client.get("/api/v1/policies").json()
+        target = next(p for p in policies if p["id"] == str(existing_policy_id))
+        self.assertEqual(target["insured_name"], "用户女朋友")
+        self.assertIsNone(target["holder_name"])
+        self.assertEqual(target["policy_snapshot"]["insured_profile"]["年龄"], "23岁")
 
 
 if __name__ == "__main__":

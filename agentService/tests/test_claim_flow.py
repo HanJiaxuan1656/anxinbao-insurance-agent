@@ -1,0 +1,854 @@
+"""智能理赔对话工作流与理赔审核后台接口的离线回归测试。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
+from pydantic import ValidationError
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.agents import claim_agent, intent_router, orchestrator
+from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.core.config import settings
+from app.core.exceptions import ApplicationError
+from app.modules.auth.dependencies import get_current_user_id
+from app.modules.chat import service as chat_service
+from app.modules.claim import (
+    ClaimConflictError,
+    ClaimCreate,
+    ClaimDraft,
+    ClaimRead,
+    ClaimService,
+    PolicyNotClaimableError,
+    format_claim_validation_error,
+    merge_claim_payload,
+)
+from app.modules.claim.agent_router import (
+    get_agent_claim_service,
+    router as agent_claim_router,
+)
+from app.modules.claim.agent_schemas import CLAIM_STATUSES
+from app.modules.claim.router import get_claim_service, router as user_claim_router
+from app.modules.policy.service import PolicyNotFoundError
+
+
+class AsyncSessionFacade:
+    """将同步内存 SQLite 会话包装为异步接口供离线单测使用。"""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def add(self, value):
+        self.session.add(value)
+
+    def add_all(self, values):
+        self.session.add_all(values)
+
+    async def execute(self, statement):
+        return self.session.execute(statement)
+
+    async def scalar(self, statement):
+        return self.session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self.session.scalars(statement)
+
+    async def flush(self):
+        self.session.flush()
+
+    async def refresh(self, instance):
+        self.session.refresh(instance)
+
+    async def commit(self):
+        self.session.commit()
+
+    async def rollback(self):
+        self.session.rollback()
+
+    @asynccontextmanager
+    async def begin(self):
+        try:
+            yield self
+            await self.commit()
+        except BaseException:
+            await self.rollback()
+            raise
+
+
+def valid_claim_payload(policy_id: UUID | None = None) -> dict:
+    return {
+        "policy_id": str(policy_id or uuid4()),
+        "amount": "1200.00",
+        "description": "急性阑尾炎住院治疗理赔申请",
+    }
+
+
+def claim_state(policy_id: UUID | None = None, **overrides) -> dict:
+    state = {
+        "pending_claim": valid_claim_payload(policy_id),
+        "pending_claim_draft_id": str(uuid4()),
+        "retry_claim_count": None,
+    }
+    state.update(overrides)
+    return state
+
+
+def runtime(thread_id=None, user_id=7) -> SimpleNamespace:
+    return SimpleNamespace(
+        context=SimpleNamespace(user_id=user_id, thread_id=thread_id)
+    )
+
+
+def fake_claim_read(policy_id: UUID) -> ClaimRead:
+    now = datetime.now(timezone.utc)
+    return ClaimRead(
+        id=uuid4(),
+        policy_id=policy_id,
+        policy_number="POL-2026-0001",
+        product_id=6,
+        product_name="众安尊享e生百万医疗险2026版",
+        insurer="众安保险",
+        claim_number="CLM-20261211-AAAABBBB",
+        claim_type="medical",
+        amount=Decimal("1200.00"),
+        description="急性阑尾炎住院治疗理赔申请",
+        status="submitted",
+        review_note=None,
+        submitted_at=now,
+        reviewed_at=None,
+        updated_at=now,
+    )
+
+
+@asynccontextmanager
+async def fake_session_factory():
+    yield object()
+
+
+class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
+    """父图中理赔校验、中断确认与草稿清理的行为测试。"""
+
+    def test_route_after_claim_only_enters_validation_with_draft(self):
+        self.assertEqual(
+            orchestrator.route_after_claim({"pending_claim": valid_claim_payload()}),
+            "validate_claim",
+        )
+        self.assertEqual(orchestrator.route_after_claim({"pending_claim": None}), END)
+        self.assertEqual(orchestrator.route_after_claim({}), END)
+
+    async def test_validate_claim_without_draft_clears_fields(self):
+        result = await orchestrator.validate_claim_node(
+            {"pending_claim": None}, runtime()
+        )
+        self.assertIsInstance(result, dict)
+        self.assertIsNone(result["pending_claim"])
+        self.assertIsNone(result["pending_claim_draft_id"])
+
+    async def test_validate_claim_signs_draft_and_enriches_policy_metadata(self):
+        policy_id = uuid4()
+        enriched = ClaimDraft(
+            policy_id=policy_id,
+            amount=Decimal("1200.00"),
+            description="急性阑尾炎住院治疗理赔申请",
+            policy_number="POL-2026-0001",
+            product_name="众安尊享e生百万医疗险2026版",
+            insurer="众安保险",
+            claim_type="medical",
+        )
+        mock_service = SimpleNamespace(
+            validate_claim_draft=AsyncMock(return_value=enriched)
+        )
+        with (
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+        ):
+            result = await orchestrator.validate_claim_node(
+                claim_state(policy_id), runtime(user_id=7)
+            )
+
+        self.assertIsInstance(result, dict)
+        UUID(result["pending_claim_draft_id"])
+        self.assertEqual(result["pending_claim"]["policy_number"], "POL-2026-0001")
+        self.assertEqual(
+            result["pending_claim"]["product_name"], "众安尊享e生百万医疗险2026版"
+        )
+        self.assertIsNone(result["retry_claim_count"])
+
+    async def test_validate_claim_retries_with_internal_instruction_on_inactive_policy(self):
+        mock_service = SimpleNamespace(
+            validate_claim_draft=AsyncMock(side_effect=PolicyNotClaimableError())
+        )
+        with (
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+        ):
+            result = await orchestrator.validate_claim_node(
+                claim_state(retry_claim_count=0), runtime(user_id=7)
+            )
+
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, "claim")
+        self.assertIsNone(result.update["pending_claim"])
+        self.assertEqual(result.update["retry_claim_count"], 1)
+        instruction = result.update["messages"][0]
+        self.assertTrue(instruction.additional_kwargs.get("internal_instruction"))
+
+    async def test_validate_claim_stops_after_retry_limit(self):
+        mock_service = SimpleNamespace(
+            validate_claim_draft=AsyncMock(side_effect=PolicyNotFoundError())
+        )
+        with (
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+        ):
+            result = await orchestrator.validate_claim_node(
+                claim_state(retry_claim_count=orchestrator.MAX_REJECT_RETRY),
+                runtime(user_id=7),
+            )
+
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, END)
+        self.assertIsNone(result.update["retry_claim_count"])
+        self.assertIn("暂未生成理赔申请草稿", result.update["messages"][0].text)
+
+    async def test_confirm_claim_discard_skips_persistence(self):
+        with (
+            patch.object(orchestrator, "interrupt", return_value={"action": "discard"}),
+            patch.object(orchestrator, "ClaimService") as service_cls,
+        ):
+            result = await orchestrator.confirm_claim_node(
+                claim_state(), runtime(thread_id=uuid4())
+            )
+        service_cls.assert_not_called()
+        self.assertIsNone(result["pending_claim"])
+        self.assertIsNone(result["pending_claim_draft_id"])
+        self.assertIn("已取消本次理赔申请草稿", result["messages"][0].text)
+
+    async def test_confirm_claim_approve_persists_with_edited_payload(self):
+        policy_id = uuid4()
+        thread_id = uuid4()
+        draft_id = uuid4()
+        created = fake_claim_read(policy_id)
+        mock_service = SimpleNamespace(
+            create_or_get_claim_from_draft=AsyncMock(return_value=created)
+        )
+        decision = {
+            "action": "approve",
+            "draft_id": str(draft_id),
+            "payload": {
+                "policy_id": str(policy_id),
+                "amount": "1580.50",
+                "description": "补充就诊医院与费用清单说明",
+            },
+        }
+        with (
+            patch.object(orchestrator, "interrupt", return_value=decision) as mock_int,
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+        ):
+            result = await orchestrator.confirm_claim_node(
+                claim_state(policy_id, pending_claim_draft_id=str(draft_id)),
+                runtime(thread_id=thread_id, user_id=9),
+            )
+
+        prompt_payload = mock_int.call_args.args[0]
+        self.assertEqual(prompt_payload["interrupt_type"], "claim_confirm")
+        self.assertEqual(prompt_payload["action"], ["approve", "discard"])
+        kwargs = mock_service.create_or_get_claim_from_draft.await_args.kwargs
+        self.assertEqual(kwargs["user_id"], 9)
+        self.assertEqual(kwargs["thread_id"], thread_id)
+        self.assertEqual(kwargs["draft_id"], draft_id)
+        self.assertEqual(kwargs["data"].amount, Decimal("1580.50"))
+        self.assertEqual(kwargs["data"].description, "补充就诊医院与费用清单说明")
+        self.assertIn(created.claim_number, result["messages"][0].text)
+
+    async def test_confirm_claim_conflict_returns_safe_message(self):
+        mock_service = SimpleNamespace(
+            create_or_get_claim_from_draft=AsyncMock(side_effect=ClaimConflictError())
+        )
+        with (
+            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+        ):
+            result = await orchestrator.confirm_claim_node(
+                claim_state(), runtime(thread_id=uuid4())
+            )
+        self.assertIn("关联其他会话记录", result["messages"][0].text)
+
+    async def test_route_node_clears_stale_claim_draft(self):
+        router = SimpleNamespace(
+            route=AsyncMock(return_value="您好，请问需要什么帮助？")
+        )
+        command = await orchestrator.route_node(
+            {
+                "messages": [HumanMessage(content="你好")],
+                "active_workflow": "claim",
+                "pending_claim": valid_claim_payload(),
+                "pending_claim_draft_id": "stale",
+                "retry_claim_count": 1,
+            },
+            router=router,
+        )
+        self.assertIsNone(command.update["pending_claim"])
+        self.assertIsNone(command.update["pending_claim_draft_id"])
+        self.assertIsNone(command.update["retry_claim_count"])
+
+
+class ClaimContractTests(unittest.TestCase):
+    """SSE 中断识别、理赔载荷校验与意图路由契约测试。"""
+
+    @staticmethod
+    def interrupt_of(value) -> SimpleNamespace:
+        return SimpleNamespace(value=value)
+
+    def test_extract_interrupt_type_handles_claim_confirm(self):
+        self.assertEqual(
+            chat_service._extract_interrupt_type({"interrupt_type": "claim_confirm"}),
+            "claim_confirm",
+        )
+        self.assertEqual(
+            chat_service._extract_interrupt_type({"claim": {}}), "claim_confirm"
+        )
+
+    def test_decision_message_text_covers_claim_confirm(self):
+        self.assertEqual(
+            chat_service._decision_message_text("claim_confirm", {"action": "approve"}),
+            "确认提交理赔申请",
+        )
+        self.assertIn(
+            "取消本次理赔申请",
+            chat_service._decision_message_text("claim_confirm", {"action": "discard"}),
+        )
+
+    def test_validate_decision_payload_rejects_invalid_claim_override(self):
+        interrupt = self.interrupt_of(
+            {"interrupt_type": "claim_confirm", "claim": valid_claim_payload()}
+        )
+        with self.assertRaises(chat_service.InvalidClaimPayloadError):
+            chat_service.ChatService._validate_decision_payload(
+                (interrupt,),
+                {"action": "approve", "payload": {"amount": "-10", "description": "a"}},
+            )
+        chat_service.ChatService._validate_decision_payload(
+            (interrupt,),
+            {"action": "approve", "payload": {"amount": "800", "description": "急诊住院费用理赔"}},
+        )
+
+    def test_merge_claim_payload_ignores_readonly_display_fields(self):
+        policy_id = uuid4()
+        merged = merge_claim_payload(
+            {
+                **valid_claim_payload(policy_id),
+                "policy_number": "POL-FAKE",
+                "product_name": "伪造产品",
+            },
+            {
+                "amount": "",
+                "description": "  住院发票理赔申请  ",
+                "policy_number": "POL-SPOOF",
+            },
+        )
+        self.assertEqual(merged.policy_id, policy_id)
+        self.assertIsNone(merged.amount)
+        self.assertEqual(merged.description, "住院发票理赔申请")
+        self.assertFalse(hasattr(merged, "policy_number"))
+
+    def test_validation_error_uses_chinese_labels(self):
+        with self.assertRaises(ValidationError) as caught:
+            merge_claim_payload({"policy_id": "not-uuid", "description": "x"}, None)
+        text = format_claim_validation_error(caught.exception)
+        self.assertIn("关联保单格式无效", text)
+        self.assertIn("出险及理赔说明至少需要 2 个字", text)
+
+    def test_intent_router_declares_claim_multiturn_continuation(self):
+        self.assertIn("claim", intent_router.SYSTEM_PROMPT)
+        self.assertIn("上轮对话工作流", intent_router.SYSTEM_PROMPT)
+
+
+class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
+    """智能理赔子图消息清洗、工具轮次熔断与图运行测试。"""
+
+    def test_dialogue_filter_keeps_prior_plain_text_and_current_claim_tools(self):
+        messages = [
+            HumanMessage(content="帮我推荐医疗险"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "query_candidate_products", "args": {}, "id": "old-1"}],
+            ),
+            ToolMessage(content="[]", tool_call_id="old-1", name="query_candidate_products"),
+            HumanMessage(content="内部纠偏", additional_kwargs={"internal_instruction": True}),
+            AIMessage(content="推荐众安尊享e生。[ref-001][ref-008]"),
+            HumanMessage(content="我要办理住院理赔"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "list_my_policies", "args": {}, "id": "cur-1"}],
+            ),
+            ToolMessage(content="[]", tool_call_id="cur-1", name="list_my_policies"),
+        ]
+        filtered = claim_agent._claim_dialogue_messages(messages)
+        self.assertEqual(
+            [type(m).__name__ for m in filtered],
+            ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage", "ToolMessage"],
+        )
+        self.assertEqual(filtered[1].content, "推荐众安尊享e生。")
+        # 原始 State 消息仍保留完整角标，只对喂给模型的历史副本剥离旧引用编号。
+        self.assertEqual(messages[4].content, "推荐众安尊享e生。[ref-001][ref-008]")
+        self.assertEqual(filtered[2].content, "我要办理住院理赔")
+
+    def test_claim_prompt_and_tool_enforce_fresh_retrieval_and_uuid_policy_id(self):
+        from app.agents.tools import save_claim_draft
+
+        self.assertIn("重新调用 query_product_clause", claim_agent.SYSTEM_PROMPT)
+        self.assertIn("严禁输出任何 [ref-xxx] 标记", claim_agent.SYSTEM_PROMPT)
+        self.assertIn("UUID 格式 id", claim_agent.SYSTEM_PROMPT)
+        self.assertIn("UUID 格式 id", save_claim_draft.description or "")
+
+    async def test_handle_claim_stops_after_max_tool_rounds(self):
+        class FakeModel:
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                self.calls += 1
+                yield AIMessageChunk(content="不应继续调用")
+
+        fake_model = FakeModel()
+        with patch.object(claim_agent, "build_chat_model", return_value=fake_model):
+            agent = claim_agent.ClaimAgent()
+
+        repeated_tools = []
+        for idx in range(claim_agent.MAX_CLAIM_TOOL_ROUNDS):
+            repeated_tools.append(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "list_my_policies", "args": {}, "id": f"tc-{idx}"}],
+                )
+            )
+            repeated_tools.append(
+                ToolMessage(content="[]", tool_call_id=f"tc-{idx}", name="list_my_policies")
+            )
+
+        result = await agent.handle_claim(
+            {"messages": [HumanMessage(content="理赔"), *repeated_tools]}
+        )
+        self.assertEqual(fake_model.calls, 0)
+        self.assertFalse(result["messages"][0].tool_calls)
+        self.assertIn("理赔记录", result["messages"][0].text)
+
+    async def test_subgraph_executes_save_claim_draft_and_exits(self):
+        policy_id = uuid4()
+
+        class FakeModel:
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "save_claim_draft",
+                            "args": (
+                                '{"claim": {"policy_id": "'
+                                + str(policy_id)
+                                + '", "amount": 900, "description": "门急诊意外受伤治疗"}}'
+                            ),
+                            "id": "tc-claim-1",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        with patch.object(claim_agent, "build_chat_model", return_value=FakeModel()):
+            subgraph = claim_agent.ClaimAgent().build()
+            parent = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+            parent.add_node("claim", subgraph)
+            parent.add_edge(START, "claim")
+            parent.add_edge("claim", END)
+            graph = parent.compile(checkpointer=InMemorySaver())
+
+        output = await graph.ainvoke(
+            {"messages": [HumanMessage(content="我要报案理赔")]},
+            {"configurable": {"thread_id": str(uuid4())}},
+            context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
+        )
+        self.assertEqual(output["pending_claim"]["policy_id"], str(policy_id))
+        self.assertEqual(output["pending_claim"]["description"], "门急诊意外受伤治疗")
+
+
+class AgentClaimApiTests(unittest.TestCase):
+    """独立理赔审核工作台接口与对话幂等落库的离线测试。"""
+
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite+pysqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_fk(connection, _):
+            connection.execute("PRAGMA foreign_keys=ON")
+
+        self.owner = 11
+        self.other_user = 22
+        self.owner_policy_id = uuid4()
+        self.other_policy_id = uuid4()
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY,
+                    username VARCHAR(80) NOT NULL UNIQUE,
+                    email VARCHAR(160) NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NOT NULL,
+                    display_name VARCHAR(100),
+                    status VARCHAR(30) NOT NULL DEFAULT 'active',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE products (
+                    id BIGINT PRIMARY KEY,
+                    name VARCHAR(200) NOT NULL,
+                    clause_name VARCHAR(300) NOT NULL,
+                    category VARCHAR(50) NOT NULL,
+                    insurer VARCHAR(120) NOT NULL,
+                    image_url TEXT,
+                    description TEXT,
+                    min_premium NUMERIC(14,2),
+                    max_premium NUMERIC(14,2),
+                    target_group VARCHAR(300),
+                    highlights TEXT,
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE policies (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    product_id BIGINT NOT NULL REFERENCES products(id),
+                    policy_number VARCHAR(60) NOT NULL UNIQUE,
+                    status VARCHAR(20) NOT NULL,
+                    effective_at DATETIME NOT NULL,
+                    expires_at DATETIME,
+                    application_no VARCHAR(60) UNIQUE,
+                    holder_name VARCHAR(80),
+                    insured_name VARCHAR(80),
+                    insured_id_no_masked VARCHAR(40),
+                    insured_phone VARCHAR(40),
+                    coverage_amount NUMERIC(14,2),
+                    premium_amount NUMERIC(14,2),
+                    payment_frequency VARCHAR(30),
+                    beneficiary JSON,
+                    policy_snapshot JSON,
+                    coverage_snapshot JSON,
+                    paid_at DATETIME,
+                    issued_at DATETIME,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE claims (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    thread_id CHAR(32),
+                    draft_id CHAR(32),
+                    policy_id CHAR(32) REFERENCES policies(id),
+                    product_id BIGINT REFERENCES products(id),
+                    claim_number VARCHAR(60) UNIQUE,
+                    claim_type VARCHAR(50) NOT NULL,
+                    amount NUMERIC(14,2),
+                    description TEXT,
+                    status VARCHAR(30) NOT NULL,
+                    review_note TEXT,
+                    submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    reviewed_at DATETIME,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE UNIQUE INDEX uk_claims_thread_draft
+                ON claims(thread_id, draft_id)
+                WHERE thread_id IS NOT NULL AND draft_id IS NOT NULL
+            """)
+
+            connection.execute(
+                text("""
+                    INSERT INTO users (id, username, email, password_hash, display_name, status)
+                    VALUES
+                        (:owner, 'alice', 'alice@example.com', 'hash', '林小安', 'active'),
+                        (:other, 'bob', 'bob@example.com', 'hash', '陈大山', 'active')
+                """),
+                {"owner": self.owner, "other": self.other_user},
+            )
+            connection.execute(
+                text("""
+                    INSERT INTO products (id, name, clause_name, category, insurer, min_premium, status)
+                    VALUES
+                        (1, '尊享医疗险', 'med.pdf', 'medical', '安康保险', 350.00, 'active'),
+                        (2, '全能意外险', 'acc.pdf', 'accident', '平安财险', 136.00, 'active')
+                """)
+            )
+            connection.execute(
+                text("""
+                    INSERT INTO policies
+                        (id, user_id, product_id, policy_number, status, effective_at, expires_at, premium_amount)
+                    VALUES
+                        (:p1, :owner, 1, 'POL-OWNER-001', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 350.00),
+                        (:p2, :other, 2, 'POL-OTHER-002', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 136.00)
+                """),
+                {
+                    "p1": self.owner_policy_id.hex,
+                    "p2": self.other_policy_id.hex,
+                    "owner": self.owner,
+                    "other": self.other_user,
+                },
+            )
+
+        self.session = AsyncSessionFacade(
+            Session(self.engine, expire_on_commit=False)
+        )
+        self.service = ClaimService(self.session)
+        self.key = "test-agent-secret"
+        self.key_patcher = patch.object(settings.agent, "ticket_key", self.key)
+        self.key_patcher.start()
+        self.addCleanup(self.key_patcher.stop)
+        self.addCleanup(self.engine.dispose)
+        self.addCleanup(self.session.session.close)
+
+    def make_app(self, include_user_router: bool = False) -> FastAPI:
+        app = FastAPI()
+        app.include_router(agent_claim_router)
+        if include_user_router:
+            app.include_router(user_claim_router)
+
+        @app.exception_handler(ApplicationError)
+        async def handle_error(request, exc):
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"code": exc.code, "message": exc.message},
+            )
+
+        app.dependency_overrides[get_agent_claim_service] = lambda: self.service
+        if include_user_router:
+            app.dependency_overrides[get_claim_service] = lambda: self.service
+            app.dependency_overrides[get_current_user_id] = lambda: self.owner
+        return app
+
+    def headers(self, key: str | None = None) -> dict[str, str]:
+        return {"X-Agent-Key": key} if key is not None else {}
+
+    def create_sample_claim(
+        self,
+        user_id: int,
+        policy_id: UUID,
+        amount: str | None = "1200.00",
+    ) -> ClaimRead:
+        return asyncio.run(
+            self.service.create_claim(
+                user_id,
+                ClaimCreate(
+                    policy_id=policy_id,
+                    amount=Decimal(amount) if amount is not None else None,
+                    description="住院费用理赔报案",
+                ),
+            )
+        )
+
+    def test_idempotent_draft_creation_and_conflict_protection(self):
+        thread_id = uuid4()
+        draft_id = uuid4()
+        data = ClaimCreate(
+            policy_id=self.owner_policy_id,
+            amount=Decimal("680.00"),
+            description="门诊意外治疗报案",
+        )
+        first = asyncio.run(
+            self.service.create_or_get_claim_from_draft(
+                user_id=self.owner, thread_id=thread_id, draft_id=draft_id, data=data
+            )
+        )
+        second = asyncio.run(
+            self.service.create_or_get_claim_from_draft(
+                user_id=self.owner, thread_id=thread_id, draft_id=draft_id, data=data
+            )
+        )
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(first.claim_number, second.claim_number)
+
+        with self.assertRaises(ClaimConflictError):
+            asyncio.run(
+                self.service.create_or_get_claim_from_draft(
+                    user_id=self.other_user,
+                    thread_id=thread_id,
+                    draft_id=draft_id,
+                    data=data,
+                )
+            )
+
+    def test_missing_wrong_or_unconfigured_key_is_rejected(self):
+        app = self.make_app()
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/api/v1/agent/claims").status_code, 401)
+            self.assertEqual(
+                client.get("/api/v1/agent/claims", headers=self.headers("bad")).status_code,
+                401,
+            )
+        with patch.object(settings.agent, "ticket_key", None):
+            with TestClient(app) as client:
+                self.assertEqual(
+                    client.get("/api/v1/agent/claims", headers=self.headers(self.key)).status_code,
+                    503,
+                )
+
+    def test_lists_all_users_claims_and_filters_by_status(self):
+        claim_a = self.create_sample_claim(self.owner, self.owner_policy_id)
+        self.create_sample_claim(self.other_user, self.other_policy_id)
+        app = self.make_app()
+        with TestClient(app) as client:
+            headers = self.headers(self.key)
+            all_rows = client.get("/api/v1/agent/claims", headers=headers)
+            self.assertEqual(all_rows.status_code, 200)
+            self.assertEqual(len(all_rows.json()), 2)
+            self.assertEqual(
+                {row["username"] for row in all_rows.json()}, {"alice", "bob"}
+            )
+
+            patched = client.patch(
+                f"/api/v1/agent/claims/{claim_a.id}",
+                headers=headers,
+                json={"status": "reviewing", "review_note": "已受理核查病历"},
+            )
+            self.assertEqual(patched.status_code, 200)
+
+            filtered = client.get("/api/v1/agent/claims?status=reviewing", headers=headers)
+            self.assertEqual(filtered.status_code, 200)
+            self.assertEqual(len(filtered.json()), 1)
+            self.assertEqual(filtered.json()[0]["id"], str(claim_a.id))
+            self.assertEqual(
+                client.get("/api/v1/agent/claims?status=bogus", headers=headers).status_code,
+                422,
+            )
+
+        openapi_params = app.openapi()["paths"]["/api/v1/agent/claims"]["get"]["parameters"]
+        status_param = next(item for item in openapi_params if item["name"] == "status")
+        enum_values = status_param["schema"]["anyOf"][0]["enum"]
+        self.assertEqual(enum_values, list(CLAIM_STATUSES))
+
+    def test_claim_review_transitions_validation_and_user_visibility(self):
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id, amount=None)
+        app = self.make_app(include_user_router=True)
+        with TestClient(app) as client:
+            headers = self.headers(self.key)
+
+            # 驳回未填说明 -> 422
+            self.assertEqual(
+                client.patch(
+                    f"/api/v1/agent/claims/{claim.id}",
+                    headers=headers,
+                    json={"status": "rejected", "review_note": "   "},
+                ).status_code,
+                422,
+            )
+
+            # 缺金额直接通过 -> 422
+            no_amount = client.patch(
+                f"/api/v1/agent/claims/{claim.id}",
+                headers=headers,
+                json={"status": "approved", "review_note": "拟通过"},
+            )
+            self.assertEqual(no_amount.status_code, 422)
+            self.assertEqual(no_amount.json()["code"], "CLAIM_AMOUNT_REQUIRED")
+
+            # 不可直接跳到 paid -> 409
+            bad_jump = client.patch(
+                f"/api/v1/agent/claims/{claim.id}",
+                headers=headers,
+                json={"status": "paid", "amount": 800},
+            )
+            self.assertEqual(bad_jump.status_code, 409)
+            self.assertEqual(bad_jump.json()["code"], "INVALID_CLAIM_TRANSITION")
+
+            # 先驳回 -> 允许打回 reviewing -> approved -> paid
+            self.assertEqual(
+                client.patch(
+                    f"/api/v1/agent/claims/{claim.id}",
+                    headers=headers,
+                    json={"status": "rejected", "review_note": "缺少住院发票原件"},
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                client.patch(
+                    f"/api/v1/agent/claims/{claim.id}",
+                    headers=headers,
+                    json={"status": "reviewing", "review_note": "用户已补交发票，重审中"},
+                ).status_code,
+                200,
+            )
+            approved = client.patch(
+                f"/api/v1/agent/claims/{claim.id}",
+                headers=headers,
+                json={"status": "approved", "amount": 980.5, "review_note": "核定赔付 980.50 元"},
+            )
+            self.assertEqual(approved.status_code, 200)
+            self.assertEqual(approved.json()["amount"], "980.50")
+
+            paid = client.patch(
+                f"/api/v1/agent/claims/{claim.id}",
+                headers=headers,
+                json={"status": "paid", "review_note": "已完成打款"},
+            )
+            self.assertEqual(paid.status_code, 200)
+            self.assertIsNotNone(paid.json()["reviewed_at"])
+
+            # 终态 paid 不可再更改
+            reopen = client.patch(
+                f"/api/v1/agent/claims/{claim.id}",
+                headers=headers,
+                json={"status": "reviewing"},
+            )
+            self.assertEqual(reopen.status_code, 409)
+
+            # 未知案件 404
+            missing = client.patch(
+                f"/api/v1/agent/claims/{uuid4()}",
+                headers=headers,
+                json={"status": "reviewing"},
+            )
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json()["code"], "AGENT_CLAIM_NOT_FOUND")
+
+            # 用户侧可见审核备注与审核时间
+            user_claims = client.get("/api/v1/claims").json()
+            self.assertEqual(user_claims[0]["status"], "paid")
+            self.assertEqual(user_claims[0]["amount"], "980.50")
+            self.assertEqual(user_claims[0]["review_note"], "已完成打款")
+            self.assertIsNotNone(user_claims[0]["reviewed_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

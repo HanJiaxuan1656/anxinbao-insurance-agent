@@ -101,7 +101,25 @@ export interface HandoffInterrupt {
   action: InterruptAction[];
 }
 
-export type ChatInterrupt = PlanInterrupt | HandoffInterrupt;
+export interface ClaimDraft {
+  policy_id: string;
+  amount?: string | number | null;
+  description: string;
+  policy_number?: string | null;
+  product_name?: string | null;
+  insurer?: string | null;
+  claim_type?: string | null;
+}
+
+export interface ClaimInterrupt {
+  interrupt_type: 'claim_confirm';
+  draft_id?: string | null;
+  claim: ClaimDraft;
+  confirm_info: string;
+  action: InterruptAction[];
+}
+
+export type ChatInterrupt = PlanInterrupt | HandoffInterrupt | ClaimInterrupt;
 
 export interface PendingInterrupt {
   threadId: string;
@@ -287,7 +305,9 @@ export interface ClaimRecord {
   amount: string | number | null;
   description: string | null;
   status: ClaimStatus | string;
+  review_note?: string | null;
   submitted_at: string;
+  reviewed_at?: string | null;
   updated_at: string;
 }
 
@@ -295,4 +315,31 @@ export interface ClaimCreatePayload {
   policy_id: string;
   amount?: number | null;
   description: string;
+}
+
+export interface AgentClaim {
+  id: string;
+  user_id: number;
+  username: string | null;
+  display_name: string | null;
+  policy_id: string | null;
+  policy_number: string | null;
+  product_id: number | null;
+  product_name: string | null;
+  insurer: string | null;
+  claim_number: string | null;
+  claim_type: InsuranceCategory | string;
+  amount: string | number | null;
+  description: string | null;
+  status: ClaimStatus | string;
+  review_note: string | null;
+  submitted_at: string;
+  reviewed_at: string | null;
+  updated_at: string;
+}
+
+export interface AgentClaimUpdatePayload {
+  status: ClaimStatus;
+  amount?: number | null;
+  review_note?: string | null;
 }

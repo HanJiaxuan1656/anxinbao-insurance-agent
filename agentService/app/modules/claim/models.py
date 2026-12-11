@@ -2,7 +2,18 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Numeric, String, Text, Uuid, func
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    Uuid,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
@@ -12,9 +23,21 @@ class Claim(Base):
     """用户理赔记录"""
 
     __tablename__ = "claims"
+    __table_args__ = (
+        Index(
+            "uk_claims_thread_draft",
+            "thread_id",
+            "draft_id",
+            unique=True,
+            sqlite_where=text("thread_id IS NOT NULL AND draft_id IS NOT NULL"),
+            postgresql_where=text("thread_id IS NOT NULL AND draft_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    thread_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    draft_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     policy_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("policies.id")
     )
@@ -28,11 +51,13 @@ class Claim(Base):
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="submitted", server_default="submitted"
     )
+    review_note: Mapped[str | None] = mapped_column(Text)
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         server_default=func.now(),
     )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

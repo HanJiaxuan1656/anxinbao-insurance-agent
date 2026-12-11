@@ -40,20 +40,24 @@
 
 用户说「转人工」或提出投诉、纠纷、核保复议、理赔争议时，顾问会结合前文归纳咨询分类与问题描述，追问缺失的姓名和有效联系电话；信息齐全后弹出可编辑的工单确认卡片（咨询类型、联系人、电话、关联保单号、方便回电时间、问题描述），六个字段均可直接在卡片上修改，提交时按会话与草稿 ID 幂等建单。模型自动归纳的问题描述以用户第一人称口吻填写，避免「用户反映…」这类第三人称内部备注。页面上方「人工工单」抽屉可查看全量状态、客服处理说明、最近处理时间及脱敏后的联系信息。
 
-### 6. 客服工作台
+### 6. 客服与理赔工作台
 
-直接访问 `/agent/tickets` 打开独立客服页面（商城不放入口、不依赖登录），输入 `.env` 中配置的 `AGENT_TICKET_KEY` 后进入。工作台按状态筛选全部用户工单，展示完整手机号与保单号，客服可在处理抽屉里把状态改为待受理 / 处理中 / 电话未接通 / 未解决·向上反馈 / 已解决 / 已关闭并填写处理备注；选择向上反馈时备注必填。密钥仅存当前标签页的 `sessionStorage`。
+直接访问 `/agent/tickets` 或 `/agent/claims` 打开独立工作台页面（商城不放入口、不依赖登录），输入 `.env` 中配置的 `AGENT_TICKET_KEY` 后进入，顶部可切换「人工工单处理」与「理赔审核工作台」：
+
+- **人工工单处理**：按状态筛选全部用户工单，展示完整手机号与保单号，客服可在处理抽屉里把状态改为待受理 / 处理中 / 电话未接通 / 未解决·向上反馈 / 已解决 / 已关闭并填写处理备注；选择向上反馈时备注必填。
+- **理赔审核工作台**：按状态筛选全部用户理赔案件，展示申请人信息、关联保单号、承保产品与险种、申请金额与出险说明；审核员可在抽屉中核定赔付金额、填写审核意见/驳回原因并按流转规则推进状态（已提交 → 审核中 → 已通过/已驳回 → 已赔付）。密钥仅存当前标签页的 `sessionStorage`。
 
 ### 7. 个人中心（保单 / 订单 / 方案 / 理赔 / 工单）
 
-商城首页与顾问页顶栏均提供「个人中心」入口（路由 `/profile`，支持 `?tab=policies|orders|plans|claims|tickets` 同步）。页面展示账户概览与五类记录数量统计，支持查看电子保单与订单详情抽屉、管理已保存方案及跳转投保、查看人工工单处理进度，并可对名下保障中（`active`）保单发起演示理赔申请。
+商城首页与顾问页顶栏均提供「个人中心」入口（路由 `/profile`，支持 `?tab=policies|orders|plans|claims|tickets` 同步）。页面展示账户概览与五类记录数量统计，支持查看电子保单与订单详情抽屉、管理已保存方案及跳转投保、查看人工工单处理进度，并可对名下保障中（`active`）保单发起理赔申请或查看审核意见与最近审核时间。
 
 ## 核心特性
 
-- **多智能体编排**：LangGraph 父图 11 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 方案草稿核验 / 方案确认 / 理赔 / 转人工受理 / 工单草稿核验 / 工单确认 / 兜底），其中闲聊、方案推荐与转人工受理为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
+- **多智能体编排**：LangGraph 父图 13 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 方案草稿核验 / 方案确认 / 智能理赔 / 理赔草稿核验 / 理赔确认 / 转人工受理 / 工单草稿核验 / 工单确认 / 兜底），其中闲聊、方案推荐、智能理赔与转人工受理为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
 - **Human-in-the-loop 与方案管理**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。顾问页「我的方案」抽屉与「个人中心」统一展示方案及明细投保状态、跳转 `/apply` 完成投保并支持删除未投保方案；前端、接口与 AI 工具统一对已投保（`insured`）和投保中（`applying`）方案实施不可删除保护。投保支付时同事务幂等生成演示订单与有效保单，并在查询订单/保单时兼容自愈补齐存量已投保方案项。
+- **智能理赔与审核闭环**：`claim` 子图支持在对话中查询名下保单与理赔进度、按保单产品检索条款并带 `[ref-xxx]` 引用回答理赔材料与责任、以及收集保障中（`active`）保单与出险说明生成草稿（带单轮工具轮次熔断保护）；父图 `validate_claim` 核验保单归属与保障状态并签发草稿 ID，`confirm_claim` 中断展示可编辑理赔确认卡（支持切换保障中保单、填写或修改金额与出险说明）；确认后按 `thread_id + draft_id` 幂等落库创建 `submitted` 案件，并在「个人中心 → 理赔记录」同步展示后续审核结论、审核意见与最近审核时间。
 - **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类（带单轮工具轮次熔断保护），`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉同步查看全部 6 种状态及客服处理说明。
-- **客服工作台（独立密钥）**：`/api/v1/agent/human-tickets` 只认请求头 `X-Agent-Key`，与 JWT 登录体系物理隔离；客服端点返回未脱敏工单，用户端点继续脱敏。状态枚举扩为 6 种并支持任意状态互改，另存处理备注与处理时间，未配置密钥时接口返回 503。
+- **客服与理赔工作台（独立密钥）**：`/api/v1/agent/human-tickets` 与 `/api/v1/agent/claims` 仅认请求头 `X-Agent-Key`，与 JWT 登录体系物理隔离；未配置密钥时接口返回 503。人工工单端点返回未脱敏联系方式并支持 6 种状态互改；理赔审核端点支持跨用户筛选、核定赔付金额、必填驳回原因与状态机流转控制（`paid` 终态不可回退）。
 - **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
 - **逐句引用溯源**：工具层通过请求级计数器 `ClauseRefCounter` 为同轮多次条款检索分配连续唯一编号（`ref-001`、`ref-002`…），避免多产品对比互相覆盖；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
 - **认证与数据隔离**：提供用户名/邮箱注册与登录，采用 `pwdlib (Argon2)` 加盐哈希存储密码、`PyJWT` 签发 Bearer Token；所有会话、方案与工单接口均在服务端验签并校验 `active` 状态后提取 `user_id`。
@@ -83,24 +87,32 @@ flowchart TB
     ORCH --> ROUTE[route<br/>意图路由]
     ROUTE --> CHAT[chitchat 子图]
     ROUTE --> ADV[recommendation_plan<br/>子图]
+    ROUTE --> CLAIM[claim<br/>智能理赔子图]
     ROUTE --> HAND[human_handoff<br/>转人工子图]
-    ROUTE --> OTHER[claim / fallback<br/>占位]
+    ROUTE --> OTHER[fallback<br/>兜底占位]
     ADV --> VAL[validate_plan<br/>方案草稿核验]
     VAL --> CONF[confirm_plan<br/>中断确认]
     CONF -->|approve| DB
     CONF -->|reject + 原因| ADV
+    CLAIM --> CVAL[validate_claim<br/>理赔草稿核验]
+    CVAL --> CCONF[confirm_claim<br/>理赔确认]
+    CCONF -->|approve| CLAIMS[(理赔记录)]
+    CCONF -->|校验失败| CLAIM
     HAND --> HVAL[validate_handoff<br/>工单草稿核验]
     HVAL --> HCONF[confirm_handoff<br/>工单确认]
     HCONF -->|approve| TICKETS[(人工服务工单)]
     HCONF -->|载荷校验失败| HAND
-    ADV --> TOOLS[六个业务工具]
+    ADV --> TOOLS[六个推荐工具]
+    CLAIM --> CTOOLS[保单 / 理赔 / 条款工具]
     HAND --> HTOOLS[画像 / 工单草稿工具]
     TOOLS --> RET[retriever<br/>混合检索 + 重排]
+    CTOOLS --> RET
     RET --> MIL[Milvus 向量库]
     RET --> PG1[(PostgreSQL<br/>父块)]
     API --> DB[(PostgreSQL<br/>业务表 + checkpointer)]
-    API --> AGENT[客服工作台<br/>X-Agent-Key]
+    API --> AGENT[客服与理赔工作台<br/>X-Agent-Key]
     AGENT -->|GET / PATCH 工单| TICKETS
+    AGENT -->|GET / PATCH 理赔| CLAIMS
 ```
 
 主图节点流转：
@@ -109,9 +121,11 @@ flowchart TB
 START → route →┬→ chitchat ────────────────────────────────→ END
                ├→ recommendation_plan ─┬→ validate_plan → confirm_plan → END
                │                       └→ END（无草稿）
+               ├→ claim ───────────────┬→ validate_claim → confirm_claim → END
+               │                       └→ END（咨询/查询或无草稿）
                ├→ human_handoff ───────┬→ validate_handoff → confirm_handoff → END
                │                       └→ END（未收集齐信息）
-               ├→ claim / fallback → END（占位文案）
+               ├→ fallback → END（兜底占位文案）
                └→ retry_recommendation → recommendation_plan（拒绝后模型未调用工具时补推）
 ```
 
@@ -126,18 +140,19 @@ hm-insurance/
 │   │   │   ├── intent_router.py  # 两级意图识别
 │   │   │   ├── insurance_advisor.py # 推荐子图 + 系统提示词
 │   │   │   ├── chitchat.py       # 闲聊子图（连续计数 + 阈值引导）
+│   │   │   ├── claim_agent.py    # 智能理赔子图（查保单/进度、条款问答、报案草稿）
 │   │   │   ├── human_handoff.py  # 转人工子图（信息收集 + 工单草稿）
-│   │   │   ├── tools.py          # 七个业务工具（推荐六个 + 工单草稿）
+│   │   │   ├── tools.py          # 十个业务工具（推荐六个 + 工单草稿 + 理赔三个）
 │   │   │   ├── middleware.py     # 首轮自动注入用户画像
 │   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
-│   │   ├── modules/              # auth / chat / chat_thread / claim / human_ticket（含客服专用路由）/ insurance_plan / order / policy / product
+│   │   ├── modules/              # auth / chat / chat_thread / claim（含审核专用路由）/ human_ticket（含客服专用路由）/ insurance_plan / order / policy / product
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（181 项）
+│   ├── tests/                    # unittest 离线回归测试（205 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
@@ -146,9 +161,10 @@ hm-insurance/
 │   ├── src/ProfilePage.tsx       # 个人中心页（保单 / 订单 / 方案 / 理赔 / 人工工单）
 │   ├── src/profileState.ts       # 个人中心页签解析、状态映射、格式化与理赔表单校验
 │   ├── src/ApplicationPage.tsx   # 投保流程演示页
-│   ├── src/AgentTicketPage.tsx   # 独立客服工作台页（密钥访问）
+│   ├── src/AgentTicketPage.tsx   # 独立客服与理赔工作台页（密钥访问，Tab 切换）
 │   ├── src/agentTicketState.ts   # 工单状态与筛选纯函数
-│   ├── tests/                    # Node 内置测试（24 项）
+│   ├── src/agentClaimState.ts    # 理赔审核状态流转与表单校验纯函数
+│   ├── tests/                    # Node 内置测试（29 项）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
@@ -202,7 +218,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 | 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
 | 模型 | `CHAT_PROVIDER` | 生成类模型全局通道开关：`ollama` / `dashscope` | `dashscope` |
-| 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `HANDOFF_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 转人工受理 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
+| 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `CLAIM_PROVIDER` / `HANDOFF_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 智能理赔 / 转人工受理 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
 | 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
 | 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
 | 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据，**Embedding 固定依赖，切 Ollama 时仍需保留** | — |
@@ -296,9 +312,11 @@ VITE_BACKEND_PORT=8001
 | GET | `/api/v1/policies/{policy_id}` | Bearer | 查询指定保单详情 |
 | GET | `/api/v1/orders` | Bearer | 当前用户订单列表（返回前幂等自愈补齐存量已投保方案项） |
 | GET | `/api/v1/orders/{order_id}` | Bearer | 查询指定订单详情 |
-| GET | `/api/v1/claims` | Bearer | 当前用户理赔记录列表 |
+| GET | `/api/v1/claims` | Bearer | 当前用户理赔记录列表（含审核意见与最近审核时间） |
 | GET | `/api/v1/claims/{claim_id}` | Bearer | 查询指定理赔案件详情 |
-| POST | `/api/v1/claims` | Bearer | 为名下保障中（`active`）保单提交演示理赔申请 |
+| POST | `/api/v1/claims` | Bearer | 为名下保障中（`active`）保单提交理赔申请 |
+| GET | `/api/v1/agent/claims` | `X-Agent-Key` | 审核端查看全部用户理赔案件（可按 `status` 筛选） |
+| PATCH | `/api/v1/agent/claims/{claim_id}` | `X-Agent-Key` | 推进理赔状态、核定赔付金额与填写审核备注 |
 | POST | `/api/v1/human-tickets` | Bearer | 创建（或按 `thread_id` + `draft_id` 幂等获取）人工服务工单 |
 | GET | `/api/v1/human-tickets` | Bearer | 当前用户人工服务工单列表 |
 | GET | `/api/v1/human-tickets/{ticket_id}` | Bearer | 查询指定人工服务工单详情 |
@@ -306,7 +324,7 @@ VITE_BACKEND_PORT=8001
 | PATCH | `/api/v1/agent/human-tickets/{ticket_id}` | `X-Agent-Key` | 更新工单状态与处理备注，`escalated` 时备注必填 |
 | POST | `/api/v1/chat` | Bearer | 发送消息 / 提交确认结果（SSE 流式响应） |
 
-`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
+`/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `claim_confirm` 理赔确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
 
 ## 关键实现说明
 
@@ -337,6 +355,15 @@ VITE_BACKEND_PORT=8001
 - 仅当主方案及全部明细均为 `uninsured`（未投保）时才允许删除；
 - 当方案处于 `applying`（投保中）或 `insured`（已投保）时：前端禁用删除按钮并给出提示，`DELETE /api/v1/insurance-plans/{plan_id}` 返回 `409 Conflict`（`INSURANCE_PLAN_NOT_DELETABLE`），AI 工具单删返回受保护拦截信息，AI 批量删除（`all_plans=true`）则只删除未投保方案并报告受保护跳过的数量。
 
+### 智能理赔闭环与后台审核
+
+意图路由将报案、理赔责任、理赔材料、理赔流程与进度查询分发至 `claim` 子图，并在多轮追问保单选择或出险说明期间保持该工作流。子图可调用 `list_my_policies`（含存量已投保方案项自愈）、`list_my_claims`、`query_product_clause`（与咨询顾问共享 `ClauseRefCounter` 与 `[ref-xxx]` 引用溯源通道）及 `save_claim_draft`。当用户明确要发起报案且选定保障中（`active`）保单与出险说明后，父图 `validate_claim` 核验保单归属与保障状态并签发 `draft_id`，`confirm_claim` 通过 `interrupt` 展示可编辑理赔确认卡片：
+
+- **approve**：将卡片内编辑的保单、金额与出险说明按白名单合并校验，按 `(thread_id, draft_id)` 幂等写入 `claims` 表（`status="submitted"`）；校验失败或保单非 `active` 时在重试上限内退回理赔子图引导修正；
+- **discard**：清空草稿直接结束本轮。
+
+独立工作台（`/agent/tickets` 与 `/agent/claims`）通过 `X-Agent-Key` 接入 `GET / PATCH /api/v1/agent/claims`，支持按状态筛选与抽屉审核：状态遵循 `submitted → reviewing → approved / rejected → paid` 约束（`rejected` 可打回 `reviewing` 重审，`paid` 为终态不可回退），驳回必填 `review_note`，`approved` / `paid` 必须明确核定金额，审核意见与最近审核时间同步回显在用户「个人中心 → 理赔记录」。
+
 ### 转人工工单确认
 
 意图路由把投诉、纠纷、核保人工复议、理赔争议与明确的「转人工」请求分到 `human_handoff` 子图，并在多轮追问期间保持该工作流，避免简短的姓名或电话被误判成普通咨询。子图结合历史对话归纳咨询分类与问题描述，只在姓名、有效联系电话、问题描述齐全时调用 `save_handoff_draft` 写入 `pending_handoff`。父图 `validate_handoff` 用 `HandoffTicketCreate` 校验并签发 `draft_id`，`confirm_handoff` 以 `interrupt` 暂停展示可编辑确认卡：
@@ -363,14 +390,14 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 
 ## 测试与构建
 
-后端离线回归测试（181 项）：
+后端离线回归测试（205 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、投保幂等生成订单与保单、存量已投保方案自愈补齐、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与工单载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、RAG 并发锁与导入失败补偿等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、投保幂等生成订单与保单、存量已投保方案自愈补齐、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、智能理赔子图消息清洗与轮次熔断、理赔草稿校验/确认中断/幂等建单与跨用户冲突保护、理赔审核端密钥校验/状态流转矩阵/必填核定金额与驳回说明、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、RAG 并发锁与导入失败补偿等。
 
 前端单元测试、代码检查与构建：
 
@@ -381,16 +408,16 @@ npm run lint
 npm run build
 ```
 
-前端单元测试 24 项覆盖会话隔离、中断识别、工单草案规范化与校验、决策载荷构建、方案状态标签映射与删除保护边界、SSE 错误状态码解析、个人中心页签解析与保单/订单/理赔状态映射及理赔表单校验，以及客服工单状态标签、筛选与提交校验。
+前端单元测试 29 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
 ## 已知限制
 
 为保持诚实，以下功能在当前版本中**尚未落地**，不应视为已实现：
 
-- **理赔 / 兜底节点**：对话编排节点目前仍返回固定文案；转人工流程已接入 LangGraph、前端确认/工单列表交互与客服工作台，个人中心可查看理赔记录并对保障中保单提交演示理赔申请（暂无后续理赔审核状态流转后台）。
+- **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **投保试算与真实承保链路**：数据库已预置费率表、试算适配器等表结构，但后端尚未实现基于费率表的动态保费试算、真实核保规则校验与支付渠道对接；当前投保页仍为步骤流转演示，确认支付后按方案预算或产品最低参考保费生成固定 365 天有效期的演示订单与保单。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
 - **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
-- **客服密钥与数据库迁移**：客服工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单的完整手机号与保单号，仅适用于本地/内网演示，不对公网开放；项目无迁移机制，`human_handoff_tickets` 新增的处理字段与状态约束写在 init SQL 的 V15 段，已初始化的库需手工重跑脚本。
+- **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放；项目无迁移机制，`human_handoff_tickets`（V15 段）与 `claims`（V16 段）的增量字段与索引写在 init SQL 中，已初始化的库需手工重跑对应脚本。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License

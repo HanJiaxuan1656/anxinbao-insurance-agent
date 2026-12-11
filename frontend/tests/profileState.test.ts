@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
   claimStatusColor,
   claimStatusLabel,
+  extractInsuredProfileEntries,
   formatDateOnly,
+  formatInsuredProfileSummary,
   formatMoney,
   formatPaymentFrequency,
   orderStatusColor,
@@ -90,4 +92,64 @@ test('validateClaimDraft 校验保单、金额格式与情况说明长度', () =
   });
   assert.equal(noAmount.error, null);
   assert.equal(noAmount.amount, null);
+});
+
+test('extractInsuredProfileEntries 与 formatInsuredProfileSummary 兼容中英文方案画像', () => {
+  assert.deepEqual(extractInsuredProfileEntries(null), []);
+  assert.equal(formatInsuredProfileSummary(undefined), null);
+
+  const zhSnapshot = {
+    insured_profile: {
+      关系: '用户女朋友',
+      年龄: '23岁',
+      性别: '女',
+      身份: '在职人员（有五险一金）',
+      已有保障: '单位五险一金',
+      年预算: '1000元以内',
+    },
+  };
+  const zhEntries = extractInsuredProfileEntries(zhSnapshot);
+  assert.equal(zhEntries[0].label, '被保对象');
+  assert.equal(zhEntries[0].value, '用户女朋友');
+  assert.equal(
+    formatInsuredProfileSummary(zhSnapshot),
+    '年龄：23岁 · 性别：女 · 职业 / 身份：在职人员（有五险一金） · 社保 / 已有保障：单位五险一金',
+  );
+
+  const enSnapshot = {
+    insured_profile: {
+      age: 23,
+      gender: '男',
+      social_security: true,
+      occupation: '在校研究生',
+    },
+  };
+  assert.equal(
+    formatInsuredProfileSummary(enSnapshot),
+    '年龄：23岁 · 性别：男 · 职业 / 身份：在校研究生 · 社保 / 已有保障：有社保',
+  );
+
+  // 未收录的画像键名也带标签，避免裸数字（如 test1 曾显示 "48 · 46 · 1000"）
+  const unknownKeys = {
+    insured_profile: { age: 48, 身高: 46, 预算: 1000 },
+  };
+  assert.equal(
+    formatInsuredProfileSummary(unknownKeys),
+    '年龄：48岁 · 身高：46 · 预算：1000',
+  );
+
+  // test1 真实画像：父母年龄与年度总预算，应映射为友好中文标签与单位
+  const parentSnapshot = {
+    insured_profile: { father_age: 48, mother_age: 46, total_annual_budget: 1000 },
+  };
+  // 摘要按既有语义排除预算类字段，预算在详情抽屉中单独展示
+  assert.equal(
+    formatInsuredProfileSummary(parentSnapshot),
+    '父亲年龄：48岁 · 母亲年龄：46岁',
+  );
+  const parentEntries = extractInsuredProfileEntries(parentSnapshot);
+  assert.deepEqual(
+    parentEntries.map((item) => item.label),
+    ['父亲年龄', '母亲年龄', '年缴预算'],
+  );
 });

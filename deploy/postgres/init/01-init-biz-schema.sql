@@ -869,3 +869,22 @@ COMMENT ON COLUMN human_handoff_tickets.policy_no IS '用户侧接口返回时�
 COMMENT ON COLUMN human_handoff_tickets.handler_note IS '客服处理备注或向上反馈内容';
 COMMENT ON COLUMN human_handoff_tickets.handled_at IS '客服最近一次更新处理结果的时间';
 
+-- ==== V16__claim_review_and_agent_handoff.sql ====
+ALTER TABLE claims
+    ADD COLUMN IF NOT EXISTS thread_id UUID,
+    ADD COLUMN IF NOT EXISTS draft_id UUID,
+    ADD COLUMN IF NOT EXISTS review_note TEXT,
+    ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP WITH TIME ZONE;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_claims_thread_draft
+    ON claims(thread_id, draft_id)
+    WHERE thread_id IS NOT NULL AND draft_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_claims_status_submitted
+    ON claims(status, submitted_at DESC);
+
+COMMENT ON COLUMN claims.thread_id IS '对话报案来源会话主键，个人中心直接提交时为空';
+COMMENT ON COLUMN claims.draft_id IS '对话报案草稿标识，与 thread_id 组合保证幂等创建';
+COMMENT ON COLUMN claims.review_note IS '理赔审核备注或驳回原因';
+COMMENT ON COLUMN claims.reviewed_at IS '最近一次审核处理时间';
+

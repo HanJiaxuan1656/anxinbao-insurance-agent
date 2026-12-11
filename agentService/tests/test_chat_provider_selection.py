@@ -106,6 +106,7 @@ class NodeProviderWiringTests(unittest.TestCase):
             "app/agents/intent_router.py": "settings.llm.route_provider",
             "app/agents/insurance_advisor.py": "settings.llm.advisor_provider",
             "app/agents/chitchat.py": "settings.llm.chitchat_provider",
+            "app/agents/claim_agent.py": "settings.llm.claim_provider",
             "app/agents/human_handoff.py": "settings.llm.handoff_provider",
             "app/rag/pipeline.py": "settings.llm.clause_provider",
         }

@@ -71,3 +71,7 @@ class InsuranceAgentState(MessagesState):
     pending_handoff: NotRequired[dict[str, Any] | None]
     pending_handoff_draft_id: NotRequired[str | None]
     retry_handoff_count: NotRequired[int | None]
+    # 理赔申请草稿：由理赔子图收集、父图校验保单并签发 draft_id 后交由确认节点消费。
+    pending_claim: NotRequired[dict[str, Any] | None]
+    pending_claim_draft_id: NotRequired[str | None]
+    retry_claim_count: NotRequired[int | None]

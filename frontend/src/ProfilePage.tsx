@@ -54,7 +54,9 @@ import { formatCategoryLabel } from './categoryLabels';
 import {
   claimStatusColor,
   claimStatusLabel,
+  extractInsuredProfileEntries,
   formatDateOnly,
+  formatInsuredProfileSummary,
   formatMoney,
   formatPaymentFrequency,
   orderStatusColor,
@@ -376,7 +378,9 @@ export function ProfilePage({
                   </Empty>
                 ) : (
                   <div className="profile-list">
-                    {policies.map((policy) => (
+                    {policies.map((policy) => {
+                      const insuredSummary = formatInsuredProfileSummary(policy.policy_snapshot);
+                      return (
                       <article className="profile-card" key={policy.id}>
                         <div className="profile-card__top">
                           <div>
@@ -413,7 +417,7 @@ export function ProfilePage({
                         <dl className="profile-kv">
                           <div>
                             <dt>被保人</dt>
-                            <dd>{policy.insured_name ?? policy.holder_name ?? '本人'}</dd>
+                            <dd>{policy.insured_name ?? '本人'}</dd>
                           </div>
                           <div>
                             <dt>年缴保费</dt>
@@ -431,8 +435,12 @@ export function ProfilePage({
                             </dd>
                           </div>
                         </dl>
+                        {insuredSummary ? (
+                          <p className="profile-card__desc">被保险人信息：{insuredSummary}</p>
+                        ) : null}
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                 ),
               },
@@ -709,6 +717,18 @@ export function ProfilePage({
                                 <dt>进度更新时间</dt>
                                 <dd>{formatAgentTicketTime(claim.updated_at)}</dd>
                               </div>
+                              {claim.reviewed_at ? (
+                                <div>
+                                  <dt>最近审核时间</dt>
+                                  <dd>{formatAgentTicketTime(claim.reviewed_at)}</dd>
+                                </div>
+                              ) : null}
+                              {claim.review_note ? (
+                                <div className="profile-kv__wide">
+                                  <dt>审核意见</dt>
+                                  <dd>{claim.review_note}</dd>
+                                </div>
+                              ) : null}
                             </dl>
                           </article>
                         ))}
@@ -876,6 +896,23 @@ export function ProfilePage({
                 <dd>{formatAgentTicketTime(selectedPolicy.issued_at)}</dd>
               </div>
             </dl>
+            {(() => {
+              const profileEntries = extractInsuredProfileEntries(selectedPolicy.policy_snapshot);
+              if (profileEntries.length === 0) return null;
+              return (
+                <div className="profile-detail__block">
+                  <h4>被保险人信息</h4>
+                  <dl className="profile-kv">
+                    {profileEntries.map((entry) => (
+                      <div key={entry.key}>
+                        <dt>{entry.label}</dt>
+                        <dd>{entry.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              );
+            })()}
             {Array.isArray(selectedPolicy.coverage_snapshot?.highlights) &&
             selectedPolicy.coverage_snapshot.highlights.length > 0 ? (
               <div className="profile-detail__block">

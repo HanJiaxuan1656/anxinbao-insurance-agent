@@ -10,6 +10,7 @@ from langgraph.types import Command, interrupt
 from langgraph.runtime import Runtime
 from pydantic import ValidationError
 
+from app.agents.claim_agent import init_claim_agent
 from app.agents.human_handoff import init_human_handoff_agent
 from app.agents.intent_router import IntentRouter
 from app.agents.insurance_advisor import init_insurance_advisor
@@ -21,6 +22,14 @@ from app.agents.schemas import (
 )
 from app.agents.chitchat import init_chitchat_agent
 from app.infra.database import AsyncSessionFactory
+from app.modules.claim import (
+    ClaimConflictError,
+    ClaimCreate,
+    ClaimService,
+    PolicyNotClaimableError,
+    format_claim_validation_error,
+    merge_claim_payload,
+)
 from app.modules.human_ticket import (
     HandoffTicketCreate,
     HumanTicketService,
@@ -31,6 +40,7 @@ from app.modules.human_ticket.service import HumanTicketConflictError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.policy.service import PolicyNotFoundError
 
 
 # 拒绝方案后，模型可能只回一句"我要重新推荐"却不调用工具；
@@ -78,6 +88,9 @@ async def route_node(
                 "pending_handoff": None,
                 "pending_handoff_draft_id": None,
                 "retry_handoff_count": None,
+                "pending_claim": None,
+                "pending_claim_draft_id": None,
+                "retry_claim_count": None,
             },
             goto=END,
         )
@@ -93,6 +106,9 @@ async def route_node(
             "pending_handoff": None,
             "pending_handoff_draft_id": None,
             "retry_handoff_count": None,
+            "pending_claim": None,
+            "pending_claim_draft_id": None,
+            "retry_claim_count": None,
         },
         goto=result.intent,
     )
@@ -287,15 +303,217 @@ def route_after_recommendation(state: InsuranceAgentState) -> str:
     return END
 
 
-# 3.理赔节点
-async def claim_node(state: InsuranceAgentState) -> dict:
-    return {
-        "messages": [
-            AIMessage(
-                "理赔自助办理工作流暂未接入。如您急需咨询理赔进度或提交人工协助，请回复“转人工”，我将为您创建人工客服工单。"
+# 3.理赔草稿核验与确认节点
+async def validate_claim_node(
+    state: InsuranceAgentState,
+    runtime: Runtime[InsuranceAgentContext],
+) -> dict[str, Any] | Command:
+    """在展示理赔确认卡前核验保单归属、保障状态与字段合法性，并签发草稿标识。"""
+    pending_claim = state.get("pending_claim")
+    if not pending_claim:
+        return {"pending_claim": None, "pending_claim_draft_id": None}
+
+    user_id = runtime.context.user_id
+    detail: str | None = None
+    validated_draft = None
+    try:
+        claim_data = ClaimCreate.model_validate(pending_claim)
+        async with AsyncSessionFactory() as session:
+            validated_draft = await ClaimService(session).validate_claim_draft(
+                user_id=user_id,
+                data=claim_data,
             )
-        ]
+    except ValidationError as error:
+        detail = format_claim_validation_error(error)
+    except (PolicyNotFoundError, PolicyNotClaimableError) as error:
+        detail = error.message
+
+    if detail is not None or validated_draft is None:
+        count = state.get("retry_claim_count", 0) or 0
+        cleared = {"pending_claim": None, "pending_claim_draft_id": None}
+        if count < MAX_REJECT_RETRY:
+            return Command(
+                update={
+                    **cleared,
+                    "retry_claim_count": count + 1,
+                    "messages": [
+                        _internal_instruction_message(
+                            f"刚才生成的理赔申请草稿校验未通过（{detail}）。"
+                            "请先调用 list_my_policies 核对用户保障中的有效保单列表，"
+                            "温和引导用户确认有效保单并补充清晰的出险说明，不要编造保单或内部报错。"
+                        )
+                    ],
+                },
+                goto="claim",
+            )
+        return Command(
+            update={
+                **cleared,
+                "retry_claim_count": None,
+                "messages": [
+                    AIMessage(
+                        f"暂未生成理赔申请草稿：{detail}。请确认需要理赔的有效保单及出险说明后重试。"
+                    )
+                ],
+            },
+            goto=END,
+        )
+
+    return {
+        "pending_claim": validated_draft.model_dump(mode="json"),
+        "pending_claim_draft_id": str(uuid4()),
+        "retry_claim_count": None,
     }
+
+
+async def confirm_claim_node(
+    state: InsuranceAgentState,
+    runtime: Runtime[InsuranceAgentContext],
+    config: RunnableConfig | None = None,
+) -> dict[str, Any] | Command:
+    """展示理赔确认卡片并支持卡片内编辑后幂等落库。"""
+    pending_claim = state.get("pending_claim")
+    draft_id = state.get("pending_claim_draft_id")
+    user_id = runtime.context.user_id
+    if not pending_claim:
+        return {"messages": [AIMessage("没有待确认的理赔申请。")]}
+
+    decision = interrupt(
+        {
+            "interrupt_type": "claim_confirm",
+            "draft_id": draft_id,
+            "claim": pending_claim,
+            "confirm_info": "请确认或补充理赔申请信息，提交后将进入理赔审核流程。",
+            "action": ["approve", "discard"],
+        }
+    )
+
+    cleared: dict[str, Any] = {
+        "pending_claim": None,
+        "pending_claim_draft_id": None,
+    }
+    action = decision.get("action") if isinstance(decision, dict) else None
+
+    if action == "discard":
+        return {
+            **cleared,
+            "retry_claim_count": None,
+            "messages": [
+                AIMessage("已取消本次理赔申请草稿，未提交。如需继续办理可随时告诉我。")
+            ],
+        }
+
+    if action != "approve":
+        return Command(
+            update={**cleared, "retry_claim_count": None},
+            goto="claim",
+        )
+
+    override = decision.get("payload") if isinstance(decision, dict) else None
+    try:
+        claim_data = merge_claim_payload(
+            pending_claim,
+            override if isinstance(override, dict) else None,
+        )
+    except ValidationError as error:
+        detail = format_claim_validation_error(error)
+        count = state.get("retry_claim_count", 0) or 0
+        if count < MAX_REJECT_RETRY:
+            return Command(
+                update={
+                    **cleared,
+                    "retry_claim_count": count + 1,
+                    "messages": [
+                        _internal_instruction_message(
+                            f"提交的理赔信息未通过校验（{detail}）。请提示用户补充或修正后重新调用 save_claim_draft。"
+                        )
+                    ],
+                },
+                goto="claim",
+            )
+        return {
+            **cleared,
+            "retry_claim_count": None,
+            "messages": [
+                AIMessage(f"提交理赔申请失败（{detail}）。请重新提供完整信息后再试。")
+            ],
+        }
+
+    resolved_thread_id = _resolve_thread_uuid(runtime, config)
+    try:
+        draft_uuid = UUID(str(draft_id))
+    except (TypeError, ValueError):
+        draft_uuid = None
+
+    if resolved_thread_id is None or draft_uuid is None:
+        return {
+            **cleared,
+            "retry_claim_count": None,
+            "messages": [
+                AIMessage("当前理赔草稿标识异常，请重新说明理赔需求后再试一次。")
+            ],
+        }
+
+    try:
+        async with AsyncSessionFactory() as session:
+            created = await ClaimService(session).create_or_get_claim_from_draft(
+                user_id=user_id,
+                thread_id=resolved_thread_id,
+                draft_id=draft_uuid,
+                data=claim_data,
+            )
+    except ClaimConflictError:
+        return {
+            **cleared,
+            "retry_claim_count": None,
+            "messages": [
+                AIMessage("该理赔草稿已关联其他会话记录，请重新发起理赔申请。")
+            ],
+        }
+    except (PolicyNotFoundError, PolicyNotClaimableError) as error:
+        count = state.get("retry_claim_count", 0) or 0
+        if count < MAX_REJECT_RETRY:
+            return Command(
+                update={
+                    **cleared,
+                    "retry_claim_count": count + 1,
+                    "messages": [
+                        _internal_instruction_message(
+                            f"提交理赔时保单核验未通过（{error.message}）。"
+                            "请调用 list_my_policies 核对用户保障中保单并引导重新选择。"
+                        )
+                    ],
+                },
+                goto="claim",
+            )
+        return {
+            **cleared,
+            "retry_claim_count": None,
+            "messages": [AIMessage(f"提交理赔申请失败：{error.message}。")],
+        }
+
+    amount_text = (
+        f"¥{created.amount:,.2f}" if created.amount is not None else "待核定"
+    )
+    lines = [
+        f"已为您提交理赔申请，案件号：`{created.claim_number or created.id}`",
+        f"- 关联保单：{created.product_name or '保险产品'}（{created.policy_number or created.policy_id}）",
+        f"- 申请理赔金额：{amount_text}",
+        f"- 出险说明：{created.description}",
+        "当前状态：已提交（等待审核）。审核结果可在「个人中心 → 理赔记录」中查看，或继续在对话中向我查询进度。",
+    ]
+    return {
+        **cleared,
+        "retry_claim_count": None,
+        "messages": [AIMessage("\n".join(lines))],
+    }
+
+
+def route_after_claim(state: InsuranceAgentState) -> str:
+    """理赔子图跑完后的去向：有草稿去校验确认，否则结束本轮。"""
+    if state.get("pending_claim"):
+        return "validate_claim"
+    return END
 
 
 def _resolve_thread_uuid(
@@ -536,7 +754,9 @@ def init_insurance_orchestrator(
     builder.add_node("retry_recommendation", retry_recommendation_node)
     builder.add_node("validate_plan", validate_plan_node)
     builder.add_node("confirm_plan", confirm_plan_node)
-    builder.add_node("claim", claim_node)
+    builder.add_node("claim", init_claim_agent(resources=resources))
+    builder.add_node("validate_claim", validate_claim_node)
+    builder.add_node("confirm_claim", confirm_claim_node)
     builder.add_node("human_handoff", init_human_handoff_agent(resources=resources))
     builder.add_node("validate_handoff", validate_handoff_node)
     builder.add_node("confirm_handoff", confirm_handoff_node)
@@ -556,7 +776,16 @@ def init_insurance_orchestrator(
     )
     builder.add_edge("validate_plan", "confirm_plan")
     builder.add_edge("confirm_plan", END)
-    builder.add_edge("claim", END)
+    builder.add_conditional_edges(
+        "claim",
+        route_after_claim,
+        {
+            "validate_claim": "validate_claim",
+            END: END,
+        },
+    )
+    builder.add_edge("validate_claim", "confirm_claim")
+    builder.add_edge("confirm_claim", END)
     builder.add_conditional_edges(
         "human_handoff",
         route_after_handoff,

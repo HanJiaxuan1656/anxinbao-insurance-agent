@@ -19,6 +19,10 @@ from app.infra.thread_coordination import thread_operation
 from app.modules.chat.schemas import ChatRequest
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
 from app.modules.chat_thread.repository import ChatThreadRepository
+from app.modules.claim.schemas import (
+    format_claim_validation_error,
+    merge_claim_payload,
+)
 from app.modules.human_ticket.schemas import (
     format_handoff_validation_error,
     merge_handoff_payload,
@@ -52,6 +56,17 @@ class InvalidHandoffPayloadError(ApplicationError):
         super().__init__(self.message)
 
 
+class InvalidClaimPayloadError(ApplicationError):
+    status_code = 422
+    code = "INVALID_CLAIM_PAYLOAD"
+    message = "理赔申请信息校验失败"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
 def _extract_interrupt_type(interrupt_value: Any) -> str:
     """识别当前中断的业务类型，兼容未显式携带 interrupt_type 的旧方案中断。"""
     if isinstance(interrupt_value, dict):
@@ -60,6 +75,8 @@ def _extract_interrupt_type(interrupt_value: Any) -> str:
             return explicit.strip()
         if "ticket" in interrupt_value:
             return "handoff_confirm"
+        if "claim" in interrupt_value:
+            return "claim_confirm"
     return "plan_confirm"
 
 
@@ -77,6 +94,13 @@ def _decision_message_text(interrupt_type: str, decision: dict[str, Any]) -> str
             if reason
             else "继续调整人工服务申请"
         )
+
+    if interrupt_type == "claim_confirm":
+        if action == "approve":
+            return "确认提交理赔申请"
+        if action == "discard":
+            return "暂不提交，取消本次理赔申请"
+        return "重新调整理赔申请信息"
 
     if action == "approve":
         return "确认保存保险方案"
@@ -268,23 +292,40 @@ class ChatService:
         if not interrupts or decision.get("action") != "approve":
             return
         interrupt_value = getattr(interrupts[0], "value", None)
-        if _extract_interrupt_type(interrupt_value) != "handoff_confirm":
-            return
-        base_ticket = (
-            interrupt_value.get("ticket")
-            if isinstance(interrupt_value, dict)
-            else None
-        )
+        interrupt_type = _extract_interrupt_type(interrupt_value)
         override = decision.get("payload")
-        try:
-            merge_handoff_payload(
-                base_ticket if isinstance(base_ticket, dict) else None,
-                override if isinstance(override, dict) else None,
+        if interrupt_type == "handoff_confirm":
+            base_ticket = (
+                interrupt_value.get("ticket")
+                if isinstance(interrupt_value, dict)
+                else None
             )
-        except ValidationError as error:
-            raise InvalidHandoffPayloadError(
-                format_handoff_validation_error(error)
-            ) from error
+            try:
+                merge_handoff_payload(
+                    base_ticket if isinstance(base_ticket, dict) else None,
+                    override if isinstance(override, dict) else None,
+                )
+            except ValidationError as error:
+                raise InvalidHandoffPayloadError(
+                    format_handoff_validation_error(error)
+                ) from error
+            return
+
+        if interrupt_type == "claim_confirm":
+            base_claim = (
+                interrupt_value.get("claim")
+                if isinstance(interrupt_value, dict)
+                else None
+            )
+            try:
+                merge_claim_payload(
+                    base_claim if isinstance(base_claim, dict) else None,
+                    override if isinstance(override, dict) else None,
+                )
+            except ValidationError as error:
+                raise InvalidClaimPayloadError(
+                    format_claim_validation_error(error)
+                ) from error
 
     async def _stream_events(
         self,

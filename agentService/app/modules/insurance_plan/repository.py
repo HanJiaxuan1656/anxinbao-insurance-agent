@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -322,15 +323,45 @@ class InsurancePlanRepository:
         )
         return self._to_item_read(target_item, product)
 
-    @staticmethod
-    def _extract_profile_name(profile: Any) -> str | None:
+    _INSURED_PROFILE_KEYS = (
+        "insured_name",
+        "name",
+        "holder_name",
+        "insured_for",
+        "relation",
+        "relationship",
+        "关系",
+        "被保人",
+        "被保险人",
+        "投保对象",
+        "对象",
+    )
+    _ACTION_HINT_SUFFIX_RE = re.compile(
+        r"[（(][^）)]*(?:确认|待确认|投保)[^）)]*[）)]$"
+    )
+
+    @classmethod
+    def _clean_profile_name(cls, raw: Any) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        cleaned = cls._ACTION_HINT_SUFFIX_RE.sub("", raw.strip()).strip()
+        return cleaned[:80] if cleaned else None
+
+    @classmethod
+    def _extract_profile_name(cls, profile: Any) -> str | None:
+        if not isinstance(profile, dict) or not profile:
+            return None
+        for key in cls._INSURED_PROFILE_KEYS:
+            value = cls._clean_profile_name(profile.get(key))
+            if value:
+                return value
+        return "本人"
+
+    @classmethod
+    def _extract_holder_name(cls, profile: Any) -> str | None:
         if not isinstance(profile, dict):
             return None
-        for key in ("insured_name", "name", "holder_name"):
-            value = profile.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:80]
-        return None
+        return cls._clean_profile_name(profile.get("holder_name"))
 
     @staticmethod
     def _normalize_timestamp(value: datetime | None) -> datetime:
@@ -341,7 +372,7 @@ class InsurancePlanRepository:
         return value
 
     async def backfill_insured_assets(self, user_id: int) -> int:
-        """为存量已投保但尚未生成订单/保单的方案项做幂等补齐，返回新增写入条目数。"""
+        """为存量已投保方案项幂等补齐订单/保单及缺失的被保人画像，返回变更条数。"""
         rows = (
             await self.session.execute(
                 select(InsurancePlan, InsurancePlanItem, Product)
@@ -379,7 +410,7 @@ class InsurancePlanRepository:
             if order.idempotency_key
         }
         existing_policies = {
-            policy.application_no
+            policy.application_no: policy
             for policy in (
                 await self.session.scalars(
                     select(Policy).where(Policy.application_no.in_(application_nos))
@@ -388,32 +419,62 @@ class InsurancePlanRepository:
             if policy.application_no
         }
 
-        created_count = 0
+        changed_count = 0
         for plan_orm, item_orm, product in rows:
             key = f"plan-item:{plan_orm.id}:{item_orm.id}"
             app_no = f"APP-{item_orm.id.hex[:16].upper()}"
             existing_order = existing_orders.get(key)
-            has_policy = app_no in existing_policies
-            if existing_order is not None and has_policy:
+            existing_policy = existing_policies.get(app_no)
+            if existing_order is not None and existing_policy is not None:
+                changed_count += self._sync_policy_insured_snapshot(
+                    existing_policy, plan_orm.insured_profile
+                )
                 continue
 
             ts = self._normalize_timestamp(
                 item_orm.updated_at or item_orm.created_at
             )
-            created_count += await self._ensure_demo_order_and_policy(
+            changed_count += await self._ensure_demo_order_and_policy(
                 user_id=user_id,
                 plan_orm=plan_orm,
                 item_orm=item_orm,
                 product=product,
                 occurred_at=ts,
                 existing_order=existing_order,
-                has_existing_policy=has_policy,
+                has_existing_policy=existing_policy is not None,
                 check_existing=False,
             )
+            if existing_policy is not None:
+                changed_count += self._sync_policy_insured_snapshot(
+                    existing_policy, plan_orm.insured_profile
+                )
 
-        if created_count > 0:
+        if changed_count > 0:
             await self.session.flush()
-        return created_count
+        return changed_count
+
+    def _sync_policy_insured_snapshot(
+        self, policy: Policy, raw_profile: Any
+    ) -> int:
+        """若已有保单缺少被保人称呼或画像快照，则从关联方案中幂等回填。"""
+        profile = raw_profile if isinstance(raw_profile, dict) else {}
+        changed = 0
+        if not policy.insured_name:
+            extracted_name = self._extract_profile_name(profile)
+            if extracted_name:
+                policy.insured_name = extracted_name
+                changed += 1
+        if not policy.holder_name:
+            holder_name = self._extract_holder_name(profile)
+            if holder_name:
+                policy.holder_name = holder_name
+                changed += 1
+        snapshot = dict(policy.policy_snapshot or {})
+        if profile and not snapshot.get("insured_profile"):
+            snapshot["insured_profile"] = profile
+            policy.policy_snapshot = snapshot
+            changed += 1
+        return changed
 
     async def _ensure_demo_order_and_policy(
         self,
@@ -440,6 +501,7 @@ class InsurancePlanRepository:
         policy_number = f"POL-{now:%Y%m%d}-{item_orm.id.hex[:12].upper()}"
         profile = plan_orm.insured_profile if isinstance(plan_orm.insured_profile, dict) else {}
         insured_name = self._extract_profile_name(profile)
+        holder_name = self._extract_holder_name(profile)
         highlights = product.highlights if isinstance(product.highlights, list) else []
 
         if check_existing:
@@ -495,7 +557,7 @@ class InsurancePlanRepository:
                     status="active",
                     effective_at=now,
                     expires_at=now + timedelta(days=365),
-                    holder_name=insured_name,
+                    holder_name=holder_name,
                     insured_name=insured_name,
                     premium_amount=premium,
                     payment_frequency="annual",

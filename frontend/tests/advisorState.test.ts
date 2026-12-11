@@ -14,15 +14,19 @@ import {
   handoffCategoryOptions,
   insurancePlanStatusColor,
   insurancePlanStatusLabel,
+  isClaimInterrupt,
   isHandoffInterrupt,
+  normalizeClaimDraftForm,
   normalizeHandoffDraftForm,
   parseSseErrorPayload,
   rollbackFailedDecision,
   shouldAcceptHistoryResult,
+  validateClaimDraftForm,
   validateHandoffDraftForm,
 } from '../src/advisorState.ts';
 import type {
   ChatMessage,
+  ClaimInterrupt,
   HandoffInterrupt,
   InsurancePlan,
   PendingInterrupt,
@@ -331,4 +335,72 @@ test('仅全未投保方案允许删除，投保中或已投保方案不可删�
   // 防御边界：即使主方案状态异常为 uninsured，只要存在非 uninsured 明细也不允许删除
   const inconsistent = samplePlan('uninsured', ['uninsured', 'insured']);
   assert.equal(canDeleteInsurancePlan(inconsistent), false);
+});
+
+function sampleClaimInterrupt(): ClaimInterrupt {
+  return {
+    interrupt_type: 'claim_confirm',
+    draft_id: 'draft-c1',
+    claim: {
+      policy_id: 'policy-123',
+      amount: '1200.00',
+      description: '急性阑尾炎住院理赔',
+      policy_number: 'POL-2026-0001',
+      product_name: '众安尊享e生百万医疗险2026版',
+    },
+    confirm_info: '请确认理赔申请信息',
+    action: ['approve', 'discard'],
+  };
+}
+
+test('理赔中断识别、表单规范化与校验及决策载荷构建', () => {
+  const claimInterrupt = sampleClaimInterrupt();
+  assert.equal(isClaimInterrupt(claimInterrupt), true);
+  assert.equal(isHandoffInterrupt(claimInterrupt), false);
+
+  const normalized = normalizeClaimDraftForm(claimInterrupt.claim);
+  assert.deepEqual(normalized, {
+    policy_id: 'policy-123',
+    amount: '1200.00',
+    description: '急性阑尾炎住院理赔',
+  });
+
+  const invalid = validateClaimDraftForm({
+    policy_id: '',
+    amount: '10.123',
+    description: '太短',
+  });
+  assert.equal(invalid.error, '请选择需要理赔的保障中保单');
+
+  const invalidAmount = validateClaimDraftForm({
+    policy_id: 'policy-123',
+    amount: '10.123',
+    description: '住院费用申请',
+  });
+  assert.equal(invalidAmount.error, '申请理赔金额格式无效（最多保留两位小数）');
+
+  const valid = validateClaimDraftForm({
+    policy_id: '  policy-123  ',
+    amount: '  ',
+    description: '  急性阑尾炎住院治疗  ',
+  });
+  assert.equal(valid.error, null);
+  assert.deepEqual(valid.payload, {
+    policy_id: 'policy-123',
+    amount: null,
+    description: '急性阑尾炎住院治疗',
+  });
+
+  const pending: PendingInterrupt = { threadId: 't-claim', interrupt: claimInterrupt };
+  const approved = buildDecisionSubmission('approve', pending, undefined, undefined, valid.payload);
+  assert.deepEqual(approved.decision, {
+    action: 'approve',
+    draft_id: 'draft-c1',
+    payload: valid.payload,
+  });
+  assert.equal(approved.userText, '确认提交理赔申请');
+
+  const discarded = buildDecisionSubmission('discard', pending);
+  assert.deepEqual(discarded.decision, { action: 'discard', draft_id: 'draft-c1' });
+  assert.equal(discarded.userText, '暂不提交理赔申请');
 });

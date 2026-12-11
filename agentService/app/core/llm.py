@@ -1,10 +1,10 @@
 """生成类模型的统一入口。
 
 本项目的模型分两类：
-1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 转人工受理 / 条款整理，
+1. 生成类（本模块负责）：意图识别 / 保险顾问 / 闲聊 / 智能理赔 / 转人工受理 / 条款整理，
    可在 205 本机 Ollama 与阿里百炼之间自由切换：全局改 CHAT_PROVIDER，
    单个节点改 ROUTE_PROVIDER / ADVISOR_PROVIDER / CHITCHAT_PROVIDER /
-   HANDOFF_PROVIDER / CLAUSE_PROVIDER（留空则跟随全局）。
+   CLAIM_PROVIDER / HANDOFF_PROVIDER / CLAUSE_PROVIDER（留空则跟随全局）。
 2. 检索类（不在本模块）：Embedding、Rerank，固定走百炼，
    见 app/rag/vector_store.py、app/rag/retriever.py。
 """

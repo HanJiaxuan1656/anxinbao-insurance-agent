@@ -150,3 +150,125 @@ export function validateClaimDraft(input: {
 
   return { error: null, amount: parsedAmount, description };
 }
+
+export interface InsuredProfileEntry {
+  key: string;
+  label: string;
+  value: string;
+}
+
+const PROFILE_FIELD_SPECS: ReadonlyArray<{
+  keys: readonly string[];
+  label: string;
+  isRelation?: boolean;
+}> = [
+  {
+    keys: ['insured_name', 'name', 'insured_for', 'relation', 'relationship', '关系', '被保人', '被保险人', '投保对象', '对象'],
+    label: '被保对象',
+    isRelation: true,
+  },
+  { keys: ['age', '年龄'], label: '年龄' },
+  { keys: ['father_age', '父亲年龄', '爸爸年龄'], label: '父亲年龄' },
+  { keys: ['mother_age', '母亲年龄', '妈妈年龄'], label: '母亲年龄' },
+  { keys: ['gender', 'sex', '性别'], label: '性别' },
+  { keys: ['occupation', 'identity', '身份', '职业'], label: '职业 / 身份' },
+  { keys: ['social_insurance', 'social_security', 'existing_coverage', '已有保障', '社保'], label: '社保 / 已有保障' },
+  { keys: ['health_note', '健康状况'], label: '健康状况' },
+  { keys: ['annual_budget', 'annual_premium_budget', 'total_annual_budget', '年预算', '年度总预算', '总预算'], label: '年缴预算' },
+  { keys: ['preference', '偏好'], label: '投保偏好' },
+];
+
+const AGE_KEYS: ReadonlySet<string> = new Set([
+  'age',
+  '年龄',
+  'father_age',
+  '父亲年龄',
+  '爸爸年龄',
+  'mother_age',
+  '母亲年龄',
+  '妈妈年龄',
+]);
+
+function isAgeKey(key: string): boolean {
+  return AGE_KEYS.has(key);
+}
+
+function formatProfileValue(key: string, raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'boolean') {
+    if (key === 'social_security' || key === 'social_insurance') {
+      return raw ? '有社保' : '无社保';
+    }
+    return raw ? '是' : '否';
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    if (isAgeKey(key)) return `${raw}岁`;
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (isAgeKey(key) && /^\d+$/.test(trimmed)) {
+      return `${trimmed}岁`;
+    }
+    return trimmed;
+  }
+  return null;
+}
+
+function resolveRawInsuredProfile(
+  policySnapshot: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!policySnapshot || typeof policySnapshot !== 'object') return null;
+  const raw = policySnapshot.insured_profile;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as Record<string, unknown>;
+}
+
+export function extractInsuredProfileEntries(
+  policySnapshot: Record<string, unknown> | null | undefined,
+): InsuredProfileEntry[] {
+  const profile = resolveRawInsuredProfile(policySnapshot);
+  if (!profile) return [];
+
+  const entries: InsuredProfileEntry[] = [];
+  const consumedKeys = new Set<string>();
+
+  for (const spec of PROFILE_FIELD_SPECS) {
+    for (const key of spec.keys) {
+      if (!(key in profile)) continue;
+      consumedKeys.add(key);
+      const formatted = formatProfileValue(key, profile[key]);
+      if (formatted && !entries.some((item) => item.label === spec.label)) {
+        entries.push({ key, label: spec.label, value: formatted });
+      }
+    }
+  }
+
+  for (const [key, rawValue] of Object.entries(profile)) {
+    if (consumedKeys.has(key) || key === 'holder_name') continue;
+    const formatted = formatProfileValue(key, rawValue);
+    if (formatted) {
+      entries.push({ key, label: key, value: formatted });
+    }
+  }
+
+  return entries;
+}
+
+export function formatInsuredProfileSummary(
+  policySnapshot: Record<string, unknown> | null | undefined,
+): string | null {
+  const entries = extractInsuredProfileEntries(policySnapshot);
+  if (entries.length === 0) return null;
+  const relationLabels = new Set(['被保对象']);
+  const toLabeledPart = (entry: InsuredProfileEntry) => `${entry.label}：${entry.value}`;
+  const summaryParts = entries
+    .filter((entry) => !relationLabels.has(entry.label) && entry.label !== '年缴预算' && entry.label !== '投保偏好')
+    .map(toLabeledPart);
+  if (summaryParts.length > 0) {
+    return summaryParts.join(' · ');
+  }
+  return entries.map(toLabeledPart).join(' · ');
+}

@@ -6,6 +6,8 @@ import {
   type BackendUserPayload,
 } from './auth';
 import type {
+  AgentClaim,
+  AgentClaimUpdatePayload,
   AgentTicket,
   AgentTicketUpdatePayload,
   AuthSession,
@@ -13,6 +15,7 @@ import type {
   ChatInterrupt,
   ChatThread,
   ClaimCreatePayload,
+  ClaimDraft,
   ClaimRecord,
   HandoffTicketDraft,
   HumanTicket,
@@ -454,6 +457,39 @@ export function parseInterrupt(raw: unknown): ChatInterrupt | null {
     };
   }
 
+  if (
+    candidate.interrupt_type === 'claim_confirm' ||
+    (candidate.claim && typeof candidate.claim === 'object')
+  ) {
+    const rawClaim =
+      candidate.claim && typeof candidate.claim === 'object'
+        ? (candidate.claim as Record<string, unknown>)
+        : {};
+    const rawAmount = rawClaim.amount;
+    const amount =
+      typeof rawAmount === 'number' || typeof rawAmount === 'string'
+        ? rawAmount
+        : null;
+    const claim: ClaimDraft = {
+      policy_id: typeof rawClaim.policy_id === 'string' ? rawClaim.policy_id : '',
+      amount,
+      description: typeof rawClaim.description === 'string' ? rawClaim.description : '',
+      policy_number:
+        typeof rawClaim.policy_number === 'string' ? rawClaim.policy_number : null,
+      product_name:
+        typeof rawClaim.product_name === 'string' ? rawClaim.product_name : null,
+      insurer: typeof rawClaim.insurer === 'string' ? rawClaim.insurer : null,
+      claim_type: typeof rawClaim.claim_type === 'string' ? rawClaim.claim_type : null,
+    };
+    return {
+      interrupt_type: 'claim_confirm',
+      draft_id: draftId,
+      claim,
+      confirm_info: candidate.confirm_info,
+      action: actions,
+    };
+  }
+
   if (!('plan' in candidate)) return null;
   return {
     interrupt_type: 'plan_confirm',
@@ -522,6 +558,27 @@ export function updateAgentTicket(
 ): Promise<AgentTicket> {
   return agentRequest<AgentTicket>(
     `/agent/human-tickets/${encodeURIComponent(ticketId)}`,
+    key,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  );
+}
+
+export function listAgentClaims(
+  key: string,
+  status?: string,
+  signal?: AbortSignal,
+): Promise<AgentClaim[]> {
+  const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+  return agentRequest<AgentClaim[]>(`/agent/claims${query}`, key, { signal });
+}
+
+export function updateAgentClaim(
+  key: string,
+  claimId: string,
+  payload: AgentClaimUpdatePayload,
+): Promise<AgentClaim> {
+  return agentRequest<AgentClaim>(
+    `/agent/claims/${encodeURIComponent(claimId)}`,
     key,
     { method: 'PATCH', body: JSON.stringify(payload) },
   );

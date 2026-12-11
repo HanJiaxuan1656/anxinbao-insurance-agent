@@ -5,9 +5,11 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.auth.models import User
 from app.modules.policy.models import Policy
 from app.modules.product.models import Product
 
+from .agent_schemas import AgentClaimRead
 from .models import Claim
 from .schemas import ClaimRead
 
@@ -34,9 +36,26 @@ class ClaimRepository:
             amount=claim.amount,
             description=claim.description,
             status=claim.status,
+            review_note=claim.review_note,
             submitted_at=claim.submitted_at,
+            reviewed_at=claim.reviewed_at,
             updated_at=claim.updated_at,
         )
+
+    async def find_by_idempotency(
+        self, thread_id: UUID, draft_id: UUID
+    ) -> tuple[Claim, Policy | None, Product | None] | None:
+        row = (
+            await self.session.execute(
+                select(Claim, Policy, Product)
+                .outerjoin(Policy, Policy.id == Claim.policy_id)
+                .outerjoin(Product, Product.id == Claim.product_id)
+                .where(Claim.thread_id == thread_id, Claim.draft_id == draft_id)
+            )
+        ).first()
+        if row is None:
+            return None
+        return row[0], row[1], row[2]
 
     async def list_by_user(self, user_id: int) -> list[ClaimRead]:
         rows = (
@@ -72,11 +91,15 @@ class ClaimRepository:
         product: Product,
         amount: Decimal | None,
         description: str,
+        thread_id: UUID | None = None,
+        draft_id: UUID | None = None,
     ) -> ClaimRead:
         now = datetime.now(timezone.utc)
         claim = Claim(
             id=uuid4(),
             user_id=user_id,
+            thread_id=thread_id,
+            draft_id=draft_id,
             policy_id=policy.id,
             product_id=product.id,
             claim_number=f"CLM-{now:%Y%m%d}-{uuid4().hex[:8].upper()}",
@@ -90,3 +113,36 @@ class ClaimRepository:
         self.session.add(claim)
         await self.session.flush()
         return self._to_read(claim, policy, product)
+
+    async def list_all(self, status: str | None = None) -> list[AgentClaimRead]:
+        """后台审核侧查询：跨用户返回全部理赔记录，可按状态筛选。"""
+        statement = (
+            select(Claim, Policy, Product, User)
+            .outerjoin(Policy, Policy.id == Claim.policy_id)
+            .outerjoin(Product, Product.id == Claim.product_id)
+            .outerjoin(User, User.id == Claim.user_id)
+        )
+        if status is not None:
+            statement = statement.where(Claim.status == status)
+        statement = statement.order_by(Claim.submitted_at.desc(), Claim.id.desc())
+        rows = (await self.session.execute(statement)).all()
+        return [
+            AgentClaimRead.from_parts(claim, policy, product, user)
+            for claim, policy, product, user in rows
+        ]
+
+    async def find_any_with_relations(
+        self, claim_id: UUID
+    ) -> tuple[Claim, Policy | None, Product | None, User | None] | None:
+        row = (
+            await self.session.execute(
+                select(Claim, Policy, Product, User)
+                .outerjoin(Policy, Policy.id == Claim.policy_id)
+                .outerjoin(Product, Product.id == Claim.product_id)
+                .outerjoin(User, User.id == Claim.user_id)
+                .where(Claim.id == claim_id)
+            )
+        ).first()
+        if row is None:
+            return None
+        return row[0], row[1], row[2], row[3]

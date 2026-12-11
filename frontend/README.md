@@ -32,15 +32,15 @@ npm run build  # TypeScript 类型检查 + Vite 生产构建
 - **个人中心（`/profile`）**：商城首页与顾问页顶栏均提供「个人中心」入口（支持 `?tab=policies|orders|plans|claims|tickets` 同步）。聚合展示账户概览与五类记录：
   - **我的保单 / 我的订单**：分别通过 `/api/v1/policies` 与 `/api/v1/orders` 查询电子保单与投保订单，支持查看详情抽屉；
   - **我的方案**：通过 `/api/v1/insurance-plans` 查看与删除未投保方案，跳转 `/apply?...&from=profile` 完成投保后可返回 `/profile?tab=plans`；
-  - **理赔记录**：通过 `/api/v1/claims` 查看案件与进度，并支持对名下保障中（`active`）保单发起演示理赔申请（`POST /api/v1/claims`）；
+  - **理赔记录**：通过 `/api/v1/claims` 查看案件、审核进度、审核意见与最近审核时间，并支持对名下保障中（`active`）保单发起理赔申请（`POST /api/v1/claims`）；
   - **人工工单**：通过 `/api/v1/human-tickets` 查看历史转人工工单状态与客服处理说明。
-- **顾问页卡片与抽屉**：`AdvisorPage` 依据 SSE `interrupt` 事件的 `interrupt_type` 分流确认卡片：`plan_confirm` 渲染方案确认卡，`handoff_confirm` 渲染 `HandoffConfirmCard`（咨询类型、联系人、电话、关联保单号、方便回电时间与问题描述均可直接在卡片上编辑，提交前由 `validateHandoffDraftForm` 校验，只提供「确认提交工单」与「暂不提交」两个动作）。顶栏「我的方案」与「人工工单」抽屉亦保留作为对话过程中的快捷查看入口（从 `/apply` 返回 `/advisor?drawer=plans` 时自动展开抽屉刷新最新状态）；「继续调整」弹窗仅用于方案确认卡。
+- **顾问页卡片与抽屉**：`AdvisorPage` 依据 SSE `interrupt` 事件的 `interrupt_type` 分流确认卡片：`plan_confirm` 渲染方案确认卡，`claim_confirm` 渲染 `ClaimConfirmCard`（支持选择保障中保单、修改申请金额与出险说明并由 `validateClaimDraftForm` 校验），`handoff_confirm` 渲染 `HandoffConfirmCard`（咨询类型、联系人、电话、关联保单号、方便回电时间与问题描述均可直接在卡片上编辑，提交前由 `validateHandoffDraftForm` 校验）。工单与理赔卡片均只提供「确认提交」与「暂不提交」两个动作。顶栏「我的方案」与「人工工单」抽屉亦保留作为对话过程中的快捷查看入口（从 `/apply` 返回 `/advisor?drawer=plans` 时自动展开抽屉刷新最新状态）；「继续调整」弹窗仅用于方案确认卡。
 
-前端单元测试 24 项覆盖中断识别、工单表单规范化与校验、决策载荷构建、会话隔离、方案状态标签与删除权限边界、SSE 错误状态码解析、个人中心页签解析与保单/订单/理赔状态映射及理赔表单校验，以及客服工单状态标签、筛选与提交校验。
+前端单元测试 29 项覆盖中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、会话隔离、方案状态标签与删除权限边界、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射、中文/英文画像格式化与理赔表单校验，以及客服工单与理赔审核的状态流转、筛选与提交校验。
 
-## 客服工作台
+## 客服与理赔工作台
 
-`/agent/tickets` 是独立页面，直接输入 URL 进入，商城首页不放入口、不读取登录态。页面先要求输入 `AGENT_TICKET_KEY`（存 `sessionStorage`，关闭标签页失效），校验通过后展示全量工单表格、状态筛选与处理抽屉；客服端点返回完整手机号与保单号，用户侧工单接口仍脱敏。`api.ts` 的 `listAgentTickets` / `updateAgentTicket` 为每个请求附加 `X-Agent-Key` 头，`agentTicketState.ts` 提供状态标签、筛选与提交校验纯函数。
+`/agent/tickets` 与 `/agent/claims` 是独立后台工作台页面，直接输入 URL 进入，商城首页不放入口、不读取登录态。页面先要求输入 `AGENT_TICKET_KEY`（存 `sessionStorage`，关闭标签页失效），校验通过后可在顶部 Tab 切换「人工工单处理」与「理赔审核工作台」：工单端点返回完整手机号与保单号（用户侧仍脱敏）；理赔审核端点支持跨用户查看全部理赔案件、按状态筛选、核定金额、填写审核备注并推进状态（`submitted → reviewing → approved / rejected → paid`）。`api.ts` 为所有工作台请求附加 `X-Agent-Key` 头，`agentTicketState.ts` 与 `agentClaimState.ts` 分别提供工单与理赔的状态标签、流转约束、筛选与提交校验纯函数。
 
 ## 后端地址配置
 

@@ -7,21 +7,26 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Typography,
 } from 'antd';
 import type { TableProps } from 'antd';
-import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import {
+  AuditOutlined,
+  CustomerServiceOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  ApiError,
-  clearAgentKey,
-  listAgentTickets,
-  readAgentKey,
-  saveAgentKey,
-  updateAgentTicket,
-} from './api';
+  AGENT_CLAIM_STATUS_OPTIONS,
+  filterAgentClaims,
+  getAllowedClaimNextStatuses,
+  isAgentClaimStatus,
+  validateAgentClaimUpdate,
+} from './agentClaimState';
 import {
   AGENT_TICKET_STATUS_OPTIONS,
   agentTicketStatusColor,
@@ -31,11 +36,30 @@ import {
   isAgentTicketStatus,
   validateAgentTicketUpdate,
 } from './agentTicketState';
-import type { AgentTicket, AgentTicketStatus } from './types';
+import {
+  ApiError,
+  clearAgentKey,
+  listAgentClaims,
+  listAgentTickets,
+  readAgentKey,
+  saveAgentKey,
+  updateAgentClaim,
+  updateAgentTicket,
+} from './api';
+import { formatCategoryLabel } from './categoryLabels';
+import { claimStatusColor, claimStatusLabel, formatMoney } from './profileState';
+import type {
+  AgentClaim,
+  AgentTicket,
+  AgentTicketStatus,
+  ClaimStatus,
+} from './types';
 
 const { Text } = Typography;
 
-type StatusFilter = AgentTicketStatus | 'all';
+type WorkbenchTab = 'tickets' | 'claims';
+type TicketStatusFilter = AgentTicketStatus | 'all';
+type ClaimStatusFilter = ClaimStatus | 'all';
 
 function gateErrorMessage(reason: unknown, fallback: string): { isGate: boolean; text: string } {
   if (reason instanceof ApiError && (reason.status === 401 || reason.status === 503)) {
@@ -44,7 +68,7 @@ function gateErrorMessage(reason: unknown, fallback: string): { isGate: boolean;
       text:
         reason.status === 401
           ? '密钥无效或已失效，请重新输入'
-          : '服务端未配置 AGENT_TICKET_KEY，客服接口已禁用',
+          : '服务端未配置 AGENT_TICKET_KEY，后台工作台接口已禁用',
     };
   }
   return {
@@ -53,81 +77,179 @@ function gateErrorMessage(reason: unknown, fallback: string): { isGate: boolean;
   };
 }
 
-export function AgentTicketPage() {
+interface AgentTicketPageProps {
+  initialTab?: WorkbenchTab;
+}
+
+export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps) {
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(initialTab);
   const [keyInput, setKeyInput] = useState('');
   const [agentKey, setAgentKey] = useState(() => readAgentKey());
   const [gateError, setGateError] = useState<string | null>(null);
+
+  // 人工工单状态
   const [tickets, setTickets] = useState<AgentTicket[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [selected, setSelected] = useState<AgentTicket | null>(null);
-  const [formStatus, setFormStatus] = useState<AgentTicketStatus>('in_progress');
-  const [formNote, setFormNote] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const listAbortRef = useRef<AbortController | null>(null);
+  const [ticketsLoaded, setTicketsLoaded] = useState(false);
+  const [loadingTickets, setLoadingTickets] = useState(false);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<TicketStatusFilter>('all');
+  const [selectedTicket, setSelectedTicket] = useState<AgentTicket | null>(null);
+  const [ticketFormStatus, setTicketFormStatus] = useState<AgentTicketStatus>('in_progress');
+  const [ticketFormNote, setTicketFormNote] = useState('');
+  const [ticketFormError, setTicketFormError] = useState<string | null>(null);
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  // 理赔审核状态
+  const [claims, setClaims] = useState<AgentClaim[]>([]);
+  const [claimsLoaded, setClaimsLoaded] = useState(false);
+  const [loadingClaims, setLoadingClaims] = useState(false);
+  const [claimsError, setClaimsError] = useState<string | null>(null);
+  const [claimStatusFilter, setClaimStatusFilter] = useState<ClaimStatusFilter>('all');
+  const [selectedClaim, setSelectedClaim] = useState<AgentClaim | null>(null);
+  const [claimFormStatus, setClaimFormStatus] = useState<ClaimStatus>('reviewing');
+  const [claimFormAmount, setClaimFormAmount] = useState('');
+  const [claimFormNote, setClaimFormNote] = useState('');
+  const [claimFormError, setClaimFormError] = useState<string | null>(null);
+  const [submittingClaim, setSubmittingClaim] = useState(false);
+
+  const ticketAbortRef = useRef<AbortController | null>(null);
+  const claimAbortRef = useRef<AbortController | null>(null);
   const initialKeyRef = useRef(agentKey);
+  const initialTabRef = useRef(initialTab);
 
   const resetToGate = useCallback((message: string | null) => {
     clearAgentKey();
     setAgentKey('');
     setTickets([]);
-    setSelected(null);
-    setListError(null);
-    setFormError(null);
+    setTicketsLoaded(false);
+    setSelectedTicket(null);
+    setTicketsError(null);
+    setTicketFormError(null);
+    setClaims([]);
+    setClaimsLoaded(false);
+    setSelectedClaim(null);
+    setClaimsError(null);
+    setClaimFormError(null);
     setGateError(message);
   }, []);
 
-  const refresh = useCallback(async (key: string) => {
-    listAbortRef.current?.abort();
-    const controller = new AbortController();
-    listAbortRef.current = controller;
-    setLoading(true);
-    setListError(null);
-    setGateError(null);
-    try {
-      const loaded = await listAgentTickets(key, undefined, controller.signal);
-      if (controller.signal.aborted) return;
-      setTickets(loaded);
-      setSelected((current) =>
-        current ? loaded.find((item) => item.id === current.id) ?? null : null,
-      );
-    } catch (reason) {
-      if (
-        (reason instanceof DOMException && reason.name === 'AbortError') ||
-        controller.signal.aborted
-      ) {
-        return;
+  const refreshTickets = useCallback(
+    async (key: string) => {
+      ticketAbortRef.current?.abort();
+      const controller = new AbortController();
+      ticketAbortRef.current = controller;
+      setLoadingTickets(true);
+      setTicketsError(null);
+      setGateError(null);
+      try {
+        const loaded = await listAgentTickets(key, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        setTickets(loaded);
+        setTicketsLoaded(true);
+        setSelectedTicket((current) =>
+          current ? loaded.find((item) => item.id === current.id) ?? null : null,
+        );
+      } catch (reason) {
+        if (
+          (reason instanceof DOMException && reason.name === 'AbortError') ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        const { isGate, text } = gateErrorMessage(reason, '工单列表加载失败');
+        if (isGate) {
+          resetToGate(text);
+        } else {
+          setTicketsError(text);
+        }
+      } finally {
+        if (ticketAbortRef.current === controller) {
+          ticketAbortRef.current = null;
+          setLoadingTickets(false);
+        }
       }
-      const { isGate, text } = gateErrorMessage(reason, '工单列表加载失败');
-      if (isGate) {
-        resetToGate(text);
-      } else {
-        setListError(text);
+    },
+    [resetToGate],
+  );
+
+  const refreshClaims = useCallback(
+    async (key: string) => {
+      claimAbortRef.current?.abort();
+      const controller = new AbortController();
+      claimAbortRef.current = controller;
+      setLoadingClaims(true);
+      setClaimsError(null);
+      setGateError(null);
+      try {
+        const loaded = await listAgentClaims(key, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        setClaims(loaded);
+        setClaimsLoaded(true);
+        setSelectedClaim((current) =>
+          current ? loaded.find((item) => item.id === current.id) ?? null : null,
+        );
+      } catch (reason) {
+        if (
+          (reason instanceof DOMException && reason.name === 'AbortError') ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        const { isGate, text } = gateErrorMessage(reason, '理赔列表加载失败');
+        if (isGate) {
+          resetToGate(text);
+        } else {
+          setClaimsError(text);
+        }
+      } finally {
+        if (claimAbortRef.current === controller) {
+          claimAbortRef.current = null;
+          setLoadingClaims(false);
+        }
       }
-    } finally {
-      if (listAbortRef.current === controller) {
-        listAbortRef.current = null;
-        setLoading(false);
-      }
-    }
-  }, [resetToGate]);
+    },
+    [resetToGate],
+  );
 
   useEffect(() => {
     const storedKey = initialKeyRef.current;
     if (storedKey) {
-      void refresh(storedKey);
+      if (initialTabRef.current === 'claims') {
+        void refreshClaims(storedKey);
+      } else {
+        void refreshTickets(storedKey);
+      }
     }
     return () => {
-      listAbortRef.current?.abort();
-      listAbortRef.current = null;
+      ticketAbortRef.current?.abort();
+      ticketAbortRef.current = null;
+      claimAbortRef.current?.abort();
+      claimAbortRef.current = null;
     };
-  }, [refresh]);
+  }, [refreshClaims, refreshTickets]);
+
+  function handleTabChange(nextTab: WorkbenchTab) {
+    setActiveTab(nextTab);
+    const nextPath = nextTab === 'claims' ? '/agent/claims' : '/agent/tickets';
+    if (window.location.pathname !== nextPath) {
+      window.history.replaceState({}, '', nextPath);
+    }
+    if (!agentKey) return;
+    if (nextTab === 'claims' && !claimsLoaded && !loadingClaims) {
+      void refreshClaims(agentKey);
+    } else if (nextTab === 'tickets' && !ticketsLoaded && !loadingTickets) {
+      void refreshTickets(agentKey);
+    }
+  }
 
   const visibleTickets = useMemo(
-    () => filterAgentTickets(tickets, statusFilter),
-    [tickets, statusFilter],
+    () => filterAgentTickets(tickets, ticketStatusFilter),
+    [tickets, ticketStatusFilter],
+  );
+
+  const visibleClaims = useMemo(
+    () => filterAgentClaims(claims, claimStatusFilter),
+    [claims, claimStatusFilter],
   );
 
   async function enterWorkbench() {
@@ -136,18 +258,36 @@ export function AgentTicketPage() {
       setGateError('请输入客服密钥');
       return;
     }
-    listAbortRef.current?.abort();
+    ticketAbortRef.current?.abort();
+    claimAbortRef.current?.abort();
     const controller = new AbortController();
-    listAbortRef.current = controller;
-    setLoading(true);
+    const targetTab = activeTab;
+    if (targetTab === 'claims') {
+      claimAbortRef.current = controller;
+      setLoadingClaims(true);
+      setClaimsError(null);
+    } else {
+      ticketAbortRef.current = controller;
+      setLoadingTickets(true);
+      setTicketsError(null);
+    }
     setGateError(null);
-    setListError(null);
     try {
-      const loaded = await listAgentTickets(trimmed, undefined, controller.signal);
-      if (controller.signal.aborted) return;
-      saveAgentKey(trimmed);
-      setAgentKey(trimmed);
-      setTickets(loaded);
+      if (targetTab === 'claims') {
+        const loaded = await listAgentClaims(trimmed, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        saveAgentKey(trimmed);
+        setAgentKey(trimmed);
+        setClaims(loaded);
+        setClaimsLoaded(true);
+      } else {
+        const loaded = await listAgentTickets(trimmed, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        saveAgentKey(trimmed);
+        setAgentKey(trimmed);
+        setTickets(loaded);
+        setTicketsLoaded(true);
+      }
       setKeyInput('');
     } catch (reason) {
       if (
@@ -159,58 +299,122 @@ export function AgentTicketPage() {
       const { text } = gateErrorMessage(reason, '验证客服密钥失败');
       setGateError(text);
     } finally {
-      if (listAbortRef.current === controller) {
-        listAbortRef.current = null;
-        setLoading(false);
+      if (targetTab === 'claims' && claimAbortRef.current === controller) {
+        claimAbortRef.current = null;
+        setLoadingClaims(false);
+      }
+      if (targetTab === 'tickets' && ticketAbortRef.current === controller) {
+        ticketAbortRef.current = null;
+        setLoadingTickets(false);
       }
     }
   }
 
   function leaveWorkbench() {
-    listAbortRef.current?.abort();
-    listAbortRef.current = null;
+    ticketAbortRef.current?.abort();
+    ticketAbortRef.current = null;
+    claimAbortRef.current?.abort();
+    claimAbortRef.current = null;
     resetToGate(null);
   }
 
-  function openDetail(row: AgentTicket) {
-    setSelected(row);
-    setFormStatus(isAgentTicketStatus(row.status) ? row.status : 'open');
-    setFormNote(row.handler_note ?? '');
-    setFormError(null);
+  function openTicketDetail(row: AgentTicket) {
+    setSelectedTicket(row);
+    setTicketFormStatus(isAgentTicketStatus(row.status) ? row.status : 'open');
+    setTicketFormNote(row.handler_note ?? '');
+    setTicketFormError(null);
   }
 
-  async function submitUpdate() {
-    if (!selected || !agentKey) return;
-    const error = validateAgentTicketUpdate(formStatus, formNote);
+  function openClaimDetail(row: AgentClaim) {
+    setSelectedClaim(row);
+    const allowed = getAllowedClaimNextStatuses(row.status);
+    const defaultNext =
+      row.status === 'submitted' && allowed.includes('reviewing')
+        ? 'reviewing'
+        : isAgentClaimStatus(row.status)
+          ? row.status
+          : 'reviewing';
+    setClaimFormStatus(defaultNext);
+    setClaimFormAmount(
+      row.amount !== null && row.amount !== undefined ? String(row.amount) : '',
+    );
+    setClaimFormNote(row.review_note ?? '');
+    setClaimFormError(null);
+  }
+
+  async function submitTicketUpdate() {
+    if (!selectedTicket || !agentKey) return;
+    const error = validateAgentTicketUpdate(ticketFormStatus, ticketFormNote);
     if (error) {
-      setFormError(error);
+      setTicketFormError(error);
       return;
     }
-    setSubmitting(true);
-    setFormError(null);
+    setSubmittingTicket(true);
+    setTicketFormError(null);
     try {
-      const updated = await updateAgentTicket(agentKey, selected.id, {
-        status: formStatus,
-        handler_note: formNote.trim() || null,
+      const updated = await updateAgentTicket(agentKey, selectedTicket.id, {
+        status: ticketFormStatus,
+        handler_note: ticketFormNote.trim() || null,
       });
       setTickets((current) =>
         current.map((ticket) => (ticket.id === updated.id ? updated : ticket)),
       );
-      setSelected(updated);
-      setFormNote(updated.handler_note ?? '');
+      setSelectedTicket(updated);
+      setTicketFormNote(updated.handler_note ?? '');
     } catch (reason) {
       const { isGate, text } = gateErrorMessage(reason, '状态更新失败');
       if (isGate) {
         resetToGate(text);
       } else {
-        setFormError(text);
+        setTicketFormError(text);
       }
     } finally {
-      setSubmitting(false);
+      setSubmittingTicket(false);
     }
   }
 
-  const columns: TableProps<AgentTicket>['columns'] = [
+  async function submitClaimUpdate() {
+    if (!selectedClaim || !agentKey) return;
+    const validated = validateAgentClaimUpdate({
+      currentStatus: selectedClaim.status,
+      nextStatus: claimFormStatus,
+      amountInput: claimFormAmount,
+      reviewNote: claimFormNote,
+      existingAmount: selectedClaim.amount,
+    });
+    if (validated.error) {
+      setClaimFormError(validated.error);
+      return;
+    }
+    setSubmittingClaim(true);
+    setClaimFormError(null);
+    try {
+      const updated = await updateAgentClaim(agentKey, selectedClaim.id, {
+        status: claimFormStatus,
+        amount: validated.amount,
+        review_note: validated.reviewNote,
+      });
+      setClaims((current) =>
+        current.map((claim) => (claim.id === updated.id ? updated : claim)),
+      );
+      setSelectedClaim(updated);
+      setClaimFormAmount(
+        updated.amount !== null && updated.amount !== undefined ? String(updated.amount) : '',
+      );
+      setClaimFormNote(updated.review_note ?? '');
+    } catch (reason) {
+      const { isGate, text } = gateErrorMessage(reason, '理赔审核提交失败');
+      if (isGate) {
+        resetToGate(text);
+      } else {
+        setClaimFormError(text);
+      }
+    } finally {
+      setSubmittingClaim(false);
+    }
+  }
+
+  const ticketColumns: TableProps<AgentTicket>['columns'] = [
     {
       title: '工单编号',
       dataIndex: 'id',
@@ -254,27 +458,115 @@ export function AgentTicketPage() {
       key: 'action',
       width: 90,
       render: (_: unknown, row: AgentTicket) => (
-        <Button type="link" size="small" onClick={() => openDetail(row)}>
+        <Button type="link" size="small" onClick={() => openTicketDetail(row)}>
           处理
         </Button>
       ),
     },
   ];
 
+  const claimColumns: TableProps<AgentClaim>['columns'] = [
+    {
+      title: '案件号',
+      key: 'claim_number',
+      width: 185,
+      render: (_: unknown, row: AgentClaim) => (
+        <Text code>{row.claim_number ?? row.id.slice(0, 8)}</Text>
+      ),
+    },
+    {
+      title: '申请人',
+      key: 'applicant',
+      width: 150,
+      render: (_: unknown, row: AgentClaim) => (
+        <div>
+          <div>{row.display_name || row.username || `用户 #${row.user_id}`}</div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            ID: {row.user_id}
+          </Text>
+        </div>
+      ),
+    },
+    {
+      title: '关联保单与产品',
+      key: 'policy',
+      width: 220,
+      render: (_: unknown, row: AgentClaim) => (
+        <div>
+          <div>{row.product_name ?? '保险产品'}</div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {row.policy_number ?? '—'}
+          </Text>
+        </div>
+      ),
+    },
+    {
+      title: '险种',
+      dataIndex: 'claim_type',
+      key: 'claim_type',
+      width: 96,
+      render: (value: string) => <Tag>{formatCategoryLabel(value)}</Tag>,
+    },
+    {
+      title: '申请/核定金额',
+      dataIndex: 'amount',
+      key: 'amount',
+      width: 135,
+      render: (value: string | number | null) =>
+        value !== null && value !== undefined ? formatMoney(value) : '待核定',
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 105,
+      render: (value: string) => (
+        <Tag color={claimStatusColor(value)}>{claimStatusLabel(value)}</Tag>
+      ),
+    },
+    {
+      title: '报案时间',
+      dataIndex: 'submitted_at',
+      key: 'submitted_at',
+      width: 170,
+      render: (value: string) => formatAgentTicketTime(value),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 90,
+      render: (_: unknown, row: AgentClaim) => (
+        <Button type="link" size="small" onClick={() => openClaimDetail(row)}>
+          {row.status === 'paid' ? '查看' : '审核'}
+        </Button>
+      ),
+    },
+  ];
+
+  const currentLoading = activeTab === 'claims' ? loadingClaims : loadingTickets;
+  const claimNextStatuses = selectedClaim
+    ? getAllowedClaimNextStatuses(selectedClaim.status)
+    : [];
+  const isClaimTerminal = selectedClaim?.status === 'paid';
+
   return (
     <div className="agent-page">
       <div className="agent-page__inner">
         <div className="agent-page__header">
           <div>
-            <h1>客服工单工作台</h1>
-            <p>独立密钥访问 · 工单状态与处理备注</p>
+            <h1>安心保 · 客服与理赔工作台</h1>
+            <p>独立密钥访问 · 人工服务工单处理与理赔案件审核</p>
           </div>
           {agentKey ? (
             <Space>
               <Button
                 icon={<ReloadOutlined />}
-                loading={loading}
-                onClick={() => void refresh(agentKey)}
+                loading={currentLoading}
+                onClick={() =>
+                  void (activeTab === 'claims'
+                    ? refreshClaims(agentKey)
+                    : refreshTickets(agentKey))
+                }
               >
                 刷新
               </Button>
@@ -288,7 +580,7 @@ export function AgentTicketPage() {
             className="agent-gate"
             title={
               <span>
-                <SafetyCertificateOutlined /> 输入客服密钥
+                <SafetyCertificateOutlined /> 输入客服工作台密钥
               </span>
             }
           >
@@ -301,7 +593,12 @@ export function AgentTicketPage() {
                 onChange={(event) => setKeyInput(event.target.value)}
                 onPressEnter={() => void enterWorkbench()}
               />
-              <Button type="primary" block loading={loading} onClick={() => void enterWorkbench()}>
+              <Button
+                type="primary"
+                block
+                loading={loadingTickets || loadingClaims}
+                onClick={() => void enterWorkbench()}
+              >
                 进入工作台
               </Button>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -310,106 +607,172 @@ export function AgentTicketPage() {
             </div>
           </Card>
         ) : (
-          <>
-            {listError ? (
-              <Alert type="error" message={listError} showIcon style={{ marginBottom: 12 }} />
-            ) : null}
-            <div className="agent-toolbar">
-              <span>状态筛选：</span>
-              <Select<StatusFilter>
-                value={statusFilter}
-                style={{ width: 200 }}
-                onChange={(value) => setStatusFilter(value)}
-                options={[
-                  { value: 'all', label: '全部状态' },
-                  ...AGENT_TICKET_STATUS_OPTIONS.map((option) => ({
-                    value: option.value,
-                    label: option.label,
-                  })),
-                ]}
-              />
-              <Text type="secondary">共 {visibleTickets.length} 条工单</Text>
-            </div>
-            <Table<AgentTicket>
-              rowKey="id"
-              columns={columns}
-              dataSource={visibleTickets}
-              loading={loading}
-              scroll={{ x: 1080 }}
-              pagination={{ pageSize: 10, showSizeChanger: false }}
-              locale={{ emptyText: '暂无工单' }}
-            />
-          </>
+          <Tabs
+            activeKey={activeTab}
+            onChange={(key) => handleTabChange(key as WorkbenchTab)}
+            items={[
+              {
+                key: 'tickets',
+                label: (
+                  <span>
+                    <CustomerServiceOutlined /> 人工工单处理 ({tickets.length})
+                  </span>
+                ),
+                children: (
+                  <>
+                    {ticketsError ? (
+                      <Alert
+                        type="error"
+                        message={ticketsError}
+                        showIcon
+                        style={{ marginBottom: 12 }}
+                      />
+                    ) : null}
+                    <div className="agent-toolbar">
+                      <span>状态筛选：</span>
+                      <Select<TicketStatusFilter>
+                        value={ticketStatusFilter}
+                        style={{ width: 200 }}
+                        onChange={(value) => setTicketStatusFilter(value)}
+                        options={[
+                          { value: 'all', label: '全部状态' },
+                          ...AGENT_TICKET_STATUS_OPTIONS.map((option) => ({
+                            value: option.value,
+                            label: option.label,
+                          })),
+                        ]}
+                      />
+                      <Text type="secondary">共 {visibleTickets.length} 条工单</Text>
+                    </div>
+                    <Table<AgentTicket>
+                      rowKey="id"
+                      columns={ticketColumns}
+                      dataSource={visibleTickets}
+                      loading={loadingTickets}
+                      scroll={{ x: 1080 }}
+                      pagination={{ pageSize: 10, showSizeChanger: false }}
+                      locale={{ emptyText: '暂无工单' }}
+                    />
+                  </>
+                ),
+              },
+              {
+                key: 'claims',
+                label: (
+                  <span>
+                    <AuditOutlined /> 理赔审核工作台 ({claims.length})
+                  </span>
+                ),
+                children: (
+                  <>
+                    {claimsError ? (
+                      <Alert
+                        type="error"
+                        message={claimsError}
+                        showIcon
+                        style={{ marginBottom: 12 }}
+                      />
+                    ) : null}
+                    <div className="agent-toolbar">
+                      <span>状态筛选：</span>
+                      <Select<ClaimStatusFilter>
+                        value={claimStatusFilter}
+                        style={{ width: 200 }}
+                        onChange={(value) => setClaimStatusFilter(value)}
+                        options={[
+                          { value: 'all', label: '全部状态' },
+                          ...AGENT_CLAIM_STATUS_OPTIONS.map((option) => ({
+                            value: option.value,
+                            label: option.label,
+                          })),
+                        ]}
+                      />
+                      <Text type="secondary">共 {visibleClaims.length} 条理赔案件</Text>
+                    </div>
+                    <Table<AgentClaim>
+                      rowKey="id"
+                      columns={claimColumns}
+                      dataSource={visibleClaims}
+                      loading={loadingClaims}
+                      scroll={{ x: 1120 }}
+                      pagination={{ pageSize: 10, showSizeChanger: false }}
+                      locale={{ emptyText: '暂无理赔案件' }}
+                    />
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </div>
 
       <Drawer
-        open={selected !== null}
+        open={selectedTicket !== null}
         title="工单处理"
         width={560}
-        onClose={() => setSelected(null)}
+        onClose={() => setSelectedTicket(null)}
       >
-        {selected ? (
+        {selectedTicket ? (
           <div className="agent-detail">
             <dl>
               <div>
                 <dt>工单编号</dt>
-                <dd>{selected.id}</dd>
+                <dd>{selectedTicket.id}</dd>
               </div>
               <div>
                 <dt>用户 ID</dt>
-                <dd>{selected.user_id}</dd>
+                <dd>{selectedTicket.user_id}</dd>
               </div>
               <div>
                 <dt>咨询类型</dt>
-                <dd>{selected.category}</dd>
+                <dd>{selectedTicket.category}</dd>
               </div>
               <div>
                 <dt>当前状态</dt>
-                <dd>{agentTicketStatusLabel(selected.status)}</dd>
+                <dd>{agentTicketStatusLabel(selectedTicket.status)}</dd>
               </div>
               <div>
                 <dt>联系姓名</dt>
-                <dd>{selected.contact_name ?? '—'}</dd>
+                <dd>{selectedTicket.contact_name ?? '—'}</dd>
               </div>
               <div>
                 <dt>联系电话（完整）</dt>
-                <dd>{selected.contact_phone ?? '—'}</dd>
+                <dd>{selectedTicket.contact_phone ?? '—'}</dd>
               </div>
               <div>
                 <dt>关联保单号（完整）</dt>
-                <dd>{selected.policy_no ?? '—'}</dd>
+                <dd>{selectedTicket.policy_no ?? '—'}</dd>
               </div>
               <div>
                 <dt>方便联系时间</dt>
-                <dd>{selected.preferred_time ?? '—'}</dd>
+                <dd>{selectedTicket.preferred_time ?? '—'}</dd>
               </div>
               <div className="agent-detail__wide">
                 <dt>遇到的问题</dt>
-                <dd>{selected.reason}</dd>
+                <dd>{selectedTicket.reason}</dd>
               </div>
               <div>
                 <dt>创建时间</dt>
-                <dd>{formatAgentTicketTime(selected.created_at)}</dd>
+                <dd>{formatAgentTicketTime(selectedTicket.created_at)}</dd>
               </div>
               <div>
                 <dt>最近处理时间</dt>
-                <dd>{formatAgentTicketTime(selected.handled_at)}</dd>
+                <dd>{formatAgentTicketTime(selectedTicket.handled_at)}</dd>
               </div>
               <div className="agent-detail__wide">
                 <dt>现有处理备注</dt>
-                <dd>{selected.handler_note ?? '—'}</dd>
+                <dd>{selectedTicket.handler_note ?? '—'}</dd>
               </div>
             </dl>
 
             <div className="agent-detail__form">
-              {formError ? <Alert type="error" message={formError} showIcon /> : null}
+              {ticketFormError ? <Alert type="error" message={ticketFormError} showIcon /> : null}
               <label>
                 <span>处理状态</span>
                 <Select<AgentTicketStatus>
-                  value={formStatus}
+                  value={ticketFormStatus}
                   style={{ width: '100%' }}
-                  onChange={(value) => setFormStatus(value)}
+                  onChange={(value) => setTicketFormStatus(value)}
                   options={AGENT_TICKET_STATUS_OPTIONS.map((option) => ({
                     value: option.value,
                     label: option.label,
@@ -419,18 +782,152 @@ export function AgentTicketPage() {
               <label>
                 <span>处理备注 / 反馈内容</span>
                 <Input.TextArea
-                  value={formNote}
+                  value={ticketFormNote}
                   autoSize={{ minRows: 3, maxRows: 6 }}
                   maxLength={2000}
                   showCount
                   placeholder="记录联系结果；选择「未解决·向上反馈」时必须填写反馈内容"
-                  onChange={(event) => setFormNote(event.target.value)}
+                  onChange={(event) => setTicketFormNote(event.target.value)}
                 />
               </label>
-              <Button type="primary" loading={submitting} onClick={() => void submitUpdate()}>
+              <Button
+                type="primary"
+                loading={submittingTicket}
+                onClick={() => void submitTicketUpdate()}
+              >
                 提交处理结果
               </Button>
             </div>
+          </div>
+        ) : null}
+      </Drawer>
+
+      <Drawer
+        open={selectedClaim !== null}
+        title="理赔案件审核"
+        width={580}
+        onClose={() => setSelectedClaim(null)}
+      >
+        {selectedClaim ? (
+          <div className="agent-detail">
+            <dl>
+              <div>
+                <dt>理赔案件号</dt>
+                <dd>{selectedClaim.claim_number ?? selectedClaim.id}</dd>
+              </div>
+              <div>
+                <dt>当前状态</dt>
+                <dd>
+                  <Tag color={claimStatusColor(selectedClaim.status)}>
+                    {claimStatusLabel(selectedClaim.status)}
+                  </Tag>
+                </dd>
+              </div>
+              <div>
+                <dt>申请人</dt>
+                <dd>
+                  {selectedClaim.display_name || selectedClaim.username || '用户'} (ID:{' '}
+                  {selectedClaim.user_id})
+                </dd>
+              </div>
+              <div>
+                <dt>关联保单号</dt>
+                <dd>{selectedClaim.policy_number ?? '—'}</dd>
+              </div>
+              <div>
+                <dt>承保产品</dt>
+                <dd>{selectedClaim.product_name ?? '—'}</dd>
+              </div>
+              <div>
+                <dt>承保公司 / 险种</dt>
+                <dd>
+                  {selectedClaim.insurer ?? '—'} · {formatCategoryLabel(selectedClaim.claim_type)}
+                </dd>
+              </div>
+              <div>
+                <dt>当前金额</dt>
+                <dd>
+                  {selectedClaim.amount !== null && selectedClaim.amount !== undefined
+                    ? formatMoney(selectedClaim.amount)
+                    : '待核定'}
+                </dd>
+              </div>
+              <div>
+                <dt>报案时间</dt>
+                <dd>{formatAgentTicketTime(selectedClaim.submitted_at)}</dd>
+              </div>
+              <div>
+                <dt>最近审核时间</dt>
+                <dd>{formatAgentTicketTime(selectedClaim.reviewed_at)}</dd>
+              </div>
+              <div className="agent-detail__wide">
+                <dt>出险及理赔说明</dt>
+                <dd>{selectedClaim.description ?? '—'}</dd>
+              </div>
+              <div className="agent-detail__wide">
+                <dt>现有审核意见</dt>
+                <dd>{selectedClaim.review_note ?? '—'}</dd>
+              </div>
+            </dl>
+
+            {isClaimTerminal ? (
+              <Alert
+                type="success"
+                showIcon
+                message="该理赔案件已完成赔付（终态），不可再变更审核状态。"
+              />
+            ) : (
+              <div className="agent-detail__form">
+                {claimFormError ? <Alert type="error" message={claimFormError} showIcon /> : null}
+                <label>
+                  <span>审核结论 / 目标状态</span>
+                  <Select<ClaimStatus>
+                    value={claimFormStatus}
+                    style={{ width: '100%' }}
+                    onChange={(value) => {
+                      setClaimFormStatus(value);
+                      setClaimFormError(null);
+                    }}
+                    options={claimNextStatuses.map((status) => ({
+                      value: status,
+                      label: claimStatusLabel(status),
+                    }))}
+                  />
+                </label>
+                <label>
+                  <span>核定 / 赔付金额（元）</span>
+                  <Input
+                    value={claimFormAmount}
+                    placeholder="审核通过或完成赔付时必填，例如：1200.00"
+                    onChange={(event) => {
+                      setClaimFormAmount(event.target.value);
+                      setClaimFormError(null);
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>审核意见 / 驳回原因</span>
+                  <Input.TextArea
+                    value={claimFormNote}
+                    autoSize={{ minRows: 3, maxRows: 6 }}
+                    maxLength={2000}
+                    showCount
+                    placeholder="填写核赔说明或材料补充建议；选择「已驳回」时必填驳回原因"
+                    onChange={(event) => {
+                      setClaimFormNote(event.target.value);
+                      setClaimFormError(null);
+                    }}
+                  />
+                </label>
+                <Button
+                  type="primary"
+                  loading={submittingClaim}
+                  onClick={() => void submitClaimUpdate()}
+                >
+                  提交审核结果
+                </Button>
+              </div>
+            )}
           </div>
         ) : null}
       </Drawer>

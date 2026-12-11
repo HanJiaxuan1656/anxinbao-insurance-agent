@@ -1,12 +1,12 @@
-主 Graph 共十一个节点：路由节点（route）、闲聊子图（chitchat）、保险方案推荐子图（recommendation_plan）、重做补推节点（retry_recommendation）、方案草稿核验节点（validate_plan）、方案确认节点（confirm_plan）、理赔节点（claim）、转人工受理子图（human_handoff）、工单草稿核验节点（validate_handoff）、工单确认节点（confirm_handoff）、意图识别失败兜底节点（fallback）。
-其中理赔节点与兜底节点目前只返回固定文案，属于占位实现；转人工已接入工单受理、确认与幂等落库的完整流程。
+主 Graph 共十三个节点：路由节点（route）、闲聊子图（chitchat）、保险方案推荐子图（recommendation_plan）、重做补推节点（retry_recommendation）、方案草稿核验节点（validate_plan）、方案确认节点（confirm_plan）、智能理赔子图（claim）、理赔草稿核验节点（validate_claim）、理赔确认节点（confirm_claim）、转人工受理子图（human_handoff）、工单草稿核验节点（validate_handoff）、工单确认节点（confirm_handoff）、意图识别失败兜底节点（fallback）。
+其中兜底节点目前只返回固定文案，属于占位实现；智能理赔与转人工均已接入子图受理、确认中断与幂等落库的完整流程。
 
 请求进入前由 FastAPI 认证依赖从 `Authorization: Bearer <token>` 解析并校验 JWT 及账户状态，取得真实 `user_id` 后经 `InsuranceAgentContext(user_id=...)` 传入主图 Runtime Context，不进入持久化 State，也不再信任客户端请求头中的 `x-user-id`。
 
 路由节点是唯一入口。它先把上一轮的工作流类型和最近一条可展示的 AI 回复拼成上下文，再对当前消息做两级意图识别：
 第一级是规则匹配：用正则完整匹配"你好""谢谢""再见"等简单寒暄，命中后直接在路由节点内返回固定文案并跳到 END，不调用大模型、也不进入闲聊子图，从而节省 token。
 第二级是模型识别：规则未命中时调用大模型并启用结构化输出，得到"意图 + 判断理由"，再通过 Command 跳转到对应节点。
-路由节点还会清空上一轮遗留未处理的 `pending_plan`、`pending_draft_id`、`retry_after_reject` 与 `pending_handoff`、`pending_handoff_draft_id`、`retry_handoff_count`，避免确认卡片未操作时用户继续提问导致旧草稿误触发确认流程。需要区分的是，只有模型判定为 chitchat 的消息才进入闲聊子图，规则命中的寒暄不会走这一步。
+路由节点还会清空上一轮遗留未处理的 `pending_plan`、`pending_draft_id`、`retry_after_reject`、`pending_claim`、`pending_claim_draft_id`、`retry_claim_count` 与 `pending_handoff`、`pending_handoff_draft_id`、`retry_handoff_count`，避免确认卡片未操作时用户继续提问导致旧草稿误触发确认流程。需要区分的是，只有模型判定为 chitchat 的消息才进入闲聊子图，规则命中的寒暄不会走这一步。
 
 闲聊子图先过滤推荐分支残留的工具调用消息及内部纠偏指令（`internal_instruction=True`），仅保留纯文本对话消息，避免未绑定工具的模型报错。它维护连续闲聊计数：若上一轮工作流不是 chitchat，计数归零；每轮回复后计数加一，达到阈值（默认 5）后不再调用模型，直接返回固定文案，引导用户回到保险话题。子图用流式调用生成回复，再把片段合并成一条完整 AI 消息写回 State，保证历史接口能正确读取。
 
@@ -19,6 +19,12 @@
    - `approve`：校验产品并写入 `insurance_plans` 与明细表。
    - `reject`：清空草稿，将调整原因作为用户诉求跳回 `recommendation_plan` 重新查询候选产品并生成新草稿；若模型在重做轮次仅文字复述而未生成新草稿，条件边会路由至 `retry_recommendation` 补推明确指令（最多 2 次）。
    - `discard`：清空草稿并直接结束本轮，不重跑推荐也不再弹出确认卡。
+
+意图路由把报案、理赔责任、理赔材料、理赔流程与理赔进度查询分到 `claim` 子图，并在多轮追问保单选择或出险说明时保持该工作流。子图复用父图消息（历史仅留纯文本、当前轮保留理赔工具链与内部纠偏指令），配备查询用户保单（含自愈补齐）、查询理赔记录、查询条款原文（共享 `ClauseRefCounter` 与 `[ref-xxx]` 引用溯源）和保存理赔草稿四个工具。仅当用户明确提出报案且明确保障中（`active`）保单及出险说明后调用 `save_claim_draft` 写入 `pending_claim`。父图 `validate_claim` 核验保单归属与状态并签发 `pending_claim_draft_id`（失败则在重试上限内注入内部指令退回子图），通过后进入 `confirm_claim` 中断展示可编辑理赔确认卡：
+1. `approve`：将卡片内编辑的保单、金额与说明按白名单合并校验，按 `(thread_id, draft_id)` 幂等写入 `claims`（`submitted` 状态）；校验失败或保单非 `active` 时在上限内退回子图；
+2. `discard`：清空草稿直接结束本轮。
+
+后端同时提供独立密钥路由 `/api/v1/agent/claims`（复用 `X-Agent-Key`），支持按状态筛选全部用户的理赔案件并在抽屉中推进审核状态（`submitted → reviewing → approved / rejected → paid`，`paid` 终态不可回退、`rejected` 必填 `review_note`、`approved` / `paid` 必填核定金额），审核备注与时间同步回显至用户端 `GET /api/v1/claims`。
 
 意图路由把投诉、纠纷、核保人工复议、理赔争议与明确的「转人工」请求分到 `human_handoff` 子图，并在用户补充姓名、电话、保单号等简短信息时保持该工作流。子图复用父图对话消息，历史轮次只保留纯文本对话，当前轮保留本子图的工具链和内部纠偏指令；系统提示词要求结合前文归纳分类、以用户第一人称口吻转述问题描述（禁止「用户反映…」这类第三人称归纳），禁止编造姓名或电话，缺失时一次性追问，齐全后调用 `save_handoff_draft` 写入 `pending_handoff`。
 

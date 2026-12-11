@@ -102,11 +102,11 @@ export default function App() {
     </div>
   );
 
-  // 独立客服工作台：仅凭 URL 进入，商城页不放置任何入口，也不依赖登录态。
-  if (path === '/agent/tickets') {
+  // 独立工作台：仅凭 URL 进入，商城页不放置任何入口，也不依赖登录态。
+  if (path === '/agent/tickets' || path === '/agent/claims') {
     return (
       <Suspense fallback={pageFallback}>
-        <AgentTicketPage />
+        <AgentTicketPage initialTab={path === '/agent/claims' ? 'claims' : 'tickets'} />
       </Suspense>
     );
   }

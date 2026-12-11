@@ -82,6 +82,7 @@ from app.modules.product.router import router as product_router
 from app.modules.insurance_plan.router import router as insurance_plan_router
 from app.modules.policy.router import router as policy_router
 from app.modules.order.router import router as order_router
+from app.modules.claim.agent_router import router as agent_claim_router
 from app.modules.claim.router import router as claim_router
 from app.modules.human_ticket.router import router as human_ticket_router
 from app.modules.human_ticket.agent_router import router as agent_ticket_router
@@ -109,6 +110,7 @@ app.include_router(insurance_plan_router)
 app.include_router(policy_router)
 app.include_router(order_router)
 app.include_router(claim_router)
+app.include_router(agent_claim_router)
 app.include_router(chat_thread_router)
 app.include_router(chat_router)
 app.include_router(human_ticket_router)
