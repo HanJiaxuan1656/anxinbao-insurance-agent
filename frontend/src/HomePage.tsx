@@ -1,4 +1,5 @@
 import {
+  CalculatorOutlined,
   CustomerServiceOutlined,
   LoginOutlined,
   SafetyCertificateOutlined,
@@ -31,11 +32,12 @@ const CATEGORY_OPTIONS: Array<{ label: string; value: CategoryFilter }> = [
 
 interface HomePageProps {
   session: AuthSession | null;
-  initialAuthTarget?: '/advisor' | '/profile' | null;
+  initialAuthTarget?: string | null;
   onAuthenticated: (session: AuthSession) => void;
   onLogout: () => void;
   onConsult: () => void;
   onProfile: () => void;
+  onNavigate?: (path: string) => void;
 }
 
 export function HomePage({
@@ -45,6 +47,7 @@ export function HomePage({
   onLogout,
   onConsult,
   onProfile,
+  onNavigate,
 }: HomePageProps) {
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [products, setProducts] = useState<Product[]>([]);
@@ -54,7 +57,7 @@ export function HomePage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(initialAuthTarget !== null);
-  const [redirectAfterLogin, setRedirectAfterLogin] = useState<'/advisor' | '/profile' | null>(
+  const [redirectAfterLogin, setRedirectAfterLogin] = useState<string | null>(
     initialAuthTarget,
   );
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -99,7 +102,7 @@ export function HomePage({
     setPage(nextPage);
   }
 
-  function openAuth(target: '/advisor' | '/profile' | null = null) {
+  function openAuth(target: string | null = null) {
     setRedirectAfterLogin(target);
     setAuthOpen(true);
   }
@@ -110,6 +113,16 @@ export function HomePage({
       return;
     }
     openAuth('/advisor');
+  }
+
+  function quoteProduct(product: Product) {
+    const target = `/apply?product_id=${encodeURIComponent(String(product.id))}&from=home`;
+    setSelectedProduct(null);
+    if (session) {
+      onNavigate?.(target);
+      return;
+    }
+    openAuth(target);
   }
 
   function openProfile() {
@@ -125,6 +138,7 @@ export function HomePage({
     setAuthOpen(false);
     if (redirectAfterLogin === '/advisor') onConsult();
     else if (redirectAfterLogin === '/profile') onProfile();
+    else if (redirectAfterLogin) onNavigate?.(redirectAfterLogin);
     setRedirectAfterLogin(null);
   }
 
@@ -261,6 +275,15 @@ export function HomePage({
         title={selectedProduct?.name}
         footer={[
           <Button key="close" onClick={() => setSelectedProduct(null)}>关闭</Button>,
+          selectedProduct ? (
+            <Button
+              key="quote"
+              icon={<CalculatorOutlined />}
+              onClick={() => quoteProduct(selectedProduct)}
+            >
+              保费试算
+            </Button>
+          ) : null,
           <Button key="consult" type="primary" onClick={consult}>咨询顾问</Button>,
         ]}
         onCancel={() => setSelectedProduct(null)}

@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildManualUnderwritingPrefill,
+  buildOrderCreatePayload,
+  createInitialPartyForm,
+  isStandardCnId18,
+  maskIdNoPreview,
+  parseAgeFromBirthDate,
+  parseAgeFromIdNo,
+  syncSelfInsuredFields,
+  validateApplicationPartyForm,
+} from '../src/applicationState.ts';
+
+function idNoForBirth(year: number, month = 1, day = 1): string {
+  const m = String(month).padStart(2, '0');
+  const d = String(day).padStart(2, '0');
+  return `110101${year}${m}${d}1234`;
+}
+
+test('syncSelfInsuredFields 仅在关系为本人时自动同步投保人信息', () => {
+  const base = createInitialPartyForm('林小安');
+  base.holderIdNo = idNoForBirth(1995);
+  base.holderPhone = '13800138000';
+  const synced = syncSelfInsuredFields(base);
+  assert.equal(synced.insuredName, '林小安');
+  assert.equal(synced.insuredIdNo, base.holderIdNo);
+  assert.equal(synced.insuredPhone, '13800138000');
+
+  const spouseForm = { ...synced, relationToHolder: 'spouse' as const, insuredName: '林伴侣' };
+  const unsynced = syncSelfInsuredFields(spouseForm);
+  assert.equal(unsynced.insuredName, '林伴侣');
+});
+
+test('parseAgeFromIdNo 与 maskIdNoPreview 正确解析周岁并脱敏', () => {
+  const ref = new Date(2026, 11, 11);
+  assert.equal(parseAgeFromIdNo(idNoForBirth(1996, 1, 1), ref), 30);
+  assert.equal(parseAgeFromIdNo(idNoForBirth(1996, 12, 20), ref), 29);
+  assert.equal(parseAgeFromIdNo('110101199602301234', ref), null);
+  assert.equal(maskIdNoPreview('110101199601011234'), '110101********1234');
+});
+
+test('buildManualUnderwritingPrefill 生成包含产品名与异常项的复议描述', () => {
+  const msg = buildManualUnderwritingPrefill(
+    '达尔文12号',
+    ['近2年住院'],
+    '甲状腺结节 3 级',
+  );
+  assert.match(msg, /达尔文12号/);
+  assert.match(msg, /近2年住院/);
+  assert.match(msg, /甲状腺结节 3 级/);
+  assert.match(msg, /转人工/);
+});
+
+test('validateApplicationPartyForm 校验手机、证件号、出生年龄匹配与指定受益人', () => {
+  const id30 = idNoForBirth(new Date().getFullYear() - 30);
+  const valid = {
+    ...createInitialPartyForm('林小安'),
+    holderIdNo: id30,
+    holderPhone: '13800138000',
+  };
+  assert.equal(validateApplicationPartyForm(valid, 30), null);
+  assert.match(validateApplicationPartyForm(valid, 45) ?? '', /不一致/);
+
+  const badPhone = { ...valid, holderPhone: '12345' };
+  assert.match(validateApplicationPartyForm(badPhone, 30) ?? '', /手机号/);
+
+  const badDesignated = {
+    ...valid,
+    beneficiaryType: 'designated' as const,
+    beneficiaryName: '林小乐',
+    beneficiaryRelation: '子女',
+    beneficiaryRatio: '120',
+  };
+  assert.match(validateApplicationPartyForm(badDesignated, 30) ?? '', /1–100/);
+
+  // 非 18 位证件必须填写出生日期且核对试算年龄
+  assert.equal(isStandardCnId18('PASS123456'), false);
+  const passportMissing = { ...valid, holderIdNo: 'PASS123456' };
+  assert.match(validateApplicationPartyForm(passportMissing, 30) ?? '', /出生日期/);
+
+  const yearMinus45 = new Date().getFullYear() - 45;
+  const passportMismatch = { ...passportMissing, insuredBirthDate: `${yearMinus45}-01-01` };
+  assert.match(validateApplicationPartyForm(passportMismatch, 30) ?? '', /不一致/);
+
+  const yearMinus30 = new Date().getFullYear() - 30;
+  const passportValid = { ...passportMissing, insuredBirthDate: `${yearMinus30}-01-01` };
+  assert.equal(validateApplicationPartyForm(passportValid, 30), null);
+  assert.equal(parseAgeFromBirthDate(`${yearMinus30}-01-01`, new Date(new Date().getFullYear(), 11, 1)), 30);
+});
+
+test('buildOrderCreatePayload 规范化下单请求载荷', () => {
+  const id30 = idNoForBirth(new Date().getFullYear() - 30);
+  const form = {
+    ...createInitialPartyForm('林小安'),
+    holderIdNo: id30,
+    holderPhone: '138 0013 8000',
+    beneficiaryType: 'designated' as const,
+    beneficiaryName: '林小乐',
+    beneficiaryRelation: '子女',
+    beneficiaryRatio: '50',
+  };
+  const payload = buildOrderCreatePayload({
+    quoteId: 'q-1',
+    planId: 'p-1',
+    planItemId: 'i-1',
+    clientRequestId: 'req-1',
+    disclosuresAccepted: true,
+    healthAbnormal: false,
+    abnormalItems: ['误选'],
+    healthNote: '不应携带',
+    form,
+  });
+  assert.equal(payload.insured.phone, '13800138000');
+  assert.deepEqual(payload.health_disclosure, {
+    has_abnormal: false,
+    abnormal_items: [],
+    note: undefined,
+  });
+  assert.deepEqual(payload.beneficiary, {
+    type: 'designated',
+    name: '林小乐',
+    relation: '子女',
+    ratio: 50,
+  });
+  assert.equal(payload.insured.birth_date, undefined);
+
+  const passportPayload = buildOrderCreatePayload({
+    quoteId: 'q-2',
+    disclosuresAccepted: true,
+    healthAbnormal: false,
+    abnormalItems: [],
+    healthNote: '',
+    form: { ...form, holderIdNo: 'PASS123456', insuredBirthDate: '1996-05-01' },
+  });
+  assert.equal(passportPayload.insured.birth_date, '1996-05-01');
+});

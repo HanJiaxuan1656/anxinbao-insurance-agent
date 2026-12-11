@@ -355,3 +355,118 @@ export interface PageResult<T> {
   page_size: number;
   total: number;
 }
+
+export type PricingMode =
+  | 'table'
+  | 'mock_adapter'
+  | 'demo_formula'
+  | 'insurer_api'
+  | 'local_fallback';
+
+export type PricingSchemaSource = 'configured' | 'category_default';
+
+export type PricingFieldType = 'plan_select' | 'integer' | 'select' | 'money';
+
+export interface PricingFieldOption {
+  value: string | number;
+  label: string;
+  description?: string | null;
+}
+
+export interface PricingField {
+  key: string;
+  label: string;
+  type: PricingFieldType;
+  required: boolean;
+  min?: number | null;
+  max?: number | null;
+  options?: unknown[] | null;
+  options_ref?: string | null;
+  default?: unknown;
+}
+
+export interface PricingSchema {
+  product_id: number;
+  product_name: string;
+  category: InsuranceCategory | string;
+  insurer: string;
+  scenario: string;
+  schema_id: string | null;
+  schema_version: string;
+  source: PricingSchemaSource;
+  title: string;
+  fields: PricingField[];
+  plan_options: PricingFieldOption[];
+  rules: Array<Record<string, unknown>>;
+  default_answers: Record<string, unknown>;
+}
+
+export interface QuoteBreakdownItem {
+  label: string;
+  value: string;
+  factor?: number | null;
+  amount?: string | number | null;
+}
+
+export interface PremiumQuote {
+  id: string;
+  product_id: number;
+  product_name: string;
+  category: InsuranceCategory | string;
+  insurer: string;
+  pricing_mode: PricingMode | string;
+  schema_version: string | null;
+  total_premium: string | number;
+  currency: string;
+  answers: Record<string, unknown>;
+  breakdown: QuoteBreakdownItem[];
+  mode_description: string;
+  notes: string[];
+  expires_at: string;
+  created_at: string;
+  expired: boolean;
+}
+
+export type InsuredRelation = 'self' | 'spouse' | 'child' | 'parent';
+export type BeneficiaryType = 'legal' | 'designated';
+
+export interface HealthDisclosurePayload {
+  has_abnormal: boolean;
+  abnormal_items: string[];
+  note?: string | null;
+}
+
+export interface ApplicantPartyPayload {
+  name: string;
+  id_no: string;
+  phone: string;
+}
+
+export interface InsuredPartyPayload extends ApplicantPartyPayload {
+  relation_to_holder: InsuredRelation;
+  birth_date?: string | null;
+}
+
+export interface BeneficiaryPayload {
+  type: BeneficiaryType;
+  name?: string | null;
+  relation?: string | null;
+  ratio?: number | null;
+}
+
+export interface OrderCreatePayload {
+  quote_id: string;
+  plan_id?: string | null;
+  plan_item_id?: string | null;
+  client_request_id?: string | null;
+  disclosures_accepted: boolean;
+  health_disclosure: HealthDisclosurePayload;
+  holder: ApplicantPartyPayload;
+  insured: InsuredPartyPayload;
+  beneficiary: BeneficiaryPayload;
+}
+
+export interface OrderPaymentResult {
+  order: OrderRecord;
+  policy: PolicyRecord;
+}

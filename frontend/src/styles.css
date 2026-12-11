@@ -2118,6 +2118,259 @@ a {
   font-size: 13px;
 }
 
+/* 动态保费试算 */
+.pricing-calculator {
+  display: grid;
+  gap: 16px;
+}
+
+.pricing-form-grid {
+  display: grid;
+  gap: 14px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pricing-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.pricing-field__label {
+  color: #213d40;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pricing-field__label span {
+  color: #d93829;
+  margin-left: 3px;
+}
+
+.pricing-field__control {
+  display: grid;
+  gap: 4px;
+}
+
+.pricing-field__hint {
+  color: #6f7f82;
+  font-size: 12px;
+}
+
+.pricing-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pricing-submit-bar {
+  align-items: center;
+  border-top: 1px dashed #d8e5e4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  padding-top: 12px;
+}
+
+.pricing-schema-source {
+  color: #617073;
+  font-size: 12px;
+}
+
+.pricing-quote-card {
+  background: #fff;
+  border: 1px solid #b9dfd9;
+  border-radius: 7px;
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+}
+
+.pricing-quote-card__header {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.pricing-quote-card__eyebrow {
+  color: #087f73;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 5px;
+  align-items: center;
+}
+
+.pricing-quote-card__amount {
+  align-items: baseline;
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pricing-quote-card__amount strong {
+  color: #0f4e48;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.pricing-quote-card__amount small {
+  color: #617073;
+  font-size: 13px;
+}
+
+.pricing-quote-card__desc {
+  color: #52676a;
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.pricing-breakdown {
+  border-top: 1px solid #eef3f2;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-top: 12px;
+}
+
+.pricing-breakdown__row {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.pricing-breakdown__row dt {
+  color: #617073;
+}
+
+.pricing-breakdown__row dd {
+  align-items: center;
+  color: #172f32;
+  display: inline-flex;
+  gap: 8px;
+  margin: 0;
+}
+
+.pricing-quote-notes {
+  color: #7b898c;
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+  padding-left: 18px;
+}
+
+/* 投保第 2-5 步告知、填单与支付确认 */
+.application-disclosure-list,
+.application-health-section,
+.application-health-abnormal,
+.application-party-form,
+.application-checkout-summary {
+  display: grid;
+  gap: 14px;
+}
+
+.application-disclosure-item {
+  background: #fff;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+
+.application-disclosure-item strong {
+  color: #172f32;
+  display: block;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+.application-health-questions {
+  background: #fff;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  color: #32494c;
+  display: grid;
+  gap: 8px;
+  line-height: 1.6;
+  margin: 0;
+  padding: 14px 18px 14px 32px;
+}
+
+.application-health-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.application-abnormal-checks {
+  background: #fff;
+  border: 1px solid #f2dcc0;
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.application-party-block {
+  background: #fff;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.application-party-block h3 {
+  color: #172f32;
+  font-size: 15px;
+  margin: 0;
+}
+
+.application-party-block__head {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.application-confirm-grid {
+  background: #fff;
+  border: 1px solid #d8e5e4;
+  border-radius: 6px;
+  display: grid;
+  gap: 12px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 14px 16px;
+}
+
+.application-confirm-grid > div {
+  display: grid;
+  gap: 3px;
+}
+
+.application-confirm-grid dt {
+  color: #617073;
+  font-size: 12px;
+}
+
+.application-confirm-grid dd {
+  color: #172f32;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  word-break: break-all;
+}
+
+.application-checkout-price {
+  color: #087f73 !important;
+  font-size: 20px !important;
+}
+
 @media (max-width: 960px) {
   .site-header__inner {
     gap: 14px;
@@ -2348,6 +2601,11 @@ a {
   }
 
   .chat-composer {
+    grid-template-columns: 1fr;
+  }
+
+  .pricing-form-grid,
+  .application-confirm-grid {
     grid-template-columns: 1fr;
   }
 }

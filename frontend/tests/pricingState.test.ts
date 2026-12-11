@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildInitialPricingAnswers,
+  formatMoneyOptionLabel,
+  formatQuoteCurrency,
+  pricingModeMeta,
+  resolvePricingFieldOptions,
+  validatePricingAnswers,
+} from '../src/pricingState.ts';
+import type { PricingSchema } from '../src/types.ts';
+
+const SAMPLE_SCHEMA: PricingSchema = {
+  product_id: 6,
+  product_name: '众安尊享e生百万医疗险2026版',
+  category: 'medical',
+  insurer: '众安保险',
+  scenario: 'premium_by_coverage',
+  schema_id: null,
+  schema_version: '2026-06-09.v1',
+  source: 'configured',
+  title: '众安尊享e生试算',
+  fields: [
+    {
+      key: 'plan_code',
+      label: '保障计划',
+      type: 'plan_select',
+      required: true,
+      options_ref: 'plan_options',
+    },
+    {
+      key: 'insured.age',
+      label: '被保人年龄',
+      type: 'integer',
+      required: true,
+      min: 0,
+      max: 17,
+    },
+    {
+      key: 'insured.gender',
+      label: '被保人性别',
+      type: 'select',
+      required: true,
+      options: [
+        { value: 'male', label: '男' },
+        { value: 'female', label: '女' },
+      ],
+    },
+    {
+      key: 'insured.social_security',
+      label: '是否有社保',
+      type: 'select',
+      required: true,
+      options: [
+        { value: 'yes', label: '有' },
+        { value: 'no', label: '无' },
+      ],
+    },
+    {
+      key: 'coverage.coverage_amount',
+      label: '一般医疗保额',
+      type: 'money',
+      required: true,
+      options: [1000000, 2000000],
+    },
+  ],
+  plan_options: [
+    { value: 'standard', label: '标准版' },
+    { value: 'plus', label: '升级版' },
+  ],
+  rules: [],
+  default_answers: {
+    plan_code: 'standard',
+    'insured.age': 5,
+    'insured.gender': 'male',
+    'insured.social_security': 'yes',
+    'coverage.coverage_amount': 2000000,
+  },
+};
+
+test('pricingModeMeta 与货币、金额选项格式化准确', () => {
+  assert.deepEqual(pricingModeMeta('table'), { label: '费率表精准试算', color: 'green' });
+  assert.deepEqual(pricingModeMeta('mock_adapter'), { label: '保司规则试算', color: 'blue' });
+  assert.deepEqual(pricingModeMeta('demo_formula'), { label: '参考公式估算', color: 'gold' });
+  assert.equal(formatMoneyOptionLabel(0), '0 元');
+  assert.equal(formatMoneyOptionLabel(1000000), '100 万元');
+  assert.equal(formatQuoteCurrency(600), '¥600.00');
+  assert.equal(formatQuoteCurrency(null), '—');
+});
+
+test('resolvePricingFieldOptions 兼容 plan_options 引用与数字选项', () => {
+  const planField = SAMPLE_SCHEMA.fields[0];
+  const moneyField = SAMPLE_SCHEMA.fields[4];
+  assert.equal(resolvePricingFieldOptions(planField, SAMPLE_SCHEMA.plan_options).length, 2);
+  assert.deepEqual(resolvePricingFieldOptions(moneyField, []), [
+    { value: 1000000, label: '100 万元' },
+    { value: 2000000, label: '200 万元' },
+  ]);
+});
+
+test('buildInitialPricingAnswers 支持画像预填并拦截越界年龄', () => {
+  const valid = buildInitialPricingAnswers(SAMPLE_SCHEMA, {
+    被保人年龄: '8岁',
+    性别: '女',
+    是否有社保: '无社保',
+  });
+  assert.equal(valid.answers['insured.age'], 8);
+  assert.equal(valid.answers['insured.gender'], 'female');
+  assert.equal(valid.answers['insured.social_security'], 'no');
+  assert.deepEqual(valid.prefilledLabels, ['被保人年龄', '被保人性别', '是否有社保']);
+
+  // 年龄超过该少儿产品上限 17，应回退默认值而不写入越界数字
+  const outOfRange = buildInitialPricingAnswers(SAMPLE_SCHEMA, { age: 35 });
+  assert.equal(outOfRange.answers['insured.age'], 5);
+  assert.deepEqual(outOfRange.prefilledLabels, []);
+});
+
+test('validatePricingAnswers 校验必填项与整数范围', () => {
+  assert.equal(validatePricingAnswers(SAMPLE_SCHEMA, SAMPLE_SCHEMA.default_answers), null);
+  assert.match(
+    validatePricingAnswers(SAMPLE_SCHEMA, { ...SAMPLE_SCHEMA.default_answers, 'insured.age': undefined }) ?? '',
+    /被保人年龄/,
+  );
+  assert.match(
+    validatePricingAnswers(SAMPLE_SCHEMA, { ...SAMPLE_SCHEMA.default_answers, 'insured.age': 20 }) ?? '',
+    /不能大于 17/,
+  );
+});

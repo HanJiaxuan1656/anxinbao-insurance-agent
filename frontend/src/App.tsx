@@ -140,12 +140,19 @@ export default function App() {
   }
 
   if (path === '/apply' && session) {
-    const fromProfile = new URLSearchParams(window.location.search).get('from') === 'profile';
+    const fromSource = new URLSearchParams(window.location.search).get('from');
+    const backTarget =
+      fromSource === 'home'
+        ? '/'
+        : fromSource === 'profile'
+          ? '/profile?tab=plans'
+          : '/advisor?drawer=plans';
     return (
       <Suspense fallback={pageFallback}>
         <ApplicationPage
           session={session}
-          onBack={() => navigate(fromProfile ? '/profile?tab=plans' : '/advisor?drawer=plans')}
+          onBack={() => navigate(backTarget)}
+          onNavigate={navigate}
           onSessionExpired={sessionExpired}
         />
       </Suspense>
@@ -153,7 +160,13 @@ export default function App() {
   }
 
   const initialAuthTarget =
-    path === '/profile' ? '/profile' : path === '/advisor' || path === '/apply' ? '/advisor' : null;
+    path === '/profile'
+      ? '/profile'
+      : path === '/advisor'
+        ? '/advisor'
+        : path === '/apply'
+          ? `${window.location.pathname}${window.location.search}`
+          : null;
 
   return (
     <HomePage
@@ -163,6 +176,7 @@ export default function App() {
       onLogout={logout}
       onConsult={() => navigate('/advisor')}
       onProfile={() => navigate('/profile')}
+      onNavigate={navigate}
     />
   );
 }

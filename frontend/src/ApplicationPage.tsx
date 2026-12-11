@@ -1,22 +1,54 @@
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
+  CustomerServiceOutlined,
   FileTextOutlined,
   HeartOutlined,
   IdcardOutlined,
   PayCircleOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Steps } from 'antd';
-import { useEffect, useState } from 'react';
+import { Alert, Button, Checkbox, Input, Radio, Select, Steps, Tag } from 'antd';
+import { useEffect, useRef, useState } from 'react';
 
-import { ApiError, getInsurancePlan, listProducts, markPlanItemInsured } from './api';
+import {
+  ApiError,
+  cancelOrder,
+  createOrder,
+  getInsurancePlan,
+  listProducts,
+  payOrder,
+} from './api';
+import {
+  buildManualUnderwritingPrefill,
+  buildOrderCreatePayload,
+  createInitialPartyForm,
+  CUSTOMER_DISCLOSURES,
+  HEALTH_DISCLOSURE_QUESTIONS,
+  isStandardCnId18,
+  parseAgeFromBirthDate,
+  parseAgeFromIdNo,
+  RELATION_OPTIONS,
+  syncSelfInsuredFields,
+  validateApplicationPartyForm,
+  type ApplicationPartyForm,
+} from './applicationState';
 import { formatCategoryLabel } from './categoryLabels';
-import type { AuthSession, Product } from './types';
+import { PricingCalculator } from './PricingCalculator';
+import { formatQuoteCurrency } from './pricingState';
+import { formatDateOnly } from './profileState';
+import type {
+  AuthSession,
+  OrderPaymentResult,
+  OrderRecord,
+  PremiumQuote,
+  Product,
+} from './types';
 
 interface ApplicationPageProps {
   session: AuthSession;
   onBack: () => void;
+  onNavigate?: (path: string) => void;
   onSessionExpired: () => void;
 }
 
@@ -36,17 +68,49 @@ const APPLICATION_STEPS = [
   { title: '确认支付', icon: <CheckCircleOutlined /> },
 ];
 
-export function ApplicationPage({ session, onBack, onSessionExpired }: ApplicationPageProps) {
+function makeClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+export function ApplicationPage({
+  session,
+  onBack,
+  onNavigate,
+  onSessionExpired,
+}: ApplicationPageProps) {
   const params = new URLSearchParams(window.location.search);
   const productId = params.get('product_id');
   const planId = params.get('plan_id');
   const itemId = params.get('item_id');
-  const fromProfile = params.get('from') === 'profile';
+  const fromSource = params.get('from');
+  const fromProfile = fromSource === 'profile';
+  const fromHome = fromSource === 'home';
+
   const [currentStep, setCurrentStep] = useState(0);
   const [paying, setPaying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
   const [paid, setPaid] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [manualReviewRequired, setManualReviewRequired] = useState(false);
   const [summary, setSummary] = useState<ApplicationItemSummary | null>(null);
+  const [insuredProfile, setInsuredProfile] = useState<Record<string, unknown> | null>(null);
+  const [quote, setQuote] = useState<PremiumQuote | null>(null);
+
+  const [disclosuresAccepted, setDisclosuresAccepted] = useState(false);
+  const [healthAbnormal, setHealthAbnormal] = useState(false);
+  const [abnormalItems, setAbnormalItems] = useState<string[]>([]);
+  const [healthNote, setHealthNote] = useState('');
+
+  const [partyForm, setPartyForm] = useState<ApplicationPartyForm>(() =>
+    createInitialPartyForm(session.user.displayName),
+  );
+  const [createdOrder, setCreatedOrder] = useState<OrderRecord | null>(null);
+  const [paymentResult, setPaymentResult] = useState<OrderPaymentResult | null>(null);
+  const clientRequestIdRef = useRef<string>(makeClientRequestId());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,6 +124,17 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
             : Promise.resolve(null),
         ]);
         if (controller.signal.aborted) return;
+
+        if (
+          planRaw &&
+          typeof planRaw === 'object' &&
+          planRaw.insured_profile &&
+          typeof planRaw.insured_profile === 'object'
+        ) {
+          setInsuredProfile(planRaw.insured_profile);
+        } else {
+          setInsuredProfile(null);
+        }
 
         const product = products.find((p) => String(p.id) === String(productId));
         const planItems = extractPlanItems(planRaw);
@@ -92,12 +167,78 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
     return () => controller.abort();
   }, [itemId, onSessionExpired, planId, productId, session.accessToken]);
 
+  function handleQuoteChange(nextQuote: PremiumQuote | null) {
+    setQuote(nextQuote);
+    setError(null);
+    if (createdOrder) {
+      setCreatedOrder(null);
+      clientRequestIdRef.current = makeClientRequestId();
+    }
+  }
+
+  function updatePartyForm(patch: Partial<ApplicationPartyForm>) {
+    setPartyForm((prev) => syncSelfInsuredFields({ ...prev, ...patch }));
+    setError(null);
+    setManualReviewRequired(false);
+  }
+
+  function goManualUnderwriting() {
+    const productName = summary?.productName ?? (productId ? `产品 #${productId}` : '目标保险产品');
+    const prefill = buildManualUnderwritingPrefill(productName, abnormalItems, healthNote);
+    onNavigate?.(`/advisor?prefill=${encodeURIComponent(prefill)}`);
+  }
+
+  async function submitUnderwritingAndCreateOrder() {
+    if (!quote || submittingOrder) return;
+    const validationError = validateApplicationPartyForm(
+      partyForm,
+      quote.answers['insured.age'],
+    );
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setSubmittingOrder(true);
+    setError(null);
+    setManualReviewRequired(false);
+    try {
+      const payload = buildOrderCreatePayload({
+        quoteId: quote.id,
+        planId,
+        planItemId: itemId,
+        clientRequestId: clientRequestIdRef.current,
+        disclosuresAccepted,
+        healthAbnormal,
+        abnormalItems,
+        healthNote,
+        form: partyForm,
+      });
+      const order = await createOrder(session.accessToken, payload);
+      setCreatedOrder(order);
+      setCurrentStep(4);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      if (reason instanceof ApiError && reason.code === 'UNDERWRITING_MANUAL_REVIEW_REQUIRED') {
+        setManualReviewRequired(true);
+      }
+      setError(reason instanceof Error ? reason.message : '核保或下单失败，请稍后重试');
+    } finally {
+      setSubmittingOrder(false);
+    }
+  }
+
   async function pay() {
-    if (!planId || !itemId || paying || paid) return;
+    if (!createdOrder || paying || paid) return;
     setPaying(true);
     setError(null);
     try {
-      await markPlanItemInsured(session.accessToken, planId, itemId);
+      const result = await payOrder(session.accessToken, createdOrder.id);
+      setCreatedOrder(result.order);
+      setPaymentResult(result);
       setPaid(true);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
@@ -110,7 +251,44 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
     }
   }
 
-  const isLastStep = currentStep === APPLICATION_STEPS.length - 1;
+  async function cancelAndEditOrder() {
+    if (!createdOrder || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      await cancelOrder(session.accessToken, createdOrder.id);
+      setCreatedOrder(null);
+      clientRequestIdRef.current = makeClientRequestId();
+      setCurrentStep(3);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setError(reason instanceof Error ? reason.message : '取消订单失败，请稍后重试');
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  const backLabel = fromHome ? '返回首页' : fromProfile ? '返回个人中心' : '返回顾问';
+  const effectiveProductId = productId ? Number(productId) : null;
+  const syncedParty = syncSelfInsuredFields(partyForm);
+  const needsManualBirthDate =
+    syncedParty.insuredIdNo.trim().length > 0 && !isStandardCnId18(syncedParty.insuredIdNo);
+  const quotedAge = quote?.answers['insured.age'];
+  const parsedIdAge = isStandardCnId18(syncedParty.insuredIdNo)
+    ? parseAgeFromIdNo(syncedParty.insuredIdNo)
+    : parseAgeFromBirthDate(syncedParty.insuredBirthDate);
+  const idAgeMismatch =
+    parsedIdAge !== null &&
+    typeof quotedAge === 'number' &&
+    Math.abs(parsedIdAge - quotedAge) > 1;
+
+  const orderSnapshot = (createdOrder?.recommendation_snapshot ?? {}) as Record<string, unknown>;
+  const snapHolder = (orderSnapshot.holder ?? {}) as Record<string, unknown>;
+  const snapInsured = (orderSnapshot.insured ?? {}) as Record<string, unknown>;
+  const snapBeneficiary = (orderSnapshot.beneficiary ?? {}) as Record<string, unknown>;
 
   return (
     <div className="application-page">
@@ -122,7 +300,7 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
         <div>
           <span>{session.user.displayName || session.user.username}</span>
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
-            {fromProfile ? '返回个人中心' : '返回顾问'}
+            {backLabel}
           </Button>
         </div>
       </header>
@@ -133,8 +311,12 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
             <span>当前产品{summary?.category ? ` · ${formatCategoryLabel(summary.category)}` : ''}</span>
             <h1>{summary?.productName ?? (productId ? `产品 ID：${productId}` : '未选择产品')}</h1>
             <p>
-              {summary?.insurer ? `${summary.insurer}承保` : '投保以页面流程为主，顾问负责解释条款、填写项和注意事项。'}
-              {summary?.budget ? ` · 年缴参考 ¥${summary.budget}` : ''}
+              {summary?.insurer ? `${summary.insurer}承保` : '按真实试算、告知与核保流程填写投保单。'}
+              {quote
+                ? ` · 当前试算年缴 ${formatQuoteCurrency(quote.total_premium)}`
+                : summary?.budget
+                  ? ` · 年缴参考 ¥${summary.budget}`
+                  : ''}
             </p>
             {summary?.reason ? <p>{summary.reason}</p> : null}
           </div>
@@ -142,49 +324,451 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
 
         <section className="application-flow">
           <Steps current={paid ? APPLICATION_STEPS.length : currentStep} items={APPLICATION_STEPS} />
-          {error ? <Alert showIcon type="error" message={error} /> : null}
-          {paid ? (
+          {error ? (
             <Alert
               showIcon
-              type="success"
-              message="投保成功"
-              description={
-                fromProfile
-                  ? '保单与订单已生成，返回个人中心后可查看最新方案、订单与保单状态。'
-                  : '保单与订单已生成，返回智能顾问或前往个人中心可查看最新保障状态。'
+              type="error"
+              message={error}
+              action={
+                manualReviewRequired && onNavigate ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<CustomerServiceOutlined />}
+                    onClick={goManualUnderwriting}
+                  >
+                    转人工核保复议
+                  </Button>
+                ) : null
               }
             />
+          ) : null}
+
+          {paid ? (
+            <div className="application-step-body">
+              <Alert
+                showIcon
+                type="success"
+                message="投保成功，电子保单已签发"
+                description={
+                  paymentResult
+                    ? `保单号：${paymentResult.policy.policy_number} · 订单号：${paymentResult.order.order_number} · 保障生效日期：${formatDateOnly(paymentResult.policy.effective_at)}`
+                    : fromProfile
+                      ? '保单与订单已生成，返回个人中心后可查看最新方案、订单与保单状态。'
+                      : '保单与订单已生成，返回智能顾问或前往个人中心可查看最新保障状态。'
+                }
+              />
+              {paymentResult ? (
+                <dl className="application-confirm-grid">
+                  <div>
+                    <dt>承保产品</dt>
+                    <dd>{paymentResult.policy.product_name}</dd>
+                  </div>
+                  <div>
+                    <dt>投保单号</dt>
+                    <dd>{paymentResult.policy.application_no ?? '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>被保人</dt>
+                    <dd>{paymentResult.policy.insured_name ?? '本人'}</dd>
+                  </div>
+                  <div>
+                    <dt>证件号（脱敏）</dt>
+                    <dd>{paymentResult.policy.insured_id_no_masked ?? '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>年缴保费</dt>
+                    <dd>{formatQuoteCurrency(paymentResult.policy.premium_amount)}</dd>
+                  </div>
+                  <div>
+                    <dt>到期时间</dt>
+                    <dd>
+                      {paymentResult.policy.expires_at
+                        ? formatDateOnly(paymentResult.policy.expires_at)
+                        : '长期有效'}
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+              <div className="application-actions">
+                <Button onClick={onBack}>{backLabel}</Button>
+                {onNavigate ? (
+                  <Button type="primary" onClick={() => onNavigate('/profile?tab=policies')}>
+                    前往个人中心查看保单
+                  </Button>
+                ) : null}
+              </div>
+            </div>
           ) : (
             <div className="application-step-body">
               <h2>{APPLICATION_STEPS[currentStep].title}</h2>
-              <p>演示版本暂不填写本步骤内容，点击按钮直接进入下一步。</p>
-              {!planId || !itemId ? (
-                <Alert
-                  showIcon
-                  type="warning"
-                  message="缺少方案项信息"
-                  description="当前入口没有携带 plan_id 或 item_id，无法在支付后更新投保状态。请从保险方案产品卡片进入投保流程。"
-                />
+
+              {currentStep === 0 ? (
+                effectiveProductId && Number.isInteger(effectiveProductId) && effectiveProductId > 0 ? (
+                  <PricingCalculator
+                    accessToken={session.accessToken}
+                    productId={effectiveProductId}
+                    insuredProfile={insuredProfile}
+                    quote={quote}
+                    onQuoteChange={handleQuoteChange}
+                    onSessionExpired={onSessionExpired}
+                  />
+                ) : (
+                  <Alert
+                    showIcon
+                    type="warning"
+                    message="未指定有效产品"
+                    description="请从产品首页或保险方案卡片进入投保流程后再进行保费试算。"
+                  />
+                )
               ) : null}
+
+              {currentStep === 1 ? (
+                <div className="application-disclosure-list">
+                  {CUSTOMER_DISCLOSURES.map((item) => (
+                    <div key={item.title} className="application-disclosure-item">
+                      <strong>{item.title}</strong>
+                      <p>{item.detail}</p>
+                    </div>
+                  ))}
+                  <Checkbox
+                    checked={disclosuresAccepted}
+                    onChange={(event) => {
+                      setDisclosuresAccepted(event.target.checked);
+                      setError(null);
+                    }}
+                  >
+                    我已仔细阅读并充分理解以上客户告知、保险条款及演示说明，确认继续投保
+                  </Checkbox>
+                </div>
+              ) : null}
+
+              {currentStep === 2 ? (
+                <div className="application-health-section">
+                  <p>请确认被保人是否存在以下任一情况，请按实际情况如实回答：</p>
+                  <ul className="application-health-questions">
+                    {HEALTH_DISCLOSURE_QUESTIONS.map((q) => (
+                      <li key={q}>{q}</li>
+                    ))}
+                  </ul>
+                  <Radio.Group
+                    value={healthAbnormal}
+                    onChange={(event) => {
+                      const nextAbnormal = Boolean(event.target.value);
+                      setHealthAbnormal(nextAbnormal);
+                      if (!nextAbnormal) {
+                        setAbnormalItems([]);
+                        setHealthNote('');
+                      }
+                      setError(null);
+                      setManualReviewRequired(false);
+                    }}
+                    className="application-health-choice"
+                  >
+                    <Radio value={false}>以上情况均无（符合标准承保条件）</Radio>
+                    <Radio value={true}>存在上述任一情况（部分异常）</Radio>
+                  </Radio.Group>
+
+                  {healthAbnormal ? (
+                    <div className="application-health-abnormal">
+                      <Alert
+                        showIcon
+                        type="warning"
+                        message="健康告知存在异常，暂不支持在线自动标准承保"
+                        description="您可勾选具体异常项并点击下方「转人工核保复议」，系统将携带本次产品与情况跳转智能顾问协助提交人工核保工单。"
+                      />
+                      <Checkbox.Group
+                        value={abnormalItems}
+                        options={HEALTH_DISCLOSURE_QUESTIONS.map((q) => ({ label: q, value: q }))}
+                        onChange={(vals) => setAbnormalItems(vals.map(String))}
+                        className="application-abnormal-checks"
+                      />
+                      <Input.TextArea
+                        value={healthNote}
+                        onChange={(event) => setHealthNote(event.target.value)}
+                        placeholder="补充说明（可选，例如确诊时间、目前复查或控制情况）"
+                        maxLength={300}
+                        autoSize={{ minRows: 2, maxRows: 4 }}
+                      />
+                      {onNavigate ? (
+                        <div>
+                          <Button
+                            type="primary"
+                            icon={<CustomerServiceOutlined />}
+                            onClick={goManualUnderwriting}
+                          >
+                            转人工核保复议
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {currentStep === 3 ? (
+                <div className="application-party-form">
+                  <div className="application-party-block">
+                    <h3>投保人信息</h3>
+                    <div className="pricing-form-grid">
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">投保人姓名 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.holderName}
+                          placeholder="请输入投保人真实姓名"
+                          onChange={(e) => updatePartyForm({ holderName: e.target.value })}
+                        />
+                      </label>
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">投保人证件号 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.holderIdNo}
+                          placeholder="18位身份证号或6-24位证件号"
+                          onChange={(e) => updatePartyForm({ holderIdNo: e.target.value })}
+                        />
+                      </label>
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">投保人手机号 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.holderPhone}
+                          placeholder="请输入11位手机号"
+                          onChange={(e) => updatePartyForm({ holderPhone: e.target.value })}
+                        />
+                      </label>
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">被保人与投保人关系 <span aria-hidden="true">*</span></span>
+                        <Select
+                          value={partyForm.relationToHolder}
+                          options={RELATION_OPTIONS.map((opt) => ({
+                            value: opt.value,
+                            label: opt.label,
+                          }))}
+                          onChange={(next) => updatePartyForm({ relationToHolder: next })}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="application-party-block">
+                    <div className="application-party-block__head">
+                      <h3>被保人信息</h3>
+                      {partyForm.relationToHolder === 'self' ? (
+                        <Tag color="cyan">已自动同步投保人信息</Tag>
+                      ) : null}
+                    </div>
+                    <div className="pricing-form-grid">
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">被保人姓名 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.insuredName}
+                          disabled={partyForm.relationToHolder === 'self'}
+                          placeholder="请输入被保人真实姓名"
+                          onChange={(e) => updatePartyForm({ insuredName: e.target.value })}
+                        />
+                      </label>
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">被保人证件号 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.insuredIdNo}
+                          disabled={partyForm.relationToHolder === 'self'}
+                          placeholder="18位身份证号或6-24位证件号"
+                          onChange={(e) => updatePartyForm({ insuredIdNo: e.target.value })}
+                        />
+                      </label>
+                      <label className="pricing-field">
+                        <span className="pricing-field__label">被保人联系电话 <span aria-hidden="true">*</span></span>
+                        <Input
+                          value={partyForm.insuredPhone}
+                          disabled={partyForm.relationToHolder === 'self'}
+                          placeholder="请输入11位手机号"
+                          onChange={(e) => updatePartyForm({ insuredPhone: e.target.value })}
+                        />
+                      </label>
+                      {needsManualBirthDate ? (
+                        <label className="pricing-field">
+                          <span className="pricing-field__label">被保人出生日期 <span aria-hidden="true">*</span></span>
+                          <Input
+                            type="date"
+                            value={partyForm.insuredBirthDate}
+                            onChange={(e) => updatePartyForm({ insuredBirthDate: e.target.value })}
+                          />
+                          <small className="pricing-field__hint">非 18 位身份证需填写出生日期以核对投保年龄</small>
+                        </label>
+                      ) : null}
+                    </div>
+                    {idAgeMismatch ? (
+                      <Alert
+                        showIcon
+                        type="warning"
+                        message={`被保人实际周岁为 ${parsedIdAge} 周岁，与第 1 步试算年龄（${quotedAge} 周岁）不一致，提交核保时将被拦截`}
+                      />
+                    ) : null}
+                  </div>
+
+                  <div className="application-party-block">
+                    <h3>受益人设置</h3>
+                    <Radio.Group
+                      value={partyForm.beneficiaryType}
+                      onChange={(e) => updatePartyForm({ beneficiaryType: e.target.value })}
+                    >
+                      <Radio value="legal">法定受益人</Radio>
+                      <Radio value="designated">指定受益人</Radio>
+                    </Radio.Group>
+                    {partyForm.beneficiaryType === 'designated' ? (
+                      <div className="pricing-form-grid">
+                        <label className="pricing-field">
+                          <span className="pricing-field__label">受益人姓名 <span aria-hidden="true">*</span></span>
+                          <Input
+                            value={partyForm.beneficiaryName}
+                            placeholder="请输入受益人姓名"
+                            onChange={(e) => updatePartyForm({ beneficiaryName: e.target.value })}
+                          />
+                        </label>
+                        <label className="pricing-field">
+                          <span className="pricing-field__label">与被保人关系 <span aria-hidden="true">*</span></span>
+                          <Input
+                            value={partyForm.beneficiaryRelation}
+                            placeholder="例如：配偶 / 子女 / 父母"
+                            onChange={(e) => updatePartyForm({ beneficiaryRelation: e.target.value })}
+                          />
+                        </label>
+                        <label className="pricing-field">
+                          <span className="pricing-field__label">受益比例（%） <span aria-hidden="true">*</span></span>
+                          <Input
+                            value={partyForm.beneficiaryRatio}
+                            placeholder="1-100"
+                            onChange={(e) => updatePartyForm({ beneficiaryRatio: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {currentStep === 4 && createdOrder ? (
+                <div className="application-checkout-summary">
+                  <Alert
+                    showIcon
+                    type="info"
+                    message="核保已通过，待支付订单已生成"
+                    description="本系统采用模拟收银台推进订单状态机，确认支付后将立即签发电子保单。"
+                  />
+                  <dl className="application-confirm-grid">
+                    <div>
+                      <dt>订单编号</dt>
+                      <dd>{createdOrder.order_number}</dd>
+                    </div>
+                    <div>
+                      <dt>关联报价单</dt>
+                      <dd>{createdOrder.quote_ids[0] ?? quote?.id ?? '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>投保人</dt>
+                      <dd>
+                        {String(snapHolder.name ?? '—')}
+                        {snapHolder.id_no_masked ? `（${String(snapHolder.id_no_masked)}）` : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>被保人</dt>
+                      <dd>
+                        {String(snapInsured.name ?? '—')}
+                        {snapInsured.id_no_masked ? `（${String(snapInsured.id_no_masked)}）` : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>受益人</dt>
+                      <dd>
+                        {snapBeneficiary.type === 'designated'
+                          ? `${String(snapBeneficiary.name ?? '')}（${String(snapBeneficiary.relation ?? '')} · ${String(snapBeneficiary.ratio ?? 100)}%）`
+                          : '法定受益人'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>应付年缴保费</dt>
+                      <dd className="application-checkout-price">
+                        {formatQuoteCurrency(createdOrder.total_premium)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              ) : null}
+
               <div className="application-actions">
-                {currentStep > 0 ? (
-                  <Button onClick={() => setCurrentStep((step) => step - 1)}>上一步</Button>
+                {currentStep > 0 && currentStep < 4 ? (
+                  <Button
+                    onClick={() => {
+                      setError(null);
+                      setManualReviewRequired(false);
+                      setCurrentStep((step) => step - 1);
+                    }}
+                  >
+                    上一步
+                  </Button>
                 ) : null}
-                {isLastStep ? (
+
+                {currentStep === 0 ? (
                   <Button
                     type="primary"
-                    icon={<PayCircleOutlined />}
-                    loading={paying}
-                    disabled={!planId || !itemId}
-                    onClick={() => void pay()}
+                    disabled={!quote || !effectiveProductId}
+                    onClick={() => setCurrentStep(1)}
                   >
-                    支付
-                  </Button>
-                ) : (
-                  <Button type="primary" onClick={() => setCurrentStep((step) => step + 1)}>
                     下一步
                   </Button>
-                )}
+                ) : null}
+
+                {currentStep === 1 ? (
+                  <Button
+                    type="primary"
+                    disabled={!disclosuresAccepted}
+                    onClick={() => setCurrentStep(2)}
+                  >
+                    下一步
+                  </Button>
+                ) : null}
+
+                {currentStep === 2 ? (
+                  <Button
+                    type="primary"
+                    disabled={healthAbnormal}
+                    onClick={() => setCurrentStep(3)}
+                  >
+                    下一步
+                  </Button>
+                ) : null}
+
+                {currentStep === 3 ? (
+                  <Button
+                    type="primary"
+                    loading={submittingOrder}
+                    disabled={!quote}
+                    onClick={() => void submitUnderwritingAndCreateOrder()}
+                  >
+                    提交核保并生成订单
+                  </Button>
+                ) : null}
+
+                {currentStep === 4 ? (
+                  <>
+                    <Button
+                      loading={cancelling}
+                      disabled={paying}
+                      onClick={() => void cancelAndEditOrder()}
+                    >
+                      取消订单并返回修改
+                    </Button>
+                    <Button
+                      type="primary"
+                      icon={<PayCircleOutlined />}
+                      loading={paying}
+                      disabled={!createdOrder}
+                      onClick={() => void pay()}
+                    >
+                      确认模拟支付
+                    </Button>
+                  </>
+                ) : null}
               </div>
             </div>
           )}

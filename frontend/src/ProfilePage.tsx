@@ -43,6 +43,7 @@ import {
 } from './agentTicketState';
 import {
   ApiError,
+  cancelOrder,
   createClaim,
   DEFAULT_PAGE_SIZE,
   deleteInsurancePlan,
@@ -52,6 +53,7 @@ import {
   listOrdersPage,
   listPolicies,
   listPoliciesPage,
+  payOrder,
 } from './api';
 import { DEFAULT_PAGE } from './paginationState';
 import { formatCategoryLabel } from './categoryLabels';
@@ -122,6 +124,9 @@ export function ProfilePage({
   const [error, setError] = useState<string | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
+  const [orderActionError, setOrderActionError] = useState<string | null>(null);
+  const [payingOrderId, setPayingOrderId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [selectedPolicy, setSelectedPolicy] = useState<PolicyRecord | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [claimModalOpen, setClaimModalOpen] = useState(false);
@@ -291,6 +296,54 @@ export function ProfilePage({
       void loadAllAssets();
     } finally {
       setDeletingPlanId((current) => (current === planId ? null : current));
+    }
+  }
+
+  async function handlePayPendingOrder(orderId: string) {
+    if (payingOrderId || cancellingOrderId) return;
+    setPayingOrderId(orderId);
+    setOrderActionError(null);
+    try {
+      const result = await payOrder(accessToken, orderId);
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? result.order : item)),
+      );
+      if (selectedOrder?.id === orderId) {
+        setSelectedOrder(result.order);
+      }
+      await loadAllAssets();
+      switchTab('policies');
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setOrderActionError(reason instanceof Error ? reason.message : '订单支付失败');
+    } finally {
+      setPayingOrderId((current) => (current === orderId ? null : current));
+    }
+  }
+
+  async function handleCancelPendingOrder(orderId: string) {
+    if (payingOrderId || cancellingOrderId) return;
+    setCancellingOrderId(orderId);
+    setOrderActionError(null);
+    try {
+      const cancelled = await cancelOrder(accessToken, orderId);
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? cancelled : item)),
+      );
+      if (selectedOrder?.id === orderId) {
+        setSelectedOrder(cancelled);
+      }
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setOrderActionError(reason instanceof Error ? reason.message : '取消订单失败');
+    } finally {
+      setCancellingOrderId((current) => (current === orderId ? null : current));
     }
   }
 
@@ -542,58 +595,101 @@ export function ProfilePage({
                 ),
                 children: loading ? (
                   <div className="chat-loading"><Spin /></div>
-                ) : orders.length === 0 ? (
-                  <Empty description="暂无订单记录，完成投保支付后将自动生成订单" />
                 ) : (
-                  <div className="profile-list">
-                    {orders.map((order) => (
-                      <article className="profile-card" key={order.id}>
-                        <div className="profile-card__top">
-                          <div>
-                            <div className="profile-card__title">
-                              <strong>订单号：{order.order_number}</strong>
-                              <Tag color={orderStatusColor(order.status)}>
-                                {orderStatusLabel(order.status)}
-                              </Tag>
-                            </div>
-                            <p className="profile-card__sub">
-                              下单时间：{formatAgentTicketTime(order.created_at)}
-                              {order.confirmation_id ? ` · 确认号：${order.confirmation_id}` : ''}
-                            </p>
-                          </div>
-                          <div className="profile-card__ops">
-                            <Button
-                              size="small"
-                              type="primary"
-                              ghost
-                              onClick={() => setSelectedOrder(order)}
-                            >
-                              查看详情
-                            </Button>
-                          </div>
-                        </div>
-                        <div className="profile-order-items">
-                          {order.items.length > 0 ? (
-                            order.items.map((item, idx) => (
-                              <div className="profile-order-item" key={`${order.id}-${idx}`}>
-                                <span>
-                                  {String(item.product_name ?? `产品 #${item.product_id ?? idx + 1}`)}
-                                  {item.insurer ? ` · ${String(item.insurer)}` : ''}
-                                </span>
-                                <strong>{formatMoney(item.premium_amount as string | number | null)}</strong>
+                  <>
+                    {orderActionError ? (
+                      <Alert
+                        className="saved-plan-alert"
+                        type="error"
+                        showIcon
+                        message={orderActionError}
+                      />
+                    ) : null}
+                    {orders.length === 0 ? (
+                      <Empty description="暂无订单记录，完成投保支付后将自动生成订单" />
+                    ) : (
+                      <div className="profile-list">
+                        {orders.map((order) => {
+                          const isPendingPayment = order.status.toLowerCase() === 'pending_payment';
+                          return (
+                          <article className="profile-card" key={order.id}>
+                            <div className="profile-card__top">
+                              <div>
+                                <div className="profile-card__title">
+                                  <strong>订单号：{order.order_number}</strong>
+                                  <Tag color={orderStatusColor(order.status)}>
+                                    {orderStatusLabel(order.status)}
+                                  </Tag>
+                                </div>
+                                <p className="profile-card__sub">
+                                  下单时间：{formatAgentTicketTime(order.created_at)}
+                                  {order.confirmation_id ? ` · 确认号：${order.confirmation_id}` : ''}
+                                </p>
                               </div>
-                            ))
-                          ) : (
-                            <span className="profile-muted">无商品明细</span>
-                          )}
-                        </div>
-                        <div className="profile-card__footer">
-                          <span>订单总保费</span>
-                          <strong>{formatMoney(order.total_premium)}</strong>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
+                              <div className="profile-card__ops">
+                                {isPendingPayment ? (
+                                  <>
+                                    <Popconfirm
+                                      title="取消待支付订单"
+                                      description="确认取消这笔订单吗？取消后可重新试算与投保。"
+                                      okText="确认取消"
+                                      cancelText="暂不"
+                                      onConfirm={() => void handleCancelPendingOrder(order.id)}
+                                    >
+                                      <Button
+                                        size="small"
+                                        loading={cancellingOrderId === order.id}
+                                        disabled={payingOrderId === order.id}
+                                      >
+                                        取消订单
+                                      </Button>
+                                    </Popconfirm>
+                                    <Button
+                                      size="small"
+                                      type="primary"
+                                      loading={payingOrderId === order.id}
+                                      disabled={cancellingOrderId === order.id}
+                                      onClick={() => void handlePayPendingOrder(order.id)}
+                                    >
+                                      模拟支付
+                                    </Button>
+                                  </>
+                                ) : null}
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  ghost
+                                  onClick={() => setSelectedOrder(order)}
+                                >
+                                  查看详情
+                                </Button>
+                              </div>
+                            </div>
+                            <div className="profile-order-items">
+                              {order.items.length > 0 ? (
+                                order.items.map((item, idx) => (
+                                  <div className="profile-order-item" key={`${order.id}-${idx}`}>
+                                    <span>
+                                      {String(item.product_name ?? `产品 #${item.product_id ?? idx + 1}`)}
+                                      {item.insurer ? ` · ${String(item.insurer)}` : ''}
+                                    </span>
+                                    <strong>{formatMoney(item.premium_amount as string | number | null)}</strong>
+                                  </div>
+                                ))
+                              ) : (
+                                <span className="profile-muted">无商品明细</span>
+                              )}
+                            </div>
+                            <div className="profile-card__footer">
+                              <span>订单总保费</span>
+                              <strong>{formatMoney(order.total_premium)}</strong>
+                            </div>
+                          </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 ),
               },
               {
@@ -994,6 +1090,16 @@ export function ProfilePage({
                 <dt>出单时间</dt>
                 <dd>{formatAgentTicketTime(selectedPolicy.issued_at)}</dd>
               </div>
+              <div>
+                <dt>受益人</dt>
+                <dd>
+                  {selectedPolicy.beneficiary
+                    ? selectedPolicy.beneficiary.type === 'designated'
+                      ? `${String(selectedPolicy.beneficiary.name ?? '指定受益人')}（${String(selectedPolicy.beneficiary.relation ?? '')} · ${String(selectedPolicy.beneficiary.ratio ?? 100)}%）`
+                      : String(selectedPolicy.beneficiary.label ?? '法定受益人')
+                    : '法定受益人'}
+                </dd>
+              </div>
             </dl>
             {(() => {
               const profileEntries = extractInsuredProfileEntries(selectedPolicy.policy_snapshot);
@@ -1065,6 +1171,12 @@ export function ProfilePage({
                 <dt>更新时间</dt>
                 <dd>{formatAgentTicketTime(selectedOrder.updated_at)}</dd>
               </div>
+              {selectedOrder.quote_ids.length > 0 ? (
+                <div className="profile-kv__wide">
+                  <dt>关联试算单</dt>
+                  <dd>{selectedOrder.quote_ids.join('、')}</dd>
+                </div>
+              ) : null}
             </dl>
             <div className="profile-detail__block">
               <h4>投保产品明细</h4>

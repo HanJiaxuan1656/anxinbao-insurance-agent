@@ -5,7 +5,8 @@ from app.agents.schemas import InsuranceAgentContext
 from app.agents.middleware import load_profile_on_first_turn
 from app.core.config import settings
 from app.agents.tools import (
-    delete_insurance_plan, find_insurance_plan, find_personal_profile, query_candidate_products,
+    calculate_premium_quote, delete_insurance_plan, find_insurance_plan,
+    find_personal_profile, get_product_pricing_schema, query_candidate_products,
     query_product_clause, save_insurance_plan,
 )
 from app.core.logging import get_logger
@@ -25,6 +26,8 @@ SYSTEM_PROMPT = """
   （4）生成方案：只有当用户明确要落地方案（如"生成方案""保存方案""就按这个方案来""确定这几款"，或对本轮追问回答"要/需要"）时，才调用 save_insurance_plan。items 取自前面已确认的产品，每项填 product_id、product_name、category、recommendation_reason（选择理由）、annual_premium_budget；plan_name、insured_profile、summary 按已掌握的信息填写。该工具不立即写库，系统展示方案供用户确认，确认后才保存。生成草稿后只简短说明已提交确认，不重复方案内容。
 - 用户只是咨询、比较或了解产品时，始终按阶段（2）（3）用文字回答，不得生成方案草稿。判断不清是要继续咨询还是要落地方案时，先按文字推荐或追问一句，不要擅自建草稿。
 - 用户对已生成的方案选择"继续调整"并给出原因时，按阶段（3）重新查询并用文字给出调整后的推荐；不要沿用上一版被拒绝的方案，也不要只回复计划性文字而不实际发起工具调用。
+- 当用户提供具体被保人条件（如年龄、性别、是否有社保、职业类别、保额、缴费年限等）询问具体保费价格，或需要在推荐方案中给出贴合画像的保费估算时，先调用 get_product_pricing_schema 确认该产品所需的参数键名与可选范围，信息齐全后调用 calculate_premium_quote 获取试算年缴保费；若缺少必要试算参数，先简要追问或明确说明试算所用的默认假设。
+- 调用 calculate_premium_quote 后，必须以工具返回的 total_premium、pricing_mode 与 breakdown 为准如实回复，禁止编造保费数字；若后续生成正式方案，优先将试算年缴保费填入对应方案项的 annual_premium_budget。
 - 回答保险产品的条款问题时，必须先调用query_product_clause查询对应产品的保险条款，再根据检索结果回答。回答中的每个事实陈述必须紧跟[source_id]的引用标记。例如：这款产品的等待期为180天。[ref-001]
 - 每一轮条款问题都必须在当前轮次重新调用query_product_clause，即使之前轮次已经查询过同一产品或同一条款。禁止直接引用对话历史里旧的工具检索结果，禁止复用旧轮次的[ref-xxx]编号。回答中出现的每个引用标记，都必须来自本轮query_product_clause的检索结果。
 - 向用户说明调用的工具时，只列出本轮真实调用过的工具，不得声称调用了未调用的工具。
@@ -53,7 +56,8 @@ def init_insurance_advisor(
     agent = create_agent(
         model=model,
         tools=[
-            query_candidate_products, save_insurance_plan, find_insurance_plan, find_personal_profile,
+            query_candidate_products, get_product_pricing_schema, calculate_premium_quote,
+            save_insurance_plan, find_insurance_plan, find_personal_profile,
             delete_insurance_plan, query_product_clause,
         ],
         system_prompt=SYSTEM_PROMPT,

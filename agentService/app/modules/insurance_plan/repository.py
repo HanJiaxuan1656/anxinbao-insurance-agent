@@ -411,6 +411,22 @@ class InsurancePlanRepository:
             ).all()
             if order.idempotency_key
         }
+        # 新投保下单流程创建了以 quote/checkout 为幂等键的订单；
+        # 识别已关联到有效订单 items[*].plan_item_id 的记录，避免回查时重复补单。
+        user_orders = (
+            await self.session.scalars(
+                select(Order).where(
+                    Order.user_id == user_id,
+                    Order.status != "cancelled",
+                )
+            )
+        ).all()
+        orders_by_plan_item: dict[str, Order] = {}
+        for user_order in user_orders:
+            for item_entry in (user_order.items or []):
+                if isinstance(item_entry, dict) and item_entry.get("plan_item_id"):
+                    orders_by_plan_item[str(item_entry["plan_item_id"])] = user_order
+
         existing_policies = {
             policy.application_no: policy
             for policy in (
@@ -425,7 +441,7 @@ class InsurancePlanRepository:
         for plan_orm, item_orm, product in rows:
             key = f"plan-item:{plan_orm.id}:{item_orm.id}"
             app_no = f"APP-{item_orm.id.hex[:16].upper()}"
-            existing_order = existing_orders.get(key)
+            existing_order = existing_orders.get(key) or orders_by_plan_item.get(str(item_orm.id))
             existing_policy = existing_policies.get(app_no)
             if existing_order is not None and existing_policy is not None:
                 changed_count += self._sync_policy_insured_snapshot(

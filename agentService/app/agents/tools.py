@@ -27,9 +27,16 @@ from app.modules.insurance_plan.schemas import (
 )
 from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.policy.service import PolicyService
+from app.modules.pricing.exceptions import (
+    InvalidPricingParamsError,
+    ProductNotQuotableError,
+)
+from app.modules.pricing.schemas import QuoteCreate
+from app.modules.pricing.service import PricingService
 from app.modules.product.schemas import CandidateCategories, CandidateLimit, PremiumThreshold
 
 ClauseTopK = Annotated[int, Field(ge=1, le=10)]
+PositiveProductId = Annotated[int, Field(gt=0)]
 
 
 def emit_additional_info(data: dict[str, Any]) -> None:
@@ -70,6 +77,47 @@ async def query_candidate_products(
         )
         # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
         return jsonable_encoder(products)
+
+
+@tool
+async def get_product_pricing_schema(
+    product_id: PositiveProductId,
+) -> dict[str, Any]:
+    """查询指定保险产品的动态保费试算参数定义、可选计划及字段取值范围。
+
+    在为用户做精确保费试算前调用本工具，确认需要提供的参数键名（如 plan_code、insured.age 等）和合法选项。
+    """
+    async with AsyncSessionFactory() as session:
+        service = PricingService(session)
+        try:
+            schema = await service.get_pricing_schema(product_id)
+        except ProductNotQuotableError as exc:
+            return {"error": True, "code": exc.code, "message": exc.message}
+    return jsonable_encoder(schema)
+
+
+@tool
+async def calculate_premium_quote(
+    product_id: PositiveProductId,
+    answers: dict[str, Any],
+    runtime: ToolRuntime[InsuranceAgentContext],
+) -> dict[str, Any]:
+    """根据产品与用户条件实时计算年缴保费并生成试算单。
+
+    Args:
+        product_id: 保险产品 ID。
+        answers: 按 get_product_pricing_schema 返回的 fields[*].key 填写的试算参数字典。
+    """
+    async with AsyncSessionFactory() as session:
+        service = PricingService(session)
+        try:
+            quote = await service.create_quote(
+                user_id=runtime.context.user_id,
+                data=QuoteCreate(product_id=product_id, answers=answers),
+            )
+        except (ProductNotQuotableError, InvalidPricingParamsError) as exc:
+            return {"error": True, "code": exc.code, "message": exc.message}
+    return jsonable_encoder(quote)
 
 @tool
 async def save_insurance_plan(
@@ -378,7 +426,8 @@ def _validation_error_message(error: ValidationError) -> str:
 
 
 for _tool in (
-    query_candidate_products, save_insurance_plan, save_handoff_draft,
+    query_candidate_products, get_product_pricing_schema, calculate_premium_quote,
+    save_insurance_plan, save_handoff_draft,
     find_insurance_plan, find_personal_profile,
     delete_insurance_plan, query_product_clause,
 ):

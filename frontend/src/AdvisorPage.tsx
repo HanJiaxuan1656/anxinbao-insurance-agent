@@ -260,6 +260,17 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const prefill = params.get('prefill');
+    if (prefill && prefill.trim()) {
+      setInput(prefill.trim());
+      params.delete('prefill');
+      const query = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        query ? `${window.location.pathname}?${query}` : window.location.pathname,
+      );
+    }
     if (params.get('drawer') !== 'plans') return;
 
     setPlansDrawerOpen(true);

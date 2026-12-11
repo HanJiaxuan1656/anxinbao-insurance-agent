@@ -22,10 +22,14 @@ import type {
   InsuranceCategory,
   InsurancePlan,
   InterruptAction,
+  OrderCreatePayload,
+  OrderPaymentResult,
   OrderRecord,
   PageResult,
   PaginationParams,
   PolicyRecord,
+  PremiumQuote,
+  PricingSchema,
   Product,
   UserSummary,
 } from './types';
@@ -246,6 +250,38 @@ export function getOrder(
     `/orders/${encodeURIComponent(orderId)}`,
     accessToken,
     { signal },
+  );
+}
+
+export function createOrder(
+  accessToken: string,
+  payload: OrderCreatePayload,
+): Promise<OrderRecord> {
+  return authorizedRequest<OrderRecord>('/orders', accessToken, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function payOrder(
+  accessToken: string,
+  orderId: string,
+): Promise<OrderPaymentResult> {
+  return authorizedRequest<OrderPaymentResult>(
+    `/orders/${encodeURIComponent(orderId)}/pay`,
+    accessToken,
+    { method: 'POST' },
+  );
+}
+
+export function cancelOrder(
+  accessToken: string,
+  orderId: string,
+): Promise<OrderRecord> {
+  return authorizedRequest<OrderRecord>(
+    `/orders/${encodeURIComponent(orderId)}/cancel`,
+    accessToken,
+    { method: 'POST' },
   );
 }
 
@@ -603,6 +639,48 @@ export function listProductsPage(
   const params = new URLSearchParams(paginationQuery(pagination));
   if (category !== 'all') params.set('category', category);
   return request<PageResult<Product>>(`/products/page?${params.toString()}`, { signal });
+}
+
+export function getProductPricingSchema(
+  productId: number | string,
+  scenario = 'premium_by_coverage',
+  signal?: AbortSignal,
+): Promise<PricingSchema> {
+  const params = new URLSearchParams({ scenario });
+  return request<PricingSchema>(
+    `/products/${encodeURIComponent(String(productId))}/pricing-schema?${params.toString()}`,
+    { signal },
+  );
+}
+
+export function createPremiumQuote(
+  accessToken: string,
+  payload: {
+    product_id: number;
+    scenario?: string;
+    answers: Record<string, unknown>;
+  },
+): Promise<PremiumQuote> {
+  return authorizedRequest<PremiumQuote>('/quotes', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      scenario: payload.scenario ?? 'premium_by_coverage',
+      product_id: payload.product_id,
+      answers: payload.answers,
+    }),
+  });
+}
+
+export function getPremiumQuote(
+  accessToken: string,
+  quoteId: string,
+  signal?: AbortSignal,
+): Promise<PremiumQuote> {
+  return authorizedRequest<PremiumQuote>(
+    `/quotes/${encodeURIComponent(quoteId)}`,
+    accessToken,
+    { signal },
+  );
 }
 
 export function listInsurancePlansPage(
