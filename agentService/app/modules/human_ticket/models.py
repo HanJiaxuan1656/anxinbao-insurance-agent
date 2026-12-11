@@ -1,6 +1,7 @@
+from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, String, Text, Uuid, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, String, Text, Uuid, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin, UpdateAtMixin
@@ -31,6 +32,8 @@ class HumanHandoffTicket(Base, CreateAtMixin, UpdateAtMixin):
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="open", server_default="open"
     )
+    handler_note: Mapped[str | None] = mapped_column(Text)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     def __repr__(self) -> str:
         """Avoid putting raw contact or policy values into application logs."""

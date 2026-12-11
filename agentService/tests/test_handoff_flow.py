@@ -6,12 +6,13 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from app.agents import orchestrator
+from app.agents import human_handoff, orchestrator
 from app.modules.chat import service as chat_service
 from app.modules.human_ticket.schemas import (
     format_handoff_validation_error,
@@ -369,6 +370,118 @@ class HandoffReasonPerspectiveTests(unittest.TestCase):
         for model in (HandoffTicketDraft, HandoffTicketCreate):
             description = model.model_fields["reason"].description or ""
             self.assertIn("第一人称", description)
+
+
+class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
+    """转人工子图消息清洗、工具轮次熔断与图运行测试。"""
+
+    def test_dialogue_filter_keeps_prior_plain_text_and_current_turn_tools(self):
+        messages = [
+            HumanMessage(content="想了解百万医疗险"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "query_candidate_products", "args": {}, "id": "old-1"}],
+            ),
+            ToolMessage(content="[]", tool_call_id="old-1", name="query_candidate_products"),
+            HumanMessage(content="内部纠偏", additional_kwargs={"internal_instruction": True}),
+            AIMessage(content="为您找到众安尊享e生。"),
+            HumanMessage(content="我想转人工，张三，13800138000"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "find_personal_profile", "args": {}, "id": "cur-1"}],
+            ),
+            ToolMessage(content='{"has_profile": false}', tool_call_id="cur-1", name="find_personal_profile"),
+        ]
+        filtered = human_handoff._handoff_dialogue_messages(messages)
+        self.assertEqual(
+            [type(m).__name__ for m in filtered],
+            ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage", "ToolMessage"],
+        )
+        self.assertEqual(filtered[0].content, "想了解百万医疗险")
+        self.assertEqual(filtered[1].content, "为您找到众安尊享e生。")
+        self.assertEqual(filtered[2].content, "我想转人工，张三，13800138000")
+
+    async def test_collect_handoff_stops_after_max_tool_rounds(self):
+        class FakeModel:
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                self.calls += 1
+                yield AIMessageChunk(content="不应再调用")
+
+        fake_model = FakeModel()
+        with patch.object(human_handoff, "build_chat_model", return_value=fake_model):
+            agent = human_handoff.HumanHandoffAgent()
+
+        repeated_tools = []
+        for idx in range(human_handoff.MAX_HANDOFF_TOOL_ROUNDS):
+            repeated_tools.append(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "save_handoff_draft", "args": {}, "id": f"tc-{idx}"}],
+                )
+            )
+            repeated_tools.append(
+                ToolMessage(content="无效", tool_call_id=f"tc-{idx}", name="save_handoff_draft")
+            )
+
+        result = await agent.collect_handoff(
+            {
+                "messages": [
+                    HumanMessage(content="转人工"),
+                    *repeated_tools,
+                ]
+            }
+        )
+        self.assertEqual(fake_model.calls, 0)
+        self.assertFalse(result["messages"][0].tool_calls)
+        self.assertIn("有效联系电话", result["messages"][0].text)
+
+    async def test_subgraph_executes_save_handoff_draft_and_exits(self):
+        class FakeModel:
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "save_handoff_draft",
+                            "args": (
+                                '{"ticket": {"category": "理赔咨询", "reason": "我想查理赔进度", '
+                                '"contact_name": "张三", "contact_phone": "13800138000"}}'
+                            ),
+                            "id": "tc-save-1",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        with patch.object(human_handoff, "build_chat_model", return_value=FakeModel()):
+            builder = human_handoff.HumanHandoffAgent()
+            # 用内存 checkpointer 模拟父图编译
+            from langgraph.graph import START, StateGraph
+            from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+
+            subgraph = builder.build()
+            parent = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+            parent.add_node("human_handoff", subgraph)
+            parent.add_edge(START, "human_handoff")
+            parent.add_edge("human_handoff", END)
+            graph = parent.compile(checkpointer=InMemorySaver())
+
+        output = await graph.ainvoke(
+            {"messages": [HumanMessage(content="帮我转人工，张三，13800138000，我想查理赔进度")]},
+            {"configurable": {"thread_id": str(uuid4())}},
+            context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
+        )
+        self.assertEqual(output["pending_handoff"]["contact_name"], "张三")
+        self.assertEqual(output["pending_handoff"]["contact_phone"], "13800138000")
 
 
 if __name__ == "__main__":

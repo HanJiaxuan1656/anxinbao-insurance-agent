@@ -81,6 +81,7 @@ app.add_middleware(
 from app.modules.product.router import router as product_router
 from app.modules.insurance_plan.router import router as insurance_plan_router
 from app.modules.human_ticket.router import router as human_ticket_router
+from app.modules.human_ticket.agent_router import router as agent_ticket_router
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.security import get_jwt_secret
 
@@ -105,6 +106,7 @@ app.include_router(insurance_plan_router)
 app.include_router(chat_thread_router)
 app.include_router(chat_router)
 app.include_router(human_ticket_router)
+app.include_router(agent_ticket_router)
 
 @app.get("/health", summary="健康检测接口")
 async def health_check() -> dict[str, str]:

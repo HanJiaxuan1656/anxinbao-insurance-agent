@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -5,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ApplicationError
 
+from .agent_schemas import AgentTicketRead, AgentTicketUpdate
 from .repository import HumanTicketRepository
 from .schemas import HandoffTicketCreate, HandoffTicketRead
 
@@ -19,6 +21,12 @@ class HumanTicketConflictError(ApplicationError):
     status_code = 409
     code = "HUMAN_TICKET_CONFLICT"
     message = "该会话草稿已绑定其他用户的人工服务工单"
+
+
+class AgentTicketNotFoundError(ApplicationError):
+    status_code = 404
+    code = "AGENT_TICKET_NOT_FOUND"
+    message = "人工服务工单不存在"
 
 
 class HumanTicketService:
@@ -71,3 +79,28 @@ class HumanTicketService:
         if ticket is None:
             raise HumanTicketNotFoundError
         return HandoffTicketRead.from_ticket(ticket)
+
+    async def list_all_tickets(
+        self, status: str | None = None
+    ) -> list[AgentTicketRead]:
+        """客服侧全量列表：不带 user_id 过滤，返回未脱敏视图。"""
+        tickets = await self.repository.list_all(status)
+        return [AgentTicketRead.from_ticket(ticket) for ticket in tickets]
+
+    async def update_ticket(
+        self, ticket_id: UUID, data: AgentTicketUpdate
+    ) -> AgentTicketRead:
+        ticket = await self.repository.find_any(ticket_id)
+        if ticket is None:
+            raise AgentTicketNotFoundError
+        ticket.status = data.status
+        ticket.handler_note = data.handler_note
+        ticket.handled_at = datetime.now(timezone.utc)
+        try:
+            await self.session.flush()
+            await self.session.refresh(ticket)
+            await self.session.commit()
+        except BaseException:
+            await self.session.rollback()
+            raise
+        return AgentTicketRead.from_ticket(ticket)

@@ -18,6 +18,7 @@ pytest_cache/
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*

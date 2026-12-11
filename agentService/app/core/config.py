@@ -115,6 +115,12 @@ class AuthSettings(EnvSettings):
     )
 
 
+class AgentSettings(EnvSettings):
+    """客服工作台配置：仅靠共享密钥访问，不接入登录体系。"""
+
+    ticket_key: str | None = Field(alias="AGENT_TICKET_KEY", default=None)
+
+
 class RAGSettings(EnvSettings):
     """RAG相关配置"""
     mineru_token: str = Field(alias="MINERU_TOKEN")
@@ -139,6 +145,7 @@ class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    agent: AgentSettings = Field(default_factory=AgentSettings)
     dashscope: DashScopeSettings = Field(default_factory=DashScopeSettings)  
     llm: LLMSettings = Field(default_factory=LLMSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

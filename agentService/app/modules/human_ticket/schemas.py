@@ -173,6 +173,8 @@ class HandoffTicketRead(BaseModel):
     policy_no: str | None
     preferred_time: str | None
     status: str
+    handler_note: str | None = None
+    handled_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
@@ -190,6 +192,8 @@ class HandoffTicketRead(BaseModel):
             policy_no=mask_policy_no(ticket.policy_no),
             preferred_time=ticket.preferred_time,
             status=ticket.status,
+            handler_note=getattr(ticket, "handler_note", None),
+            handled_at=getattr(ticket, "handled_at", None),
             created_at=ticket.created_at or now,
             updated_at=ticket.updated_at or now,
         )

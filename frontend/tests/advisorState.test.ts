@@ -9,8 +9,10 @@ import {
   HANDOFF_CATEGORIES,
   buildDecisionSubmission,
   getVisiblePendingInterrupt,
+  handoffCategoryOptions,
   isHandoffInterrupt,
   normalizeHandoffDraftForm,
+  parseSseErrorPayload,
   rollbackFailedDecision,
   shouldAcceptHistoryResult,
   validateHandoffDraftForm,
@@ -195,6 +197,8 @@ test('转人工中断可被识别，方案中断不会被误判', () => {
   assert.equal(isHandoffInterrupt(samplePending('thread-A').interrupt), false);
   assert.equal(HANDOFF_CATEGORIES.length, 6);
   assert.ok(HANDOFF_CATEGORIES.includes('理赔咨询'));
+  assert.deepEqual(handoffCategoryOptions('理赔咨询'), [...HANDOFF_CATEGORIES]);
+  assert.deepEqual(handoffCategoryOptions('退保咨询'), ['退保咨询', ...HANDOFF_CATEGORIES]);
 });
 
 test('工单表单规范化去掉首尾空白并把空可选项转为 null', () => {
@@ -246,4 +250,32 @@ test('转人工决策：approve 携带规范化 payload，discard 不带 payload
   const discarded = buildDecisionSubmission('discard', pending, undefined, payload);
   assert.deepEqual(discarded.decision, { action: 'discard', draft_id: 'draft-h1' });
   assert.equal(discarded.userText, '暂不提交人工服务工单');
+});
+
+test('SSE error 事件解析透传合法 4xx/5xx 状态码，非法或缺失时回退 500', () => {
+  assert.deepEqual(
+    parseSseErrorPayload(
+      JSON.stringify({
+        status: 409,
+        code: 'STALE_INTERRUPT_DRAFT',
+        message: '确认信息已更新',
+      }),
+    ),
+    {
+      status: 409,
+      code: 'STALE_INTERRUPT_DRAFT',
+      message: '确认信息已更新',
+    },
+  );
+  assert.deepEqual(
+    parseSseErrorPayload(
+      JSON.stringify({ status: 200, code: 'WEIRD', message: '异常' }),
+    ),
+    { status: 500, code: 'WEIRD', message: '异常' },
+  );
+  assert.deepEqual(parseSseErrorPayload('plain failure'), {
+    status: 500,
+    code: undefined,
+    message: 'plain failure',
+  });
 });

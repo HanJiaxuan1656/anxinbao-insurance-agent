@@ -19,9 +19,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
-  HANDOFF_CATEGORIES,
   buildDecisionSubmission,
   getVisiblePendingInterrupt,
+  handoffCategoryOptions,
   isHandoffInterrupt,
   normalizeHandoffDraftForm,
   removeTrailingEmptyAssistant,
@@ -29,6 +29,11 @@ import {
   shouldAcceptHistoryResult,
   validateHandoffDraftForm,
 } from './advisorState';
+import {
+  agentTicketStatusColor,
+  agentTicketStatusLabel,
+  formatAgentTicketTime,
+} from './agentTicketState';
 import {
   ApiError,
   createChatThread,
@@ -811,15 +816,15 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
             <div className="ticket-item" key={ticket.id}>
               <div className="ticket-item__top">
                 <strong>{ticket.category}</strong>
-                <Tag color={ticketStatusColor(ticket.status)}>
-                  {ticketStatusLabel(ticket.status)}
+                <Tag color={agentTicketStatusColor(ticket.status)}>
+                  {agentTicketStatusLabel(ticket.status)}
                 </Tag>
               </div>
               <p>{ticket.reason}</p>
               <dl>
                 <div>
                   <dt>工单编号</dt>
-                  <dd>{ticket.id.slice(0, 8)}</dd>
+                  <dd title={ticket.id}>{ticket.id.slice(0, 8)}</dd>
                 </div>
                 <div>
                   <dt>提交时间</dt>
@@ -849,6 +854,18 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
                     <dd>{ticket.preferred_time}</dd>
                   </div>
                 ) : null}
+                {ticket.handled_at ? (
+                  <div>
+                    <dt>最近处理时间</dt>
+                    <dd>{formatAgentTicketTime(ticket.handled_at)}</dd>
+                  </div>
+                ) : null}
+                {ticket.handler_note ? (
+                  <div className="ticket-item__wide">
+                    <dt>客服处理说明</dt>
+                    <dd>{ticket.handler_note}</dd>
+                  </div>
+                ) : null}
               </dl>
               <small>手机号与保单号在接口返回时已脱敏</small>
             </div>
@@ -866,24 +883,6 @@ interface HandoffConfirmCardProps {
   onDiscard: () => void;
 }
 
-const TICKET_STATUS_LABELS: Record<string, string> = {
-  open: '待受理',
-  in_progress: '处理中',
-  resolved: '已解决',
-  closed: '已关闭',
-};
-
-function ticketStatusLabel(status: string): string {
-  return TICKET_STATUS_LABELS[status] ?? status;
-}
-
-function ticketStatusColor(status: string): string {
-  if (status === 'resolved') return 'green';
-  if (status === 'in_progress') return 'blue';
-  if (status === 'closed') return 'default';
-  return 'gold';
-}
-
 function HandoffConfirmCard({
   interrupt,
   loading,
@@ -894,6 +893,10 @@ function HandoffConfirmCard({
     normalizeHandoffDraftForm(interrupt.ticket),
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const categoryOptions = useMemo(
+    () => handoffCategoryOptions(draft.category),
+    [draft.category],
+  );
 
   function update<K extends keyof HandoffTicketDraft>(
     field: K,
@@ -929,7 +932,7 @@ function HandoffConfirmCard({
           <span>咨询类型</span>
           <Select
             value={draft.category}
-            options={HANDOFF_CATEGORIES.map((category) => ({
+            options={categoryOptions.map((category) => ({
               value: category,
               label: category,
             }))}

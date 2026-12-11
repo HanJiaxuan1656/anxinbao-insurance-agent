@@ -41,6 +41,7 @@ class HumanTicketRepository:
         )
         self.session.add(ticket)
         await self.session.flush()
+        await self.session.refresh(ticket)
         return ticket
 
     async def list_by_user(self, user_id: int) -> list[HumanHandoffTicket]:
@@ -61,5 +62,26 @@ class HumanTicketRepository:
             select(HumanHandoffTicket).where(
                 HumanHandoffTicket.id == ticket_id,
                 HumanHandoffTicket.user_id == user_id,
+            )
+        )
+
+    async def list_all(
+        self, status: str | None = None
+    ) -> list[HumanHandoffTicket]:
+        """客服侧查询：不带 user_id 过滤，可按状态筛选。"""
+        statement = select(HumanHandoffTicket)
+        if status is not None:
+            statement = statement.where(HumanHandoffTicket.status == status)
+        statement = statement.order_by(
+            HumanHandoffTicket.created_at.desc(),
+            HumanHandoffTicket.id.desc(),
+        )
+        result = await self.session.scalars(statement)
+        return list(result.all())
+
+    async def find_any(self, ticket_id: UUID) -> HumanHandoffTicket | None:
+        return await self.session.scalar(
+            select(HumanHandoffTicket).where(
+                HumanHandoffTicket.id == ticket_id
             )
         )

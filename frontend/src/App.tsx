@@ -12,6 +12,9 @@ const AdvisorPage = lazy(() =>
 const ApplicationPage = lazy(() =>
   import('./ApplicationPage').then((module) => ({ default: module.ApplicationPage })),
 );
+const AgentTicketPage = lazy(() =>
+  import('./AgentTicketPage').then((module) => ({ default: module.AgentTicketPage })),
+);
 
 function navigate(path: string) {
   window.history.pushState({}, '', path);
@@ -83,6 +86,15 @@ export default function App() {
       <Spin />
     </div>
   );
+
+  // 独立客服工作台：仅凭 URL 进入，商城页不放置任何入口，也不依赖登录态。
+  if (path === '/agent/tickets') {
+    return (
+      <Suspense fallback={pageFallback}>
+        <AgentTicketPage />
+      </Suspense>
+    );
+  }
 
   if (path === '/advisor' && session) {
     return (

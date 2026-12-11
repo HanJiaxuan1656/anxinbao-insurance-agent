@@ -91,9 +91,41 @@ export interface HumanTicket {
   contact_phone: string | null;
   policy_no: string | null;
   preferred_time: string | null;
-  status: 'open' | 'in_progress' | 'resolved' | 'closed' | string;
+  status: AgentTicketStatus | string;
+  handler_note?: string | null;
+  handled_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type AgentTicketStatus =
+  | 'open'
+  | 'in_progress'
+  | 'unreachable'
+  | 'escalated'
+  | 'resolved'
+  | 'closed';
+
+export interface AgentTicket {
+  id: string;
+  thread_id: string;
+  user_id: number;
+  category: string;
+  reason: string;
+  contact_name: string | null;
+  contact_phone: string | null;
+  policy_no: string | null;
+  preferred_time: string | null;
+  status: AgentTicketStatus | string;
+  handler_note: string | null;
+  handled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTicketUpdatePayload {
+  status: AgentTicketStatus;
+  handler_note?: string | null;
 }
 
 export interface ClauseSource {

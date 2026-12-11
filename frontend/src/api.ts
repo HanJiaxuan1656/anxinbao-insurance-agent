@@ -1,3 +1,4 @@
+import { parseSseErrorPayload } from './advisorState';
 import {
   normalizeAuthSession,
   normalizeUserSummary,
@@ -5,6 +6,8 @@ import {
   type BackendUserPayload,
 } from './auth';
 import type {
+  AgentTicket,
+  AgentTicketUpdatePayload,
   AuthSession,
   ChatHistory,
   ChatInterrupt,
@@ -48,6 +51,12 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
+function extractErrorCode(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const record = payload as Record<string, unknown>;
+  return typeof record.code === 'string' && record.code.trim() ? record.code : undefined;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -59,7 +68,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(extractErrorMessage(error, '请求失败，请稍后重试'), response.status);
+    throw new ApiError(
+      extractErrorMessage(error, '请求失败，请稍后重试'),
+      response.status,
+      extractErrorCode(error),
+    );
   }
   return response.json() as Promise<T>;
 }
@@ -79,7 +92,11 @@ async function authorizedRequest<T>(
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(extractErrorMessage(error, '请求失败，请稍后重试'), response.status);
+    throw new ApiError(
+      extractErrorMessage(error, '请求失败，请稍后重试'),
+      response.status,
+      extractErrorCode(error),
+    );
   }
   if (response.status === 204) {
     return undefined as T;
@@ -236,7 +253,11 @@ export async function streamChat(
   });
   if (!response.ok || !response.body) {
     const error = await response.json().catch(() => null);
-    throw new ApiError(extractErrorMessage(error, '消息发送失败，请稍后重试'), response.status);
+    throw new ApiError(
+      extractErrorMessage(error, '消息发送失败，请稍后重试'),
+      response.status,
+      extractErrorCode(error),
+    );
   }
 
   const reader = response.body.getReader();
@@ -284,8 +305,8 @@ function handleSseEvent(
     return;
   }
   if (event === 'error') {
-    const parsed = parseJsonLike(data) as { message?: string; code?: string } | null;
-    throw new ApiError(parsed?.message ?? data, 500, parsed?.code);
+    const error = parseSseErrorPayload(data);
+    throw new ApiError(error.message, error.status, error.code);
   }
   // done / ping 等事件无需处理，正常结束
 }
@@ -359,4 +380,59 @@ function parseJsonLike(data: string): unknown {
   } catch {
     return null;
   }
+}
+
+const AGENT_KEY_SESSION = 'insurance-agent-ticket-key';
+
+export function readAgentKey(): string {
+  return sessionStorage.getItem(AGENT_KEY_SESSION) ?? '';
+}
+
+export function saveAgentKey(key: string): void {
+  sessionStorage.setItem(AGENT_KEY_SESSION, key);
+}
+
+export function clearAgentKey(): void {
+  sessionStorage.removeItem(AGENT_KEY_SESSION);
+}
+
+async function agentRequest<T>(path: string, key: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Agent-Key': key,
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new ApiError(
+      extractErrorMessage(error, '客服请求失败，请稍后重试'),
+      response.status,
+      extractErrorCode(error),
+    );
+  }
+  return response.json() as Promise<T>;
+}
+
+export function listAgentTickets(
+  key: string,
+  status?: string,
+  signal?: AbortSignal,
+): Promise<AgentTicket[]> {
+  const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+  return agentRequest<AgentTicket[]>(`/agent/human-tickets${query}`, key, { signal });
+}
+
+export function updateAgentTicket(
+  key: string,
+  ticketId: string,
+  payload: AgentTicketUpdatePayload,
+): Promise<AgentTicket> {
+  return agentRequest<AgentTicket>(
+    `/agent/human-tickets/${encodeURIComponent(ticketId)}`,
+    key,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  );
 }

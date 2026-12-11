@@ -45,6 +45,9 @@ class AsyncSessionFacade:
     async def flush(self):
         self.session.flush()
 
+    async def refresh(self, instance):
+        self.session.refresh(instance)
+
     async def commit(self):
         self.session.commit()
 

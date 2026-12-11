@@ -2,7 +2,7 @@
 
 覆盖两点：
 1. build_chat_model 的 provider 入参优先于全局 CHAT_PROVIDER，None 时回退；
-2. 四个调用点分别接入各自的节点级开关，没有串线。
+2. 五个调用点分别接入各自的节点级开关，没有串线。
 """
 
 import ast
@@ -106,6 +106,7 @@ class NodeProviderWiringTests(unittest.TestCase):
             "app/agents/intent_router.py": "settings.llm.route_provider",
             "app/agents/insurance_advisor.py": "settings.llm.advisor_provider",
             "app/agents/chitchat.py": "settings.llm.chitchat_provider",
+            "app/agents/human_handoff.py": "settings.llm.handoff_provider",
             "app/rag/pipeline.py": "settings.llm.clause_provider",
         }
         for relative_path, switch in expected.items():

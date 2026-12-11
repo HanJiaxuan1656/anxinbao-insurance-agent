@@ -18,6 +18,15 @@ export const HANDOFF_CATEGORIES = [
   '其他人工服务',
 ] as const;
 
+export function handoffCategoryOptions(currentCategory: string): string[] {
+  const trimmed = currentCategory.trim();
+  const defaults: string[] = [...HANDOFF_CATEGORIES];
+  if (trimmed && !defaults.includes(trimmed)) {
+    return [trimmed, ...defaults];
+  }
+  return defaults;
+}
+
 export function isHandoffInterrupt(
   interrupt: ChatInterrupt,
 ): interrupt is HandoffInterrupt {
@@ -140,6 +149,37 @@ export function removeTrailingEmptyAssistant(messages: ChatMessage[]): ChatMessa
     return messages.slice(0, -1);
   }
   return messages;
+}
+
+export function parseSseErrorPayload(data: string): {
+  status: number;
+  message: string;
+  code?: string;
+} {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(data) as unknown;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      parsed = raw as Record<string, unknown>;
+    }
+  } catch {
+    parsed = null;
+  }
+  const rawStatus = parsed?.status;
+  const status =
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 400 &&
+    rawStatus < 600
+      ? rawStatus
+      : 500;
+  const rawMessage = parsed?.message;
+  const message =
+    typeof rawMessage === 'string' && rawMessage.trim() ? rawMessage : data;
+  const rawCode = parsed?.code;
+  const code =
+    typeof rawCode === 'string' && rawCode.trim() ? rawCode : undefined;
+  return { status, message, code };
 }
 
 export function rollbackFailedDecision(params: {

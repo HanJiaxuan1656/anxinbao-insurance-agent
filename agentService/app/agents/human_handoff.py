@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 _HANDOFF_TOOL_NAMES = frozenset(
     {save_handoff_draft.name, find_personal_profile.name}
 )
+MAX_HANDOFF_TOOL_ROUNDS = 4
 
 SYSTEM_PROMPT = f"""
 你是“安心保”的转人工服务受理助手，负责整理用户诉求并收集必要联系方式，生成人工服务工单草稿。
@@ -43,7 +44,7 @@ SYSTEM_PROMPT = f"""
 2. 如需参考用户已有画像里的姓名信息，可调用 find_personal_profile，但电话与问题仍须来自用户真实表达。
 3. 严禁编造、猜测或使用占位值（如“未知”“先生/女士”“13800000000”“暂无”）填充姓名或电话。
 4. 若缺少姓名、有效联系电话或具体问题，用简洁友好的 1-2 句话一次性询问缺失项；不要在追问末尾诱导用户只回复“谢谢”。
-5. 当姓名、有效联系电话和问题描述均已明确时，立即调用 save_handoff_draft 提交工单草稿；若系统因格式或校验原因返回错误，根据错误提示温和告知用户修正，不得泄露内部字段名或堆栈信息。
+5. 当姓名、有效联系电话和问题描述均已明确时，直接调用 save_handoff_draft 提交工单草稿，不要在调用工具前输出过渡性回复文字；若系统因格式或校验原因返回错误，根据错误提示温和告知用户修正，不得泄露内部字段名或堆栈信息。
 """.strip()
 
 
@@ -51,16 +52,30 @@ class HumanHandoffState(InsuranceAgentState):
     """转人工子图状态，复用父图对话消息与草稿字段。"""
 
 
-def _handoff_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """清洗历史消息：历史轮次仅留纯文本对话，当前轮保留本子图工具链与纠偏指令。"""
-    last_user_index = -1
+def _last_real_user_index(messages: list[BaseMessage]) -> int:
     for index in range(len(messages) - 1, -1, -1):
         msg = messages[index]
         if isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(
             "internal_instruction"
         ):
-            last_user_index = index
-            break
+            return index
+    return -1
+
+
+def _current_turn_tool_rounds(messages: list[BaseMessage]) -> int:
+    """统计本轮用户消息之后已发起的转人工工具调用轮次，防止模型死循环重试。"""
+    last_user_index = _last_real_user_index(messages)
+    scoped = messages[last_user_index:] if last_user_index >= 0 else messages
+    return sum(
+        1
+        for msg in scoped
+        if isinstance(msg, AIMessage) and bool(msg.tool_calls)
+    )
+
+
+def _handoff_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """清洗历史消息：历史轮次仅留纯文本对话，当前轮保留本子图工具链与纠偏指令。"""
+    last_user_index = _last_real_user_index(messages)
 
     cleaned: list[BaseMessage] = []
     allowed_call_ids: set[str] = set()
@@ -116,7 +131,21 @@ class HumanHandoffAgent:
         self.model_with_tools = self.model.bind_tools(self.tools)
 
     async def collect_handoff(self, state: HumanHandoffState) -> dict[str, Any]:
-        dialogue = _handoff_dialogue_messages(state.get("messages", []))
+        raw_messages = state.get("messages", [])
+        if _current_turn_tool_rounds(raw_messages) >= MAX_HANDOFF_TOOL_ROUNDS:
+            logger.warning(
+                "转人工子图工具调用达到单轮上限，停止继续重试",
+                max_rounds=MAX_HANDOFF_TOOL_ROUNDS,
+            )
+            return {
+                "messages": [
+                    AIMessage(
+                        content="请直接回复您的姓名、有效联系电话（6至20位数字）以及遇到的问题，我将为您整理提交人工服务工单。"
+                    )
+                ]
+            }
+
+        dialogue = _handoff_dialogue_messages(raw_messages)
         merged: AIMessageChunk | None = None
         async for chunk in self.model_with_tools.astream(
             [SystemMessage(content=SYSTEM_PROMPT), *dialogue]

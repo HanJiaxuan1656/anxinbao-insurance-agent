@@ -257,8 +257,24 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         events = await self.service.prepare_chat(7, self.request)
         result = [event async for event in events]
         self.assertEqual([event.event for event in result], ["message", "error"])
+        self.assertEqual(result[-1].data["status"], 500)
         self.assertEqual(result[-1].data["code"], "CHAT_STREAM_ERROR")
         self.assertFalse(self.sessions.updates)
+        self.assertFalse(self.operations.held)
+
+    async def test_stream_application_error_preserves_http_status_in_sse_error(self):
+        from app.modules.chat.service import StaleInterruptDraftError
+
+        async def fail_with_app_error(*args, **kwargs):
+            raise StaleInterruptDraftError
+            yield  # pragma: no cover
+
+        self.model.astream = fail_with_app_error
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["error"])
+        self.assertEqual(result[0].data["status"], 409)
+        self.assertEqual(result[0].data["code"], "STALE_INTERRUPT_DRAFT")
         self.assertFalse(self.operations.held)
 
     async def test_close_after_first_token_closes_model_and_lock(self):

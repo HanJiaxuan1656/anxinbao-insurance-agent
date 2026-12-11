@@ -1493,9 +1493,100 @@ a {
   overflow-wrap: anywhere;
 }
 
+.ticket-item__wide {
+  grid-column: 1 / -1;
+}
+
 .ticket-item small {
   color: #8b989b;
   font-size: 11px;
+}
+
+/* 客服工作台（独立密钥页面） */
+.agent-page {
+  background: #f0f5f4;
+  min-height: 100vh;
+  padding: 28px 32px 48px;
+}
+
+.agent-page__inner {
+  margin: 0 auto;
+  max-width: 1280px;
+}
+
+.agent-page__header {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.agent-page__header h1 {
+  color: #1d3134;
+  font-size: 22px;
+  margin: 0;
+}
+
+.agent-page__header p {
+  color: #6b7c7f;
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.agent-gate {
+  margin: 0 auto;
+  max-width: 420px;
+}
+
+.agent-gate__form {
+  display: grid;
+  gap: 12px;
+}
+
+.agent-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.agent-detail dl {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 18px;
+}
+
+.agent-detail dl > div {
+  background: #f5f8f8;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.agent-detail dt {
+  color: #7b898c;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.agent-detail dd {
+  color: #1d3134;
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-detail__wide {
+  grid-column: 1 / -1;
+}
+
+.agent-detail__form {
+  display: grid;
+  gap: 12px;
 }
 
 .chat-composer {
@@ -1780,7 +1871,10 @@ a {
   }
 
   .plan-summary,
-  .plan-items {
+  .plan-items,
+  .handoff-form,
+  .ticket-item dl,
+  .agent-detail dl {
     grid-template-columns: 1fr;
   }
 

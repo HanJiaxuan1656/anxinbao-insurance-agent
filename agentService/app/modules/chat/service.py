@@ -443,9 +443,14 @@ class ChatService:
         except Exception as exc:
             logger.exception("聊天流处理失败", thread_id=str(request.thread_id))
             if isinstance(exc, ApplicationError):
-                error = {"code": exc.code, "message": exc.message}
+                error = {
+                    "status": exc.status_code,
+                    "code": exc.code,
+                    "message": exc.message,
+                }
             else:
                 error = {
+                    "status": 500,
                     "code": "CHAT_STREAM_ERROR",
                     "message": "本次对话处理失败，请稍后重试",
                 }

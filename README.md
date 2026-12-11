@@ -38,13 +38,18 @@
 
 ### 5. 转人工服务与工单确认
 
-用户说「转人工」或提出投诉、纠纷、核保复议、理赔争议时，顾问会结合前文归纳咨询分类与问题描述，追问缺失的姓名和有效联系电话；信息齐全后弹出可编辑的工单确认卡片（咨询类型、联系人、电话、关联保单号、方便回电时间、问题描述），六个字段均可直接在卡片上修改，提交时按会话与草稿 ID 幂等建单。模型自动归纳的问题描述以用户第一人称口吻填写，避免「用户反映…」这类第三人称内部备注。页面上方「人工工单」抽屉可查看状态与脱敏后的联系信息。
+用户说「转人工」或提出投诉、纠纷、核保复议、理赔争议时，顾问会结合前文归纳咨询分类与问题描述，追问缺失的姓名和有效联系电话；信息齐全后弹出可编辑的工单确认卡片（咨询类型、联系人、电话、关联保单号、方便回电时间、问题描述），六个字段均可直接在卡片上修改，提交时按会话与草稿 ID 幂等建单。模型自动归纳的问题描述以用户第一人称口吻填写，避免「用户反映…」这类第三人称内部备注。页面上方「人工工单」抽屉可查看全量状态、客服处理说明、最近处理时间及脱敏后的联系信息。
+
+### 6. 客服工作台
+
+直接访问 `/agent/tickets` 打开独立客服页面（商城不放入口、不依赖登录），输入 `.env` 中配置的 `AGENT_TICKET_KEY` 后进入。工作台按状态筛选全部用户工单，展示完整手机号与保单号，客服可在处理抽屉里把状态改为待受理 / 处理中 / 电话未接通 / 未解决·向上反馈 / 已解决 / 已关闭并填写处理备注；选择向上反馈时备注必填。密钥仅存当前标签页的 `sessionStorage`。
 
 ## 核心特性
 
 - **多智能体编排**：LangGraph 父图 11 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 方案草稿核验 / 方案确认 / 理赔 / 转人工受理 / 工单草稿核验 / 工单确认 / 兜底），其中闲聊、方案推荐与转人工受理为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
 - **Human-in-the-loop**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。
-- **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类，`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉查看进度。
+- **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类（带单轮工具轮次熔断保护），`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉同步查看全部 6 种状态及客服处理说明。
+- **客服工作台（独立密钥）**：`/api/v1/agent/human-tickets` 只认请求头 `X-Agent-Key`，与 JWT 登录体系物理隔离；客服端点返回未脱敏工单，用户端点继续脱敏。状态枚举扩为 6 种并支持任意状态互改，另存处理备注与处理时间，未配置密钥时接口返回 503。
 - **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
 - **逐句引用溯源**：工具层通过请求级计数器 `ClauseRefCounter` 为同轮多次条款检索分配连续唯一编号（`ref-001`、`ref-002`…），避免多产品对比互相覆盖；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
 - **认证与数据隔离**：提供用户名/邮箱注册与登录，采用 `pwdlib (Argon2)` 加盐哈希存储密码、`PyJWT` 签发 Bearer Token；所有会话、方案与工单接口均在服务端验签并校验 `active` 状态后提取 `user_id`。
@@ -90,6 +95,8 @@ flowchart TB
     RET --> MIL[Milvus 向量库]
     RET --> PG1[(PostgreSQL<br/>父块)]
     API --> DB[(PostgreSQL<br/>业务表 + checkpointer)]
+    API --> AGENT[客服工作台<br/>X-Agent-Key]
+    AGENT -->|GET / PATCH 工单| TICKETS
 ```
 
 主图节点流转：
@@ -120,20 +127,22 @@ hm-insurance/
 │   │   │   ├── middleware.py     # 首轮自动注入用户画像
 │   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
-│   │   ├── modules/              # auth / chat / chat_thread / human_ticket / insurance_plan / product
+│   │   ├── modules/              # auth / chat / chat_thread / human_ticket（含客服专用路由）/ insurance_plan / product
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（160 项）
+│   ├── tests/                    # unittest 离线回归测试（173 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
 │   ├── src/AdvisorPage.tsx       # 主对话页（消息、确认卡片、引用面板）
 │   ├── src/advisorState.ts       # 会话隔离、草稿决策与错误回滚纯函数
 │   ├── src/ApplicationPage.tsx   # 投保流程演示页
-│   ├── tests/                    # Node 内置测试（12 项）
+│   ├── src/AgentTicketPage.tsx   # 独立客服工作台页（密钥访问）
+│   ├── src/agentTicketState.ts   # 工单状态与筛选纯函数
+│   ├── tests/                    # Node 内置测试（18 项）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
@@ -183,6 +192,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 | 日志 | `LOGGING_LEVEL` | DEBUG / INFO / WARNING / ERROR | `INFO` |
 | 认证 | `JWT_SECRET_KEY` | JWT 签名密钥（`APP_DEBUG=false` 必填，调试模式留空按进程生成临时密钥） | 空 |
 | 认证 | `JWT_ALGORITHM` / `JWT_EXPIRE_MINUTES` | JWT 签名算法 / 令牌有效分钟数 | `HS256` / `10080` |
+| 客服 | `AGENT_TICKET_KEY` | 客服工作台独立访问密钥，前端通过 `X-Agent-Key` 请求头传递；**留空则 `/api/v1/agent/*` 接口一律返回 503**，真实值只写本地 `.env` | 空 |
 | 数据库 | `DB_HOST` / `DB_PORT` | PostgreSQL 地址 | `localhost` / `5432` |
 | 数据库 | `DB_NAME` / `DB_USER` / `DB_PASSWORD` | 库名与凭据 | `insurance` / `insurance` / `insurance123` |
 | 模型 | `CHAT_PROVIDER` | 生成类模型全局通道开关：`ollama` / `dashscope` | `dashscope` |
@@ -257,7 +267,7 @@ VITE_BACKEND_PORT=8001
 
 ## API 概览
 
-所有接口均以 `/api/v1` 为前缀；除健康检查、登录注册与产品浏览接口外，其余受保护接口均需通过请求头 `Authorization: Bearer <token>` 传递访问令牌。
+所有接口均以 `/api/v1` 为前缀；除健康检查、登录注册与产品浏览接口外，其余受保护接口均需通过请求头 `Authorization: Bearer <token>` 传递访问令牌。客服工作台接口是例外：不使用 JWT，改为请求头 `X-Agent-Key: <AGENT_TICKET_KEY>`。
 
 | 方法 | 路径 | 认证 | 说明 |
 | --- | --- | --- | --- |
@@ -277,6 +287,8 @@ VITE_BACKEND_PORT=8001
 | POST | `/api/v1/human-tickets` | Bearer | 创建（或按 `thread_id` + `draft_id` 幂等获取）人工服务工单 |
 | GET | `/api/v1/human-tickets` | Bearer | 当前用户人工服务工单列表 |
 | GET | `/api/v1/human-tickets/{ticket_id}` | Bearer | 查询指定人工服务工单详情 |
+| GET | `/api/v1/agent/human-tickets` | `X-Agent-Key` | 客服查看全部用户工单（可按 `status` 筛选），返回未脱敏联系方式 |
+| PATCH | `/api/v1/agent/human-tickets/{ticket_id}` | `X-Agent-Key` | 更新工单状态与处理备注，`escalated` 时备注必填 |
 | POST | `/api/v1/chat` | Bearer | 发送消息 / 提交确认结果（SSE 流式响应） |
 
 `/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
@@ -327,14 +339,14 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 
 ## 测试与构建
 
-后端离线回归测试（160 项）：
+后端离线回归测试（173 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案查询与投保状态联动、方案删除回滚、转人工工单草稿校验与确认/载荷校验退回、中断类型识别与工单载荷校验、工单幂等与脱敏、问题描述用户视角契约、RAG 并发锁与导入失败补偿等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案查询与投保状态联动、方案删除回滚、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与工单载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、RAG 并发锁与导入失败补偿等。
 
 前端单元测试、代码检查与构建：
 
@@ -345,13 +357,16 @@ npm run lint
 npm run build
 ```
 
+前端单元测试 18 项覆盖会话隔离、中断识别、工单草案规范化与校验、决策载荷构建、SSE 错误状态码解析，以及客服工单状态标签、筛选与提交校验。
+
 ## 已知限制
 
 为保持诚实，以下功能在当前版本中**尚未落地**，不应视为已实现：
 
-- **理赔 / 兜底节点**：对话编排节点目前仍返回固定文案；转人工流程已接入 LangGraph 与前端确认/工单列表交互。
+- **理赔 / 兜底节点**：对话编排节点目前仍返回固定文案；转人工流程已接入 LangGraph、前端确认/工单列表交互与客服工作台。
 - **投保试算与订单/保单闭环**：数据库已预置费率表、试算适配器、订单与保单表结构，但后端尚未实现保费试算、下单出单与方案列表接口，前端也没有独立方案列表页；投保页目前仅做步骤流转演示并更新方案项投保状态。
 - **评测体系**：有回归测试，但无任务成功率、引用正确率、延迟与 token 成本的量化评测。
+- **客服密钥与数据库迁移**：客服工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单的完整手机号与保单号，仅适用于本地/内网演示，不对公网开放；项目无迁移机制，`human_handoff_tickets` 新增的处理字段与状态约束写在 init SQL 的 V15 段，已初始化的库需手工重跑脚本。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License
