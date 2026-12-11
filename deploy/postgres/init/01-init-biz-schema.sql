@@ -167,8 +167,10 @@ CREATE INDEX IF NOT EXISTS idx_orders_idempotency ON orders(idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
 
 -- ==== V3__seed_products.sql ====
--- id 1-12 对应 data/raw/kb/ 下的真实条款 PDF；id 13-24 为演示扩展产品，
+-- id 1-12 对应 data/raw/kb/ 下的真实条款 PDF；id 13-48 为演示扩展产品，
 -- 其 clause_name 指向同目录的简化 Markdown 条款（导入时跳过 PDF 解析与整篇优化）。
+-- id 13-24 为首批 12 款（四类各 3 款），id 25-48 为第二批 24 款，按真实市场供给分布：
+-- 医疗险 9 款、意外险 7 款、重疾险 5 款、寿险 3 款。
 INSERT INTO products (id, name, clause_name, category, insurer, image_url, description, min_premium, max_premium, target_group, highlights)
 VALUES
 (1, '达尔文宝贝计划12号', '信美相互星辰守护B款少儿重疾险条款.pdf', 'critical_illness', '信美人寿相互保险社', 'https://files.huizecdn.com/file3/M00/91/12/rBYA3Gi1gZ2AXBL7AAYFJxRhbPg411.png', '117种重疾+28种中症+45种轻症，少儿重疾保障灵活。', 285.30, 2501.83, '0-17周岁', ARRAY['117种重疾','少儿保障','可选投保人豁免']),
@@ -194,10 +196,34 @@ VALUES
 (21, '瑞泰年年盈年金保险（分红型）', '瑞泰人寿瑞泰年年盈年金保险分红型条款.md', 'life', '瑞泰人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '第5个保单周年日起终身给付生存年金，可参与保单红利分配。', 10000.00, NULL, '30天-65周岁', ARRAY['第5年起领年金','分红型','终身领取']),
 (22, '行者无忧综合意外险（尊享版）', '安和财险行者无忧综合意外险尊享版条款.md', 'accident', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '意外身故伤残100万，意外医疗0免赔100%赔付，含30万猝死责任。', 158.00, 398.00, '18-50周岁（1-3类职业）', ARRAY['意外医疗0免赔','猝死责任','住院津贴']),
 (23, '银发守护老年意外险', '恒安财险银发守护老年意外险条款.md', 'accident', '恒安财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/9A/rBYA3GjUuyyAHuBnAAQ7pqK0eTo763.png', '50-80周岁可投，含意外骨折津贴与救护车费用，无需健康告知。', 128.00, 368.00, '50-80周岁', ARRAY['50-80周岁可投','骨折津贴','救护车费用']),
-(24, '安心出行交通意外险', '瑞泰财险安心出行交通意外险条款.md', 'accident', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '航空意外500万，轨道交通100万，可按单次行程投保。', 66.00, 198.00, '30天-75周岁', ARRAY['航空500万','交通场景专属','按次投保'])
+(24, '安心出行交通意外险', '瑞泰财险安心出行交通意外险条款.md', 'accident', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '航空意外500万，轨道交通100万，可按单次行程投保。', 66.00, 198.00, '30天-75周岁', ARRAY['航空500万','交通场景专属','按次投保']),
+(25, '安康保百万医疗险2027（免健告版）', '安和财险安康保百万医疗险2027免健告版条款.md', 'medical', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AC/B9/rBYA3GlFEUWAWcX8AAO1o6m75Qg526.png', '无需健康告知，一般医疗300万，含院外特药与质子重离子责任。', 268.00, 1890.00, '30天-70周岁（1-6类职业）', ARRAY['免健康告知','一般医疗300万','院外特药']),
+(26, '悦享尊享中高端医疗险（家庭版）', '恒安健康悦享尊享中高端医疗险家庭版条款.md', 'medical', '恒安健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/B0/02/rBYA3GlTLeGAGS9sAAEwUtrU9VE280.png', '零免赔额，覆盖特需部、国际部与私立医院，年度限额800万，支持直付。', 1280.00, 8600.00, '30天-65周岁（1-4类职业）', ARRAY['零免赔额','特需国际部','直付服务']),
+(27, '三高无忧百万医疗险', '瑞泰财险三高无忧百万医疗险条款.md', 'medical', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '高血压、糖尿病、高血脂人群可投，等待期仅15天，含慢病门诊药品责任。', 328.00, 1680.00, '18-70周岁（三高人群）', ARRAY['三高可投','等待期15天','慢病门诊']),
+(28, '安心门诊急诊医疗险2027', '安和财险安心门诊急诊医疗险2027条款.md', 'medical', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AC/B9/rBYA3GlFEUWAWcX8AAO1o6m75Qg526.png', '门急诊费用可赔，等待期仅7天，年度限额2万元，含线上问诊药品费用。', 168.00, 780.00, '28天-60周岁（1-4类职业）', ARRAY['门急诊可赔','等待期7天','线上问诊']),
+(29, '抗癌卫士防癌医疗保险', '恒安财险抗癌卫士防癌医疗保险条款.md', 'medical', '恒安财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/B0/02/rBYA3GlTLeGAGS9sAAEwUtrU9VE280.png', '专保恶性肿瘤，0免赔额，含CAR-T疗法与靶向药，三高人群可投。', 198.00, 1280.00, '28天-80周岁（1-6类职业）', ARRAY['防癌专属','零免赔额','CAR-T疗法']),
+(30, '特药安心院外特药险', '瑞泰健康特药安心院外特药险条款.md', 'medical', '瑞泰健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '覆盖120种院外特药，含CAR-T与靶向药，等待期30天，与医保衔接。', 88.00, 480.00, '30天-70周岁（1-6类职业）', ARRAY['120种特药','医保衔接','CAR-T用药']),
+(31, '长护安心长期医疗险（20年续保）', '安和人寿长护安心长期医疗险20年续保条款.md', 'medical', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AC/B9/rBYA3GlFEUWAWcX8AAO1o6m75Qg526.png', '保证续保20年，一般医疗400万，等待期90天，含住院前后门急诊。', 458.00, 3600.00, '28天-55周岁（1-4类职业）', ARRAY['保证续保20年','一般医疗400万','长期保障']),
+(32, '童心无忧少儿住院医疗险', '恒安人寿童心无忧少儿住院医疗险条款.md', 'medical', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/B0/02/rBYA3GlTLeGAGS9sAAEwUtrU9VE280.png', '少儿专属，0免赔额，含住院津贴与疫苗异常反应责任，等待期30天。', 218.00, 980.00, '28天-17周岁（1-2类职业）', ARRAY['少儿专属','零免赔额','住院津贴']),
+(33, '银发安康老年医疗险', '瑞泰人寿银发安康老年医疗险条款.md', 'medical', '瑞泰人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '60-80周岁可投，免赔额2万元，等待期180天，含老年慢病管理。', 668.00, 4280.00, '60-80周岁（1-6类职业）', ARRAY['60-80岁可投','慢病管理','高龄可保']),
+(34, '行者安心综合意外险（标准版）', '安和财险行者安心综合意外险标准版条款.md', 'accident', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '意外身故伤残50万，意外医疗2万且0免赔，含25万猝死责任。', 98.00, 268.00, '18-60周岁（1-3类职业）', ARRAY['意外医疗0免赔','猝死责任','住院津贴']),
+(35, '福寿安康老年意外险', '恒安财险福寿安康老年意外险条款.md', 'accident', '恒安财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/9A/rBYA3GjUuyyAHuBnAAQ7pqK0eTo763.png', '55-85周岁可投，含意外骨折津贴与救护车费用，无需健康告知。', 158.00, 428.00, '55-85周岁（1-6类职业）', ARRAY['55-85岁可投','骨折津贴','救护车费用']),
+(36, '畅行天下交通意外险（航空版）', '瑞泰财险畅行天下交通意外险航空版条款.md', 'accident', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '航空意外800万，轨道交通150万，可按单次行程投保。', 12.00, 88.00, '30天-75周岁（1-6类职业）', ARRAY['航空800万','按次投保','交通场景']),
+(37, '童行守护少儿意外险', '安和人寿童行守护少儿意外险条款.md', 'accident', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '少儿专属，意外医疗5万含自费药，含疫苗异常与误食异物责任。', 68.00, 198.00, '28天-17周岁（1-2类职业）', ARRAY['少儿专属','自费药可赔','误食异物']),
+(38, '环球畅游旅行意外险', '恒安人寿环球畅游旅行意外险条款.md', 'accident', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/9A/rBYA3GjUuyyAHuBnAAQ7pqK0eTo763.png', '境外旅行专属，医疗补偿50万，含紧急救援与行李延误责任。', 45.00, 380.00, '30天-80周岁（1-4类职业）', ARRAY['境外医疗50万','紧急救援','行李延误']),
+(39, '跃动无忧运动意外险', '瑞泰健康跃动无忧运动意外险条款.md', 'accident', '瑞泰健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '承保滑雪、潜水、攀岩等高风险运动，含30万猝死与运动损伤康复责任。', 88.00, 328.00, '18-55周岁（1-6类职业）', ARRAY['高风险运动','运动康复','猝死责任']),
+(40, '骑行安心电动自行车意外险', '安和财险骑行安心电动自行车意外险条款.md', 'accident', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '电动自行车场景专属，含第三者责任与车上人员责任，按年投保。', 58.00, 168.00, '18-70周岁（1-6类职业）', ARRAY['电动车专属','第三者责任','按年投保']),
+(41, '康宁守护2027重大疾病保险', '安和人寿康宁守护2027重大疾病保险条款.md', 'critical_illness', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/91/12/rBYA3Gi1gZ2AXBL7AAYFJxRhbPg411.png', '120种重疾分6组最多给付3次，等待期90天，含中轻症与投保人豁免。', 1980.00, 9200.00, '28天-55周岁（1-4类职业）', ARRAY['重疾分6组','最多给付3次','投保人豁免']),
+(42, '小星星少儿重疾险（终身版）', '恒安人寿小星星少儿重疾险终身版条款.md', 'critical_illness', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/90/E5/rBYA3Gi1BnWALIBtAAYFAsRjzwk030.png', '20种少儿特定重疾额外给付120%保额，等待期60天，保障终身。', 580.00, 3200.00, '28天-17周岁（1-2类职业）', ARRAY['少儿特疾额外赔','保障终身','投保人豁免']),
+(43, '多重守护重疾给付计划', '瑞泰健康多重守护重疾给付计划条款.md', 'critical_illness', '瑞泰健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/95/DE/rBYA3GjL0m-AN888AAEX8uDe8d4708.png', '130种重疾不分组最多给付2次，累计最高150万，等待期180天。', 2380.00, 10800.00, '18-50周岁（1-4类职业）', ARRAY['重疾不分组','累计最高150万','多次给付']),
+(44, '康悦安心重疾险（单次给付）', '安和健康康悦安心重疾险单次给付条款.md', 'critical_illness', '安和健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/91/12/rBYA3Gi1gZ2AXBL7AAYFJxRhbPg411.png', '110种重疾单次给付，等待期45天，含身故责任，保费门槛低。', 780.00, 4200.00, '28天-60周岁（1-4类职业）', ARRAY['等待期45天','身故责任','低保费']),
+(45, '银发康宁防癌疾病保险', '恒安健康银发康宁防癌疾病保险条款.md', 'critical_illness', '恒安健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/90/E5/rBYA3Gi1BnWALIBtAAYFAsRjzwk030.png', '50-75周岁可投，专保恶性肿瘤，等待期120天，含原位癌责任。', 1280.00, 6800.00, '50-75周岁（1-6类职业）', ARRAY['50-75岁可投','防癌专属','含原位癌']),
+(46, '安和传世2027增额终身寿险（分红型）', '安和人寿安和传世2027增额终身寿险分红型条款.md', 'life', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/C1/9A/rBYA3GmJR8qAMR8dAAEJXoRqbAU476.png', '有效保额按年复利2.0%递增，可参与红利分配，支持减保取现。', 5000.00, NULL, '30天-65周岁（1-6类职业）', ARRAY['有效保额2.0%复利','分红型','可减保取现']),
+(47, '恒安福享定期寿险2027', '恒安人寿恒安福享定期寿险2027条款.md', 'life', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AA/6B/rBYA3Gk34AKAZAQCAAEf3uIE2EQ251.png', '定期寿险，最高150万保额，航空意外额外给付150%，等待期90天。', 420.00, 3600.00, '18-60周岁（1-4类职业）', ARRAY['最高150万','航空额外给付','定期寿险']),
+(48, '瑞泰岁岁盈养老年金保险', '瑞泰人寿瑞泰岁岁盈养老年金保险条款.md', 'life', '瑞泰人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '第5个保单周年日起终身给付，保证领取20年，含投保人豁免。', 10000.00, NULL, '30天-60周岁（1-6类职业）', ARRAY['第5年起领','保证领取20年','终身领取'])
 ON CONFLICT (id) DO NOTHING;
 
-SELECT setval(pg_get_serial_sequence('products', 'id'), 24, true);
+SELECT setval(pg_get_serial_sequence('products', 'id'), 48, true);
 
 INSERT INTO rate_table_files (id, product_id, file_name, file_path, status)
 VALUES

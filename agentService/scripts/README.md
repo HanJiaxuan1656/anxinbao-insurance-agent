@@ -16,7 +16,8 @@
 ```bash
 cd agentService
 python scripts/ingest_rag.py                     # 导入全部 active 产品
-python scripts/ingest_rag.py --product-ids 13-24  # 仅导入 id 13 至 24
+python scripts/ingest_rag.py --product-ids 13-24  # 首批 12 款演示产品
+python scripts/ingest_rag.py --product-ids 25-48  # 第二批 24 款演示产品
 python scripts/ingest_rag.py --product-ids 13,15,20
 ```
 

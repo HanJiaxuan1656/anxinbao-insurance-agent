@@ -4,13 +4,13 @@
 
 后端采用「父图分发 + 三个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
 
-> 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示：id 1-12 的产品映射到 `data/raw/kb/` 下的真实条款 PDF，id 13-24 为虚构公司、虚构产品与演示用简化 Markdown 条款，均不构成任何真实保险产品或正式合同条款。
+> 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示：id 1-12 的产品映射到 `data/raw/kb/` 下的真实条款 PDF，id 13-48 为虚构公司、虚构产品与演示用简化 Markdown 条款，均不构成任何真实保险产品或正式合同条款。
 
 ## 功能演示
 
 ### 1. 保险产品浏览
 
-商城共 24 款产品，医疗险 / 重疾险 / 寿险 / 意外险四类各 6 款，可按分类筛选，展示承保公司、适用人群、保障要点与年缴保费参考。
+商城共 48 款产品，按真实市场供给分布：医疗险 15 款、意外险 13 款、重疾险 11 款、寿险 9 款，可按分类筛选，展示承保公司、适用人群、保障要点与年缴保费参考。
 
 ![保险产品列表](docs/images/01-product-catalog.png)
 
@@ -152,7 +152,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF 与演示用 Markdown 条款
-│   ├── tests/                    # unittest 离线回归测试（216 项）
+│   ├── tests/                    # unittest 离线回归测试（218 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
@@ -262,10 +262,11 @@ python -m app.main
 ```bash
 cd agentService
 python scripts/ingest_rag.py                    # 导入全部 active 产品
-python scripts/ingest_rag.py --product-ids 13-24  # 仅导入指定产品，支持逗号列表与闭区间
+python scripts/ingest_rag.py --product-ids 13-24  # 首批 12 款演示产品
+python scripts/ingest_rag.py --product-ids 25-48  # 第二批 24 款演示产品
 ```
 
-脚本会按产品状态 `active` 逐个处理条款、切分父子块，并写入 PostgreSQL 与 Milvus。PDF 解析结果按 SHA-256 缓存，重复导入会跳过已解析文件；`--product-ids` 可用于只导入新增产品，避免把已有 PDF 条款重新送进整篇优化模型。指定的 ID 不存在或非 `active` 时会直接报错，不会静默跳过。详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
+脚本会按产品状态 `active` 逐个处理条款、切分父子块，并写入 PostgreSQL 与 Milvus。PDF 解析结果按 SHA-256 缓存，重复导入会跳过已解析文件；`--product-ids` 支持逗号列表与闭区间，可用于只导入新增产品，避免把已有 PDF 条款重新送进整篇优化模型。指定的 ID 不存在或非 `active` 时会直接报错，不会静默跳过。详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
 
 > 未导入知识库时 API 仍可启动，条款检索会返回空列表；首次导入后无需重启 API。
 
@@ -395,7 +396,7 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 
 ## 测试与构建
 
-后端离线回归测试（216 项）：
+后端离线回归测试（218 项）：
 
 ```bash
 cd agentService
