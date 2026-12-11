@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.database import get_session
@@ -21,6 +21,15 @@ def get_insurance_plan_service(
     return InsurancePlanService(session)
 
 
+@router.get("", response_model=list[InsurancePlanRead])
+async def list_insurance_plans(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    service: InsurancePlanService = Depends(get_insurance_plan_service),
+) -> list[InsurancePlanRead]:
+    """查询当前用户的全部保险方案列表。"""
+    return await service.find_plan(user_id=user_id)
+
+
 @router.get("/{plan_id}", response_model=InsurancePlanRead)
 async def get_insurance_plan(
     plan_id: UUID,
@@ -29,6 +38,20 @@ async def get_insurance_plan(
 ) -> InsurancePlanRead:
     """查询当前用户指定的保险方案详情。"""
     return await service.get_plan(user_id=user_id, plan_id=plan_id)
+
+
+@router.delete(
+    "/{plan_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_insurance_plan(
+    plan_id: UUID,
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    service: InsurancePlanService = Depends(get_insurance_plan_service),
+) -> Response:
+    """删除当前用户指定的未投保保险方案。"""
+    await service.delete_plan_by_id(user_id=user_id, plan_id=plan_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch(

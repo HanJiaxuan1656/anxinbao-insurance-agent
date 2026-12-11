@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.tools import delete_insurance_plan
+from app.modules.insurance_plan.exceptions import InsurancePlanNotDeletableError
 from app.modules.insurance_plan.models import InsurancePlanItem
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete, InsurancePlanDeleteResult,
@@ -103,6 +104,7 @@ class DeleteSchemaTests(unittest.TestCase):
         for ids in ([], [uuid4(), uuid4()]):
             result = InsurancePlanDeleteResult(affected_plan_ids=ids)
             self.assertEqual(result.affected_count, len(ids))
+            self.assertEqual(result.protected_count, 0)
             self.assertEqual(result.model_dump()["affected_count"], len(ids))
             self.assertNotIn("target", result.model_dump())
 
@@ -199,24 +201,59 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_single_plan_delete_cascades_only_its_items_and_is_repeatable(self):
         before_plans, before_items = self.snapshot()
-        result = await self.delete(plan_id=self.owned_a)
-        self.assertEqual(result.affected_plan_ids, [self.owned_a])
+        result = await self.delete(plan_id=self.owned_b)
+        self.assertEqual(result.affected_plan_ids, [self.owned_b])
+        self.assertEqual(result.protected_plan_ids, [])
         after_plans, after_items = self.snapshot()
-        self.assertEqual(after_plans, {k: v for k, v in before_plans.items() if k != self.owned_a.hex})
-        self.assertEqual(after_items, {k: v for k, v in before_items.items() if v["plan_id"] != self.owned_a.hex})
-        self.assertEqual((await self.delete(plan_id=self.owned_a)).affected_count, 0)
+        self.assertEqual(after_plans, {k: v for k, v in before_plans.items() if k != self.owned_b.hex})
+        self.assertEqual(after_items, {k: v for k, v in before_items.items() if v["plan_id"] != self.owned_b.hex})
+        self.assertEqual((await self.delete(plan_id=self.owned_b)).affected_count, 0)
         fk = next(iter(InsurancePlanItem.__table__.c.plan_id.foreign_keys))
         self.assertEqual(fk.ondelete, "CASCADE")
 
-    async def test_all_plans_delete_never_affects_other_user(self):
+    async def test_single_insured_or_applying_plan_delete_is_rejected(self):
+        # 1. 已投保方案禁止删除
+        before = self.snapshot()
+        with self.assertRaises(InsurancePlanNotDeletableError):
+            await self.delete(plan_id=self.owned_a)
+        self.assertEqual(self.snapshot(), before)
+
+        # 2. 投保中（含主状态为 applying，或主状态虽为 uninsured 但明细含非 uninsured）同样禁止删除
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE insurance_plan_items SET status = 'insured' WHERE plan_id = :pid"),
+                {"pid": self.owned_b.hex},
+            )
+        before_applying = self.snapshot()
+        with self.assertRaises(InsurancePlanNotDeletableError):
+            await self.delete(plan_id=self.owned_b)
+        self.assertEqual(self.snapshot(), before_applying)
+
+    async def test_all_plans_delete_protects_insured_and_never_affects_other_user(self):
         before_plans, before_items = self.snapshot()
         result = await self.delete(all_plans=True)
-        self.assertEqual(set(result.affected_plan_ids), {self.owned_a, self.owned_b, self.empty_owned})
-        self.assertEqual(result.affected_count, 3)
+        self.assertEqual(set(result.affected_plan_ids), {self.owned_b, self.empty_owned})
+        self.assertEqual(result.affected_count, 2)
+        self.assertEqual(result.protected_plan_ids, [self.owned_a])
+        self.assertEqual(result.protected_count, 1)
         after_plans, after_items = self.snapshot()
-        self.assertEqual(after_plans, {self.foreign.hex: before_plans[self.foreign.hex]})
-        self.assertEqual(after_items, {k: v for k, v in before_items.items() if v["plan_id"] == self.foreign.hex})
-        self.assertEqual((await self.delete(all_plans=True)).affected_count, 0)
+        self.assertEqual(
+            after_plans,
+            {
+                self.owned_a.hex: before_plans[self.owned_a.hex],
+                self.foreign.hex: before_plans[self.foreign.hex],
+            },
+        )
+        self.assertEqual(
+            after_items,
+            {
+                k: v for k, v in before_items.items()
+                if v["plan_id"] in {self.owned_a.hex, self.foreign.hex}
+            },
+        )
+        second = await self.delete(all_plans=True)
+        self.assertEqual(second.affected_count, 0)
+        self.assertEqual(second.protected_plan_ids, [self.owned_a])
 
     async def test_foreign_or_unknown_plan_id_is_noop(self):
         before = self.snapshot()
@@ -235,12 +272,29 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.rollback_calls, 1)
         self.assertEqual(self.snapshot(), before)
 
-    async def test_tool_uses_runtime_user_and_returns_serializable_actual_result(self):
+    async def test_tool_blocks_single_insured_plan_and_reports_protected_on_all_plans(self):
         runtime = ToolRuntime(
             state={}, context=InsuranceAgentContext(user_id=self.owner), config={},
             stream_writer=lambda _: None, tool_call_id="delete-plan", store=None,
         )
-        before_plans, before_items = self.snapshot()
+        before = self.snapshot()
+        with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session):
+            blocked = await delete_insurance_plan.ainvoke({
+                "type": "tool_call", "name": delete_insurance_plan.name,
+                "id": "delete-insured", "args": {
+                    "request": {"plan_id": str(self.owned_a)},
+                    "runtime": runtime,
+                },
+            })
+        self.assertEqual(blocked.status, "success")
+        blocked_payload = json.loads(blocked.content)
+        self.assertTrue(blocked_payload["blocked"])
+        self.assertEqual(blocked_payload["affected_count"], 0)
+        self.assertEqual(blocked_payload["protected_plan_ids"], [str(self.owned_a)])
+        self.assertIn("不可删除", blocked_payload["message"])
+        self.assertEqual(self.snapshot(), before)
+
+        before_plans, before_items = before
         with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session) as factory:
             message = await delete_insurance_plan.ainvoke({
                 "type": "tool_call", "name": delete_insurance_plan.name,
@@ -253,14 +307,28 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(message.content)
         self.assertNotIn("target", payload)
         self.assertEqual(set(payload["affected_plan_ids"]), {
-            str(self.owned_a), str(self.owned_b), str(self.empty_owned),
+            str(self.owned_b), str(self.empty_owned),
         })
-        self.assertEqual(payload["affected_count"], 3)
-        self.assertTrue(payload["message"])
+        self.assertEqual(payload["affected_count"], 2)
+        self.assertEqual(payload["protected_plan_ids"], [str(self.owned_a)])
+        self.assertEqual(payload["protected_count"], 1)
+        self.assertIn("受保护未删除", payload["message"])
         factory.assert_called_once_with()
         after_plans, after_items = self.snapshot()
-        self.assertEqual(after_plans, {self.foreign.hex: before_plans[self.foreign.hex]})
-        self.assertEqual(after_items, {k: v for k, v in before_items.items() if v["plan_id"] == self.foreign.hex})
+        self.assertEqual(
+            after_plans,
+            {
+                self.owned_a.hex: before_plans[self.owned_a.hex],
+                self.foreign.hex: before_plans[self.foreign.hex],
+            },
+        )
+        self.assertEqual(
+            after_items,
+            {
+                k: v for k, v in before_items.items()
+                if v["plan_id"] in {self.owned_a.hex, self.foreign.hex}
+            },
+        )
 
 
 class DeleteToolWiringTests(unittest.IsolatedAsyncioTestCase):

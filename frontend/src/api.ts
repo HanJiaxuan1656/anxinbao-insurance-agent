@@ -15,6 +15,7 @@ import type {
   HandoffTicketDraft,
   HumanTicket,
   InsuranceCategory,
+  InsurancePlan,
   InterruptAction,
   Product,
   UserSummary,
@@ -162,15 +163,33 @@ export function markPlanItemInsured(
   );
 }
 
+export function listInsurancePlans(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<InsurancePlan[]> {
+  return authorizedRequest<InsurancePlan[]>('/insurance-plans', accessToken, { signal });
+}
+
 export function getInsurancePlan(
   accessToken: string,
   planId: string,
   signal?: AbortSignal,
-): Promise<unknown> {
-  return authorizedRequest<unknown>(
+): Promise<InsurancePlan> {
+  return authorizedRequest<InsurancePlan>(
     `/insurance-plans/${encodeURIComponent(planId)}`,
     accessToken,
     { signal },
+  );
+}
+
+export async function deleteInsurancePlan(
+  accessToken: string,
+  planId: string,
+): Promise<void> {
+  await authorizedRequest<void>(
+    `/insurance-plans/${encodeURIComponent(planId)}`,
+    accessToken,
+    { method: 'DELETE' },
   );
 }
 

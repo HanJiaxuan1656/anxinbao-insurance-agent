@@ -3,10 +3,62 @@ import type {
   ChatMessage,
   HandoffInterrupt,
   HandoffTicketDraft,
+  InsurancePlan,
+  InsurancePlanStatus,
   PendingInterrupt,
 } from './types';
 
 export type DecisionAction = 'approve' | 'reject' | 'discard';
+
+const PLAN_STATUS_LABELS: Record<InsurancePlanStatus, string> = {
+  uninsured: '未投保',
+  applying: '投保中',
+  insured: '已投保',
+};
+
+const PLAN_STATUS_COLORS: Record<InsurancePlanStatus, string> = {
+  uninsured: 'default',
+  applying: 'processing',
+  insured: 'success',
+};
+
+export function normalizeInsurancePlanStatus(
+  status: string | null | undefined,
+): InsurancePlanStatus | null {
+  const normalized = (status ?? '').trim().toLowerCase();
+  if (
+    normalized === 'uninsured' ||
+    normalized === 'applying' ||
+    normalized === 'insured'
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+export function insurancePlanStatusLabel(status: string | null | undefined): string {
+  const normalized = normalizeInsurancePlanStatus(status);
+  return normalized ? PLAN_STATUS_LABELS[normalized] : (status?.trim() || '未知状态');
+}
+
+export function insurancePlanStatusColor(status: string | null | undefined): string {
+  const normalized = normalizeInsurancePlanStatus(status);
+  return normalized ? PLAN_STATUS_COLORS[normalized] : 'default';
+}
+
+export function canDeleteInsurancePlan(plan: Pick<InsurancePlan, 'status' | 'items'>): boolean {
+  if (normalizeInsurancePlanStatus(plan.status) !== 'uninsured') {
+    return false;
+  }
+  return plan.items.every((item) => normalizeInsurancePlanStatus(item.status) === 'uninsured');
+}
+
+export function getPlanDeleteDisabledReason(
+  plan: Pick<InsurancePlan, 'status' | 'items'>,
+): string | null {
+  if (canDeleteInsurancePlan(plan)) return null;
+  return '已有产品投保或处于投保中，不可删除';
+}
 
 /** 与后端 HANDOFF_CATEGORIES 保持一致，供工单确认卡片下拉选择。 */
 export const HANDOFF_CATEGORIES = [

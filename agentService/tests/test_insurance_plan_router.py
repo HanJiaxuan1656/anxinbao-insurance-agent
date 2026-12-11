@@ -179,6 +179,50 @@ class InsurancePlanRouterTests(unittest.TestCase):
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.session.session.close)
 
+    def test_list_plans_returns_only_owned_plans(self):
+        response = self.client.get("/api/v1/insurance-plans")
+        self.assertEqual(response.status_code, 200)
+        plans = response.json()
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["id"], str(self.plan_id))
+        self.assertEqual(plans[0]["plan_name"], "家庭基础保障")
+        self.assertEqual([item["priority"] for item in plans[0]["items"]], [1, 2])
+
+    def test_delete_plan_deletes_uninsured_and_rejects_foreign_or_missing(self):
+        for target_id in (self.other_plan_id, uuid4()):
+            missing = self.client.delete(f"/api/v1/insurance-plans/{target_id}")
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json()["code"], "INSURANCE_PLAN_NOT_FOUND")
+
+        deleted = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get("/api/v1/insurance-plans").json(), [])
+        self.assertEqual(
+            self.client.get(f"/api/v1/insurance-plans/{self.plan_id}").status_code,
+            404,
+        )
+
+    def test_delete_plan_rejects_applying_and_insured_plans(self):
+        # 1. 部分投保（applying）禁止删除
+        self.client.patch(
+            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
+        )
+        applying_res = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
+        self.assertEqual(applying_res.status_code, 409)
+        self.assertEqual(applying_res.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
+
+        # 2. 全部投保（insured）同样禁止删除
+        self.client.patch(
+            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_2}/insured",
+        )
+        insured_res = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
+        self.assertEqual(insured_res.status_code, 409)
+        self.assertEqual(insured_res.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
+
+        still_exists = self.client.get(f"/api/v1/insurance-plans/{self.plan_id}")
+        self.assertEqual(still_exists.status_code, 200)
+        self.assertEqual(still_exists.json()["status"], "insured")
+
     def test_get_plan_returns_owned_plan_and_rejects_foreign_or_missing(self):
         response = self.client.get(
             f"/api/v1/insurance-plans/{self.plan_id}",

@@ -8,8 +8,12 @@ import {
 import {
   HANDOFF_CATEGORIES,
   buildDecisionSubmission,
+  canDeleteInsurancePlan,
+  getPlanDeleteDisabledReason,
   getVisiblePendingInterrupt,
   handoffCategoryOptions,
+  insurancePlanStatusColor,
+  insurancePlanStatusLabel,
   isHandoffInterrupt,
   normalizeHandoffDraftForm,
   parseSseErrorPayload,
@@ -20,6 +24,7 @@ import {
 import type {
   ChatMessage,
   HandoffInterrupt,
+  InsurancePlan,
   PendingInterrupt,
 } from '../src/types.ts';
 
@@ -278,4 +283,52 @@ test('SSE error 事件解析透传合法 4xx/5xx 状态码，非法或缺失时�
     code: undefined,
     message: 'plain failure',
   });
+});
+
+function samplePlan(
+  status: string,
+  itemStatuses: string[],
+): Pick<InsurancePlan, 'status' | 'items'> {
+  return {
+    status,
+    items: itemStatuses.map((itemStatus, index) => ({
+      id: `item-${index}`,
+      product_id: index + 1,
+      product_name: `产品${index + 1}`,
+      category: 'medical',
+      image_url: null,
+      priority: index + 1,
+      recommendation_reason: null,
+      annual_premium_budget: 1000,
+      status: itemStatus,
+    })),
+  };
+}
+
+test('保险方案状态标签与颜色映射准确', () => {
+  assert.equal(insurancePlanStatusLabel('uninsured'), '未投保');
+  assert.equal(insurancePlanStatusLabel('applying'), '投保中');
+  assert.equal(insurancePlanStatusLabel('insured'), '已投保');
+  assert.equal(insurancePlanStatusLabel('custom'), 'custom');
+
+  assert.equal(insurancePlanStatusColor('uninsured'), 'default');
+  assert.equal(insurancePlanStatusColor('applying'), 'processing');
+  assert.equal(insurancePlanStatusColor('insured'), 'success');
+});
+
+test('仅全未投保方案允许删除，投保中或已投保方案不可删除', () => {
+  const uninsured = samplePlan('uninsured', ['uninsured', 'uninsured']);
+  assert.equal(canDeleteInsurancePlan(uninsured), true);
+  assert.equal(getPlanDeleteDisabledReason(uninsured), null);
+
+  const applying = samplePlan('applying', ['insured', 'uninsured']);
+  assert.equal(canDeleteInsurancePlan(applying), false);
+  assert.match(getPlanDeleteDisabledReason(applying) ?? '', /不可删除/);
+
+  const insured = samplePlan('insured', ['insured']);
+  assert.equal(canDeleteInsurancePlan(insured), false);
+
+  // 防御边界：即使主方案状态异常为 uninsured，只要存在非 uninsured 明细也不允许删除
+  const inconsistent = samplePlan('uninsured', ['uninsured', 'insured']);
+  assert.equal(canDeleteInsurancePlan(inconsistent), false);
 });

@@ -1,5 +1,31 @@
 export type InsuranceCategory = 'medical' | 'critical_illness' | 'life' | 'accident';
 
+export type InsurancePlanStatus = 'uninsured' | 'applying' | 'insured';
+
+export interface InsurancePlanItem {
+  id: string;
+  product_id: number;
+  product_name: string;
+  category: InsuranceCategory | string;
+  image_url: string | null;
+  priority: number;
+  recommendation_reason: string | null;
+  annual_premium_budget: string | number | null;
+  status: InsurancePlanStatus | string;
+}
+
+export interface InsurancePlan {
+  id: string;
+  plan_name: string;
+  summary: string | null;
+  insured_profile: Record<string, unknown>;
+  annual_premium_budget: string | number | null;
+  status: InsurancePlanStatus | string;
+  created_at: string;
+  updated_at: string;
+  items: InsurancePlanItem[];
+}
+
 export interface Product {
   id: number;
   name: string;

@@ -60,12 +60,31 @@ class InsurancePlanService:
         data: InsurancePlanDelete,
     ) -> InsurancePlanDeleteResult:
         try:
-            affected_plan_ids = await self.repository.delete(user_id, data)
+            affected_plan_ids, protected_plan_ids = await self.repository.delete(
+                user_id, data
+            )
             result = InsurancePlanDeleteResult(
-                affected_plan_ids=affected_plan_ids
+                affected_plan_ids=affected_plan_ids,
+                protected_plan_ids=protected_plan_ids,
             )
             await self.session.commit()
             return result
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def delete_plan_by_id(
+        self,
+        user_id: int,
+        plan_id: UUID,
+    ) -> None:
+        try:
+            await self.repository.delete(
+                user_id,
+                InsurancePlanDelete(plan_id=plan_id),
+                require_found=True,
+            )
+            await self.session.commit()
         except Exception:
             await self.session.rollback()
             raise

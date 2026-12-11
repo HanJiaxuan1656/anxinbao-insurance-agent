@@ -1502,6 +1502,67 @@ a {
   font-size: 11px;
 }
 
+.saved-plan-alert {
+  margin-bottom: 12px;
+}
+
+.saved-plan-list {
+  display: grid;
+  gap: 14px;
+}
+
+.saved-plan-card {
+  background: #fbfdfd;
+  border: 1px solid #d7e6e4;
+  border-radius: 7px;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.saved-plan-card__top {
+  align-items: flex-start;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.saved-plan-card__title {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.saved-plan-card__title strong {
+  color: #16393a;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.saved-plan-card__meta {
+  color: #6b7d80;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 6px 14px;
+}
+
+.saved-plan-card__summary {
+  color: #52676a;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.saved-plan-items {
+  display: grid;
+  gap: 10px;
+}
+
 /* 客服工作台（独立密钥页面） */
 .agent-page {
   background: #f0f5f4;

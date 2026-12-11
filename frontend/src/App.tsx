@@ -1,5 +1,5 @@
 import { Spin } from 'antd';
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 
 import { ApiError, getCurrentUser } from './api';
 import { clearSession, readSession, saveSession } from './auth';
@@ -75,11 +75,11 @@ export default function App() {
     if (path === '/advisor' || path === '/apply') navigate('/');
   }
 
-  function sessionExpired() {
+  const sessionExpired = useCallback(() => {
     clearSession();
     setSession(null);
     navigate('/');
-  }
+  }, []);
 
   const pageFallback = (
     <div className="chat-loading" style={{ minHeight: '100vh' }}>
@@ -114,7 +114,7 @@ export default function App() {
       <Suspense fallback={pageFallback}>
         <ApplicationPage
           session={session}
-          onBack={() => navigate('/advisor')}
+          onBack={() => navigate('/advisor?drawer=plans')}
           onSessionExpired={sessionExpired}
         />
       </Suspense>

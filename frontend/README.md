@@ -27,9 +27,14 @@ npm run build  # TypeScript 类型检查 + Vite 生产构建
 
 前端通过 `AuthModal` 对接后端 `/api/v1/auth/register` 与 `/api/v1/auth/login`，将 `accessToken` 与用户信息保存在 `localStorage`（键 `insurance-mall-auth-v3`），所有受保护业务请求与 SSE 对话均携带 `Authorization: Bearer <token>`，并在启动时通过 `/api/v1/auth/me` 校验登录态有效性。
 
-## 转人工与工单交互
+## 方案管理与转人工工单交互
 
-`AdvisorPage` 依据 SSE `interrupt` 事件的 `interrupt_type` 分流确认卡片：`plan_confirm` 渲染方案确认卡，`handoff_confirm` 渲染 `HandoffConfirmCard`（咨询类型、联系人、电话、关联保单号、方便回电时间与问题描述均可直接在卡片上编辑，提交前由 `validateHandoffDraftForm` 校验，只提供「确认提交工单」与「暂不提交」两个动作）。页面上方「人工工单」按钮打开抽屉，通过 `/api/v1/human-tickets` 查看当前用户的全部 6 种工单状态、客服处理说明、最近处理时间与脱敏联系信息；「继续调整」弹窗仅用于方案确认卡。前端单元测试 18 项覆盖中断识别、工单表单规范化与校验、决策载荷构建、会话隔离、SSE 错误状态码解析，以及客服工单状态标签、筛选与提交校验。
+`AdvisorPage` 依据 SSE `interrupt` 事件的 `interrupt_type` 分流确认卡片：`plan_confirm` 渲染方案确认卡，`handoff_confirm` 渲染 `HandoffConfirmCard`（咨询类型、联系人、电话、关联保单号、方便回电时间与问题描述均可直接在卡片上编辑，提交前由 `validateHandoffDraftForm` 校验，只提供「确认提交工单」与「暂不提交」两个动作）。
+
+- **我的方案抽屉**：页面上方「我的方案」按钮打开抽屉，通过 `/api/v1/insurance-plans` 查看已保存方案与各产品投保状态，复用 `ProductStatusAction` 按钮跳转 `/apply` 投保（从 `/apply` 返回 `/advisor?drawer=plans` 时自动展开抽屉刷新最新状态）；仅全未投保（`uninsured`）方案可点击删除（调用 `DELETE /api/v1/insurance-plans/{plan_id}`），含投保中或已投保记录的方案禁用删除按钮。
+- **人工工单抽屉**：页面上方「人工工单」按钮打开抽屉，通过 `/api/v1/human-tickets` 查看当前用户的全部 6 种工单状态、客服处理说明、最近处理时间与脱敏联系信息；「继续调整」弹窗仅用于方案确认卡。
+
+前端单元测试 20 项覆盖中断识别、工单表单规范化与校验、决策载荷构建、会话隔离、方案状态标签与删除权限边界、SSE 错误状态码解析，以及客服工单状态标签、筛选与提交校验。
 
 ## 客服工作台
 

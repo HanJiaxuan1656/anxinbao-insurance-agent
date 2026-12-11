@@ -19,3 +19,11 @@ class InsurancePlanItemNotFoundError(ApplicationError):
     status_code = 404
     code = "INSURANCE_PLAN_ITEM_NOT_FOUND"
     message = "保险方案明细不存在或不属于当前方案"
+
+
+class InsurancePlanNotDeletableError(ApplicationError):
+    """已投保或投保中的保险方案不可删除"""
+
+    status_code = 409
+    code = "INSURANCE_PLAN_NOT_DELETABLE"
+    message = "已有产品投保或处于投保中的保险方案不可删除"

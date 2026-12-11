@@ -16,8 +16,10 @@ from langchain.tools import ToolRuntime, tool
 from pydantic import Field, ValidationError
 from app.agents.schemas import InsuranceAgentContext
 from app.modules.human_ticket.schemas import HandoffTicketDraft
+from app.modules.insurance_plan.exceptions import InsurancePlanNotDeletableError
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
+    InsurancePlanDeleteResult,
     InsurancePlanCreate,
     InsurancePlanRead,
 )
@@ -158,23 +160,42 @@ async def delete_insurance_plan(
         request: InsurancePlanDelete,
         runtime: ToolRuntime[InsuranceAgentContext],
 ) -> dict[str, Any]:
-    """按用户明确要求，删除其已保存的保险推荐方案及关联明细。
+    """按用户明确要求，删除其未投保的保险推荐方案及关联明细。
 
     Args:
         request: 指定plan_id，或在用户明确要求删除全部方案时设置all_plans=true。
+            仅能删除未投保方案；已有产品投保或投保中的方案受保护不可删除。
             不能用于单独清空画像，不清除聊天历史或正式保单。
     """
     async with AsyncSessionFactory() as session:
         service = InsurancePlanService(session)
-        result = await service.delete_plan(
-            user_id=runtime.context.user_id, data=request
-        )
+        try:
+            result = await service.delete_plan(
+                user_id=runtime.context.user_id, data=request
+            )
+        except InsurancePlanNotDeletableError as exc:
+            blocked_result = InsurancePlanDeleteResult(
+                protected_plan_ids=[request.plan_id] if request.plan_id else []
+            )
+            return {
+                **jsonable_encoder(blocked_result),
+                "blocked": True,
+                "message": exc.message,
+            }
 
-    message = (
-        f"已删除{result.affected_count}个保险方案及关联明细"
-        if result.affected_count
-        else "未找到需要删除的保险方案，可能已删除"
-    )
+    if result.affected_count and result.protected_count:
+        message = (
+            f"已删除{result.affected_count}个未投保保险方案及关联明细；"
+            f"另有{result.protected_count}个方案已有产品投保或处于投保中，受保护未删除"
+        )
+    elif result.affected_count:
+        message = f"已删除{result.affected_count}个保险方案及关联明细"
+    elif result.protected_count:
+        message = (
+            f"未删除任何方案：当前{result.protected_count}个方案已有产品投保或处于投保中，受保护不可删除"
+        )
+    else:
+        message = "未找到需要删除的保险方案，可能已删除"
     return {**jsonable_encoder(result), "message": message}
 
 

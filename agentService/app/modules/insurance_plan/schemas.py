@@ -68,14 +68,20 @@ class InsurancePlanDelete(BaseModel):
 
 
 class InsurancePlanDeleteResult(BaseModel):
-    """只报告实际修改的方案，重复删除返回零条。"""
+    """只报告实际修改的方案，重复删除返回零条，同时报告受保护未删除的方案。"""
 
     affected_plan_ids: list[UUID] = Field(default_factory=list)
+    protected_plan_ids: list[UUID] = Field(default_factory=list)
 
     @computed_field
     @property
     def affected_count(self) -> int:
         return len(self.affected_plan_ids)
+
+    @computed_field
+    @property
+    def protected_count(self) -> int:
+        return len(self.protected_plan_ids)
 
 
 class PersonalProfileRead(BaseModel):

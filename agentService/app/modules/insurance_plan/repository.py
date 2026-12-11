@@ -19,6 +19,7 @@ from app.modules.insurance_plan.schemas import (
 from app.modules.product.models import Product
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanItemNotFoundError,
+    InsurancePlanNotDeletableError,
     InsurancePlanNotFoundError,
     InvalidPlanProductsError,
 )
@@ -124,20 +125,70 @@ class InsurancePlanRepository:
         return plan
 
     async def delete(
-        self, user_id: int, data: InsurancePlanDelete
-    ) -> list[UUID]:
+        self,
+        user_id: int,
+        data: InsurancePlanDelete,
+        *,
+        require_found: bool = False,
+    ) -> tuple[list[UUID], list[UUID]]:
         conditions = [InsurancePlan.user_id == user_id]
         if data.plan_id is not None:
             conditions.append(InsurancePlan.id == data.plan_id)
 
+        plans = list(
+            (
+                await self.session.scalars(
+                    select(InsurancePlan)
+                    .where(*conditions)
+                    .order_by(InsurancePlan.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        if not plans:
+            if require_found and data.plan_id is not None:
+                raise InsurancePlanNotFoundError
+            return [], []
+
+        candidate_ids = [plan.id for plan in plans]
+        protected_item_plan_ids = set(
+            (
+                await self.session.scalars(
+                    select(InsurancePlanItem.plan_id)
+                    .where(
+                        InsurancePlanItem.plan_id.in_(candidate_ids),
+                        InsurancePlanItem.status != "uninsured",
+                    )
+                    .distinct()
+                )
+            ).all()
+        )
+
+        deletable_ids: list[UUID] = []
+        protected_ids: list[UUID] = []
+        for plan in plans:
+            if plan.status != "uninsured" or plan.id in protected_item_plan_ids:
+                protected_ids.append(plan.id)
+            else:
+                deletable_ids.append(plan.id)
+
+        if data.plan_id is not None and protected_ids:
+            raise InsurancePlanNotDeletableError
+
+        if not deletable_ids:
+            return [], protected_ids
+
         # 数据库的 ON DELETE CASCADE 同时删除对应方案明细。
         statement = (
             delete(InsurancePlan)
-            .where(*conditions)
+            .where(
+                InsurancePlan.user_id == user_id,
+                InsurancePlan.id.in_(deletable_ids),
+            )
             .returning(InsurancePlan.id)
         )
         result = await self.session.scalars(statement)
-        return list(result.all())
+        return list(result.all()), protected_ids
 
     async def find_profiles(self, user_id: int) -> list[PersonalProfileRead]:
         statement = (

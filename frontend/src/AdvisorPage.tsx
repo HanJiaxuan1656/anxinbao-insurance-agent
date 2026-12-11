@@ -5,8 +5,9 @@ import {
   CustomerServiceOutlined,
   DeleteOutlined,
   EditOutlined,
-  MessageOutlined,
   FilePdfOutlined,
+  FileProtectOutlined,
+  MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
@@ -14,14 +15,30 @@ import {
   ShoppingCartOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Select, Spin, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Drawer,
+  Empty,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Spin,
+  Tag,
+  Tooltip,
+} from 'antd';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
   buildDecisionSubmission,
+  canDeleteInsurancePlan,
+  getPlanDeleteDisabledReason,
   getVisiblePendingInterrupt,
   handoffCategoryOptions,
+  insurancePlanStatusColor,
+  insurancePlanStatusLabel,
   isHandoffInterrupt,
   normalizeHandoffDraftForm,
   removeTrailingEmptyAssistant,
@@ -38,10 +55,12 @@ import {
   ApiError,
   createChatThread,
   deleteChatThread,
+  deleteInsurancePlan,
   getChatHistory,
   getInsurancePlan,
   listChatThreads,
   listHumanTickets,
+  listInsurancePlans,
   parseInterrupt,
   renameChatThread,
   streamChat,
@@ -56,6 +75,7 @@ import type {
   HandoffInterrupt,
   HandoffTicketDraft,
   HumanTicket,
+  InsurancePlan,
   PendingInterrupt,
   PlanInterrupt,
 } from './types';
@@ -94,6 +114,11 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const [tickets, setTickets] = useState<HumanTicket[]>([]);
   const [loadingTickets, setLoadingTickets] = useState(false);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [plansDrawerOpen, setPlansDrawerOpen] = useState(false);
+  const [plans, setPlans] = useState<InsurancePlan[]>([]);
+  const [loadingPlans, setLoadingPlans] = useState(false);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const instantScrollRef = useRef(false);
   const activeThreadIdRef = useRef<string | null>(null);
@@ -101,6 +126,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   const chatAbortRef = useRef<AbortController | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
   const ticketsAbortRef = useRef<AbortController | null>(null);
+  const plansAbortRef = useRef<AbortController | null>(null);
   const historySeqRef = useRef(0);
   const accessToken = session.accessToken;
   const visiblePendingInterrupt = getVisiblePendingInterrupt(pendingInterrupt, activeThreadId);
@@ -125,7 +151,64 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
     historyAbortRef.current = null;
     ticketsAbortRef.current?.abort();
     ticketsAbortRef.current = null;
+    plansAbortRef.current?.abort();
+    plansAbortRef.current = null;
   }, [stopGeneration]);
+
+  const loadInsurancePlans = useCallback(async (): Promise<boolean> => {
+    plansAbortRef.current?.abort();
+    const controller = new AbortController();
+    plansAbortRef.current = controller;
+    setLoadingPlans(true);
+    setPlansError(null);
+    try {
+      const loaded = await listInsurancePlans(accessToken, controller.signal);
+      if (!controller.signal.aborted) {
+        setPlans(loaded);
+        return true;
+      }
+      return false;
+    } catch (reason) {
+      if (isAbortError(reason) || controller.signal.aborted) return false;
+      if (isUnauthorized(reason)) {
+        onSessionExpired();
+        return false;
+      }
+      setPlansError(reason instanceof Error ? reason.message : '保险方案加载失败');
+      return false;
+    } finally {
+      if (plansAbortRef.current === controller) {
+        plansAbortRef.current = null;
+        setLoadingPlans(false);
+      } else if (plansAbortRef.current === null) {
+        setLoadingPlans(false);
+      }
+    }
+  }, [accessToken, onSessionExpired]);
+
+  function openPlansDrawer() {
+    setPlansDrawerOpen(true);
+    void loadInsurancePlans();
+  }
+
+  async function handleDeletePlan(planId: string) {
+    if (deletingPlanId) return;
+    setDeletingPlanId(planId);
+    setPlansError(null);
+    try {
+      await deleteInsurancePlan(accessToken, planId);
+      setPlans((current) => current.filter((plan) => plan.id !== planId));
+    } catch (reason) {
+      if (isUnauthorized(reason)) {
+        onSessionExpired();
+        return;
+      }
+      setPlansError(reason instanceof Error ? reason.message : '删除保险方案失败');
+      void loadInsurancePlans();
+    } finally {
+      setDeletingPlanId((current) => (current === planId ? null : current));
+    }
+  }
 
   const loadHumanTickets = useCallback(async () => {
     ticketsAbortRef.current?.abort();
@@ -149,6 +232,8 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
       if (ticketsAbortRef.current === controller) {
         ticketsAbortRef.current = null;
         setLoadingTickets(false);
+      } else if (ticketsAbortRef.current === null) {
+        setLoadingTickets(false);
       }
     }
   }, [accessToken, onSessionExpired]);
@@ -159,6 +244,25 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
   }
 
   useEffect(() => abortAllRequests, [abortAllRequests]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('drawer') !== 'plans') return;
+
+    setPlansDrawerOpen(true);
+    void loadInsurancePlans().then((completed) => {
+      if (!completed) return;
+      const nextParams = new URLSearchParams(window.location.search);
+      if (nextParams.get('drawer') !== 'plans') return;
+      nextParams.delete('drawer');
+      const query = nextParams.toString();
+      window.history.replaceState(
+        {},
+        '',
+        query ? `${window.location.pathname}?${query}` : window.location.pathname,
+      );
+    });
+  }, [loadInsurancePlans]);
 
   const loadMessages = useCallback(async (threadId: string) => {
     historyAbortRef.current?.abort();
@@ -537,12 +641,12 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         },
         controller.signal,
       );
-      if (
-        action === 'approve' &&
-        isHandoffInterrupt(targetPending.interrupt) &&
-        ticketsDrawerOpen
-      ) {
-        void loadHumanTickets();
+      if (action === 'approve') {
+        if (isHandoffInterrupt(targetPending.interrupt)) {
+          if (ticketsDrawerOpen) void loadHumanTickets();
+        } else if (plansDrawerOpen) {
+          void loadInsurancePlans();
+        }
       }
     } catch (err) {
       if (activeThreadIdRef.current !== threadId) {
@@ -606,6 +710,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
         </div>
         <div>
           <span>{session.user.displayName || session.user.username}</span>
+          <Button icon={<FileProtectOutlined />} onClick={openPlansDrawer}>我的方案</Button>
           <Button icon={<AuditOutlined />} onClick={openTicketsDrawer}>人工工单</Button>
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回商城</Button>
         </div>
@@ -870,6 +975,117 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
               <small>手机号与保单号在接口返回时已脱敏</small>
             </div>
           ))}
+        </div>
+      </Drawer>
+      <Drawer
+        open={plansDrawerOpen}
+        title="我的保险方案"
+        width={560}
+        onClose={() => setPlansDrawerOpen(false)}
+        extra={
+          <Button
+            type="text"
+            icon={<ReloadOutlined />}
+            aria-label="刷新方案"
+            onClick={() => void loadInsurancePlans()}
+          />
+        }
+      >
+        {loadingPlans ? <div className="chat-loading"><Spin /></div> : null}
+        {plansError ? (
+          <Alert
+            className="saved-plan-alert"
+            type="error"
+            showIcon
+            message={plansError}
+          />
+        ) : null}
+        {!loadingPlans && !plansError && plans.length === 0 ? (
+          <Empty description="暂无已保存的保险方案，可以在对话中让顾问为你配置并保存方案" />
+        ) : null}
+        <div className="saved-plan-list">
+          {plans.map((plan) => {
+            const deletable = canDeleteInsurancePlan(plan);
+            const deleteDisabledReason = getPlanDeleteDisabledReason(plan);
+            return (
+              <div className="saved-plan-card" key={plan.id}>
+                <div className="saved-plan-card__top">
+                  <div className="saved-plan-card__title">
+                    <strong>{plan.plan_name}</strong>
+                    <Tag color={insurancePlanStatusColor(plan.status)}>
+                      {insurancePlanStatusLabel(plan.status)}
+                    </Tag>
+                  </div>
+                  {deletable ? (
+                    <Popconfirm
+                      title="删除保险方案"
+                      description="确认删除该未投保方案吗？删除后无法恢复。"
+                      okText="删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void handleDeletePlan(plan.id)}
+                    >
+                      <Button
+                        type="text"
+                        danger
+                        size="small"
+                        icon={<DeleteOutlined />}
+                        loading={deletingPlanId === plan.id}
+                      >
+                        删除方案
+                      </Button>
+                    </Popconfirm>
+                  ) : (
+                    <Tooltip title={deleteDisabledReason ?? '当前方案不可删除'}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<DeleteOutlined />}
+                        disabled
+                      >
+                        不可删除
+                      </Button>
+                    </Tooltip>
+                  )}
+                </div>
+                <div className="saved-plan-card__meta">
+                  <span>保存时间：{formatThreadTime(plan.created_at)}</span>
+                  <span>产品数：{plan.items.length} 款</span>
+                  {plan.annual_premium_budget !== null &&
+                  plan.annual_premium_budget !== undefined ? (
+                    <span>年缴参考：¥{textOf(plan.annual_premium_budget)} / 年</span>
+                  ) : null}
+                </div>
+                {plan.summary ? (
+                  <p className="saved-plan-card__summary">{plan.summary}</p>
+                ) : null}
+                <div className="saved-plan-items">
+                  {plan.items.map((item) => (
+                    <div className="plan-item" key={item.id}>
+                      <div className="plan-item__top">
+                        <strong>{item.product_name}</strong>
+                        <span>{formatCategoryLabel(item.category)}</span>
+                      </div>
+                      {item.annual_premium_budget !== null &&
+                      item.annual_premium_budget !== undefined ? (
+                        <small>预算参考：¥{textOf(item.annual_premium_budget)} / 年</small>
+                      ) : null}
+                      {item.recommendation_reason ? (
+                        <p>{item.recommendation_reason}</p>
+                      ) : null}
+                      <ProductStatusAction
+                        productId={String(item.product_id)}
+                        planId={plan.id}
+                        itemId={item.id}
+                        status={productPlanStatus(item.status) ?? 'uninsured'}
+                        onApplyProduct={onApplyProduct}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </Drawer>
     </div>
