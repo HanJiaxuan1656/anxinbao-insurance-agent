@@ -8,8 +8,10 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.common.schemas import PaginationParams
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
+from app.modules.chat_thread.models import ChatThread
 from app.modules.chat_thread.router import get_service, router
 from app.modules.chat_thread.service import ChatThreadService
 
@@ -162,6 +164,31 @@ class ThreadServiceTests(unittest.IsolatedAsyncioTestCase):
             ("assistant", "已为您重新生成方案。"),
         ])
 
+    async def test_list_by_user_paged_serializes_orm_chat_thread(self):
+        now = datetime.now(timezone.utc)
+        orm_thread = ChatThread(
+            id=self.thread_id,
+            user_id=7,
+            title="医疗险咨询",
+            created_at=now,
+            updated_at=now,
+        )
+        self.service.repository.list_by_user_paged = AsyncMock(
+            return_value=([orm_thread], 1)
+        )
+
+        page_result = await self.service.list_by_user_paged(
+            7, PaginationParams(page=1, page_size=20)
+        )
+
+        self.service.repository.list_by_user_paged.assert_awaited_once_with(
+            7, PaginationParams(page=1, page_size=20)
+        )
+        self.assertEqual(page_result.total, 1)
+        self.assertEqual(len(page_result.items), 1)
+        self.assertEqual(page_result.items[0].id, self.thread_id)
+        self.assertEqual(page_result.items[0].title, "医疗险咨询")
+
 
 class ThreadHttpValidationTests(unittest.TestCase):
     def setUp(self):
@@ -180,6 +207,7 @@ class ThreadHttpValidationTests(unittest.TestCase):
         self.service = SimpleNamespace(
             add=AsyncMock(side_effect=result),
             rename=AsyncMock(side_effect=renamed),
+            list_by_user_paged=AsyncMock(),
         )
         app = FastAPI()
         app.include_router(router)
@@ -222,3 +250,31 @@ class ThreadHttpValidationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.service.rename.assert_awaited_once_with(self.thread_id, 7, "new")
         self.assertIsInstance(self.service.rename.await_args.args[0], UUID)
+
+    def test_list_chat_threads_paged_returns_serialized_orm_items(self):
+        now = datetime.now(timezone.utc)
+        orm_thread = ChatThread(
+            id=self.thread_id,
+            user_id=7,
+            title="分页会话",
+            created_at=now,
+            updated_at=now,
+        )
+        session = SimpleNamespace()
+        agent = SimpleNamespace(checkpointer=SimpleNamespace())
+        real_service = ChatThreadService(session, agent)
+        real_service.repository = SimpleNamespace(
+            list_by_user_paged=AsyncMock(return_value=([orm_thread], 1))
+        )
+        self.client.app.dependency_overrides[get_service] = lambda: real_service
+
+        response = self.client.get("/api/v1/chat-threads/page?page=1&page_size=20")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["page"], 1)
+        self.assertEqual(payload["page_size"], 20)
+        self.assertEqual(len(payload["items"]), 1)
+        self.assertEqual(payload["items"][0]["id"], str(self.thread_id))
+        self.assertEqual(payload["items"][0]["title"], "分页会话")

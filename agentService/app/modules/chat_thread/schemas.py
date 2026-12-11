@@ -1,10 +1,9 @@
 from datetime import datetime
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
-from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from pydantic import BaseModel
 
 class ChatThreadCreate(BaseModel):
     """创建会话请求"""
@@ -19,6 +18,8 @@ class ChatThreadCreate(BaseModel):
 
 class ChatThreadResponse(BaseModel):
     """会话响应"""
+
+    model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     title: str

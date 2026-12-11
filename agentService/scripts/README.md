@@ -1,13 +1,35 @@
 # RAG 知识库导入
 
-`ingest_rag.py` 读取状态为 `active` 的保险产品，将 `data/raw/kb/` 中对应的条款解析、优化并导入知识库。
+`ingest_rag.py` 读取状态为 `active` 的保险产品，将 `data/raw/kb/` 中产品 `clause_name` 对应的条款导入知识库。
+
+## 条款文件类型
+
+| 后缀 | 解析 | 整篇优化 | 说明 |
+| --- | --- | --- | --- |
+| `.pdf` | MinerU | 调用模型一次，修复 PDF 表格解析错乱 | 真实条款 PDF，解析结果按内容 SHA-256 缓存。 |
+| `.md` | 直接读取 UTF-8 文本 | 跳过 | 人工编写的演示条款，本身已是按章节组织的结构化正文；不进入 PDF 解析缓存，也不产生模型调用。 |
+
+两种类型后续共用同一套父子块切分、PostgreSQL 父块写入、Milvus 向量写入与失败补偿流程。`.md` 文本同样会保存一份到 `data/cache/rag/optimized/`，便于核对最终入库正文。
+
+## 命令与产品筛选
+
+```bash
+cd agentService
+python scripts/ingest_rag.py                     # 导入全部 active 产品
+python scripts/ingest_rag.py --product-ids 13-24  # 仅导入 id 13 至 24
+python scripts/ingest_rag.py --product-ids 13,15,20
+```
+
+`--product-ids` 支持逗号分隔的单个 ID 与闭区间（如 `13-24`），会自动去重并按 ID 升序处理；单个区间跨度上限为 1000。不传该参数时行为与旧版一致，导入全部 active 产品。指定的 ID 不存在或状态非 `active` 时直接报错，不静默跳过。
+
+由于 PDF 条款每次导入都会重新调用一次整篇优化模型（解析缓存只覆盖 MinerU 阶段），新增产品建议使用 `--product-ids` 只导入目标产品，避免对已有 PDF 重复产生模型调用与费用。
 
 ## 更新顺序
 
 每个产品依次执行：
 
-1. 检查条款路径和文件，确认 MinerU 解析成功且正文非空。
-2. 将整份 Markdown 提交给模型优化一次。输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库。
+1. 校验条款路径必须位于 `data/raw/kb/` 内且文件存在。`.pdf` 需 MinerU 解析成功且正文非空；`.md` 直接读取，空内容立即报错。
+2. `.pdf` 将整份 Markdown 提交给模型优化一次，输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库；`.md` 跳过该步骤，原样作为最终正文。
 3. 切分父子块，拒绝空的切分结果。
 4. 取得 PostgreSQL 全局事务咨询锁，再创建本次导入使用的 Milvus 实例。实例的 schema/index 缓存在锁内读取，避免空库上的多个导入进程缓存旧状态；全部数据库写入和向量更新串行执行。
 5. 在独立事务中插入并提交本次父块，保留历史父块。
@@ -52,4 +74,4 @@
 | `RAG_PARSE_TIMEOUT` | `900` | PDF 解析超时秒数。 |
 | `RAG_CACHE_DIR` | `data/cache/rag` | 解析缓存目录，相对路径以 `agentService` 为基准。 |
 
-原始 Markdown 按 PDF 内容 SHA-256 缓存。完整模型响应通过检查后，会同步保存 UTF-8 Markdown 文件至 `data/cache/rag/optimized/<条款文件名>.md`；保存采用临时文件替换，避免留下半写入文件。截断、空响应或模型调用失败时不会覆盖本地的成功结果。日志记录输入字符数、输出预算、模型 token 用量、完成原因和 Markdown 保存路径。
+原始 Markdown（仅 `.pdf` 分支）按 PDF 内容 SHA-256 缓存。完整模型响应通过检查后，会同步保存 UTF-8 Markdown 文件至 `data/cache/rag/optimized/<条款文件名>.md`；`.md` 条款则直接保存其原文副本。保存采用临时文件替换，避免留下半写入文件。截断、空响应或模型调用失败时不会覆盖本地的成功结果。日志记录输入字符数、输出预算、模型 token 用量、完成原因和 Markdown 保存路径。

@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from contextlib import asynccontextmanager, contextmanager
@@ -457,6 +458,108 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             store.client.query.call_args.kwargs["consistency_level"], "Strong"
         )
+
+    async def test_markdown_clause_skips_mineru_and_optimization_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir.mkdir(parents=True)
+            body = (
+                "# 演示条款\n\n## 第一章 等待期\n\n"
+                "### 第一条 等待期\n等待期为 90 天。\n"
+            )
+            (clause_dir / "演示条款.md").write_text(body, encoding="utf-8")
+
+            deps = self.dependencies(object(), Mock())
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    rag=types.SimpleNamespace(optimization_max_tokens=1024)
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                pipeline = module.RAGPipeline()
+                pipeline._cache_dir = root / "cache"
+                pipeline._mineru = Mock()
+                pipeline._model = Mock()
+                result = pipeline._parse_and_optimize("演示条款.md")
+
+            self.assertEqual(result, body.strip())
+            pipeline._mineru.extract.assert_not_called()
+            pipeline._model.invoke.assert_not_called()
+            optimized = root / "cache" / "optimized" / "演示条款.md"
+            self.assertEqual(optimized.read_text(encoding="utf-8"), body.strip())
+            self.assertFalse((root / "cache" / "parsed").exists())
+
+    async def test_pdf_clause_still_runs_optimization_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "a.pdf").write_bytes(b"dummy pdf")
+
+            deps = self.dependencies(object(), Mock())
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    rag=types.SimpleNamespace(
+                        optimization_max_tokens=1024, parse_timeout=900
+                    )
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                pipeline = module.RAGPipeline()
+                pipeline._cache_dir = root / "cache"
+                pipeline._extract_markdown = Mock(return_value="# 原始\n正文")
+                pipeline._model = Mock()
+                pipeline._model.invoke.return_value = types.SimpleNamespace(
+                    content="  # 优化后\n正文  ", usage_metadata={"total_tokens": 10}
+                )
+                result = pipeline._parse_and_optimize("a.pdf")
+
+            self.assertEqual(result, "# 优化后\n正文")
+            pipeline._model.invoke.assert_called_once()
+            optimized = root / "cache" / "optimized" / "a.md"
+            self.assertEqual(
+                optimized.read_text(encoding="utf-8"), "# 优化后\n正文"
+            )
+
+    async def test_markdown_clause_validates_content_and_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "空条款.md").write_text("   \n", encoding="utf-8")
+
+            deps = self.dependencies(object(), Mock())
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                pipeline = module.RAGPipeline()
+                pipeline._cache_dir = root / "cache"
+                pipeline._mineru = Mock()
+                pipeline._model = Mock()
+
+                with self.assertRaisesRegex(ValueError, "内容为空"):
+                    pipeline._parse_and_optimize("空条款.md")
+                with self.assertRaisesRegex(ValueError, "条款文件必须位于"):
+                    pipeline._parse_and_optimize("../越界条款.md")
+                with self.assertRaises(FileNotFoundError):
+                    pipeline._parse_and_optimize("不存在条款.md")
+
+            pipeline._mineru.extract.assert_not_called()
+            pipeline._model.invoke.assert_not_called()
 
 
 if __name__ == "__main__":

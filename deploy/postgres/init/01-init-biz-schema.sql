@@ -167,6 +167,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_idempotency ON orders(idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
 
 -- ==== V3__seed_products.sql ====
+-- id 1-12 对应 data/raw/kb/ 下的真实条款 PDF；id 13-24 为演示扩展产品，
+-- 其 clause_name 指向同目录的简化 Markdown 条款（导入时跳过 PDF 解析与整篇优化）。
 INSERT INTO products (id, name, clause_name, category, insurer, image_url, description, min_premium, max_premium, target_group, highlights)
 VALUES
 (1, '达尔文宝贝计划12号', '信美相互星辰守护B款少儿重疾险条款.pdf', 'critical_illness', '信美人寿相互保险社', 'https://files.huizecdn.com/file3/M00/91/12/rBYA3Gi1gZ2AXBL7AAYFJxRhbPg411.png', '117种重疾+28种中症+45种轻症，少儿重疾保障灵活。', 285.30, 2501.83, '0-17周岁', ARRAY['117种重疾','少儿保障','可选投保人豁免']),
@@ -180,10 +182,22 @@ VALUES
 (9, '新华人寿E增福优享版', '新华人寿E增福优享版终身寿险互联网条款.pdf', 'life', '新华人寿', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '互联网终身寿险产品。', 10000.00, NULL, '0-70周岁（1-6类职业）', ARRAY['终身寿险','互联网产品']),
 (10, '太平洋小蜜蜂6号综合意外险', '太平洋小蜜蜂6号综合意外险条款.pdf', 'accident', '太平洋财险', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '综合意外险，含意外伤害及可选附加医疗、猝死责任。', 136.00, 298.00, '18-50周岁（1-3类职业）', ARRAY['综合意外','意外医疗','猝死附加']),
 (11, '太平洋小蜜蜂6号玫瑰版综合意外险', '太平洋小蜜蜂6号综合意外险条款.pdf', 'accident', '太平洋财险', 'https://files.huizecdn.com/file3/M00/97/9A/rBYA3GjUuyyAHuBnAAQ7pqK0eTo763.png', '女性场景综合意外险，与标准版共享基础条款。', 169.00, 439.00, '18-50周岁（1-3类职业）', ARRAY['综合意外','女性场景','共享条款']),
-(12, '人保小学童2号Pro学平险', '人保小学童2号Pro学平险学生幼儿意外伤害条款.pdf', 'accident', '中国人保财险', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '学生幼儿综合保障，含意外、住院、重疾等附加责任。', 240.00, 335.00, '3-24周岁', ARRAY['学平险','意外保障','住院医疗','重疾附加'])
+(12, '人保小学童2号Pro学平险', '人保小学童2号Pro学平险学生幼儿意外伤害条款.pdf', 'accident', '中国人保财险', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '学生幼儿综合保障，含意外、住院、重疾等附加责任。', 240.00, 335.00, '3-24周岁', ARRAY['学平险','意外保障','住院医疗','重疾附加']),
+(13, '康护一生2026重大疾病保险', '安和人寿康护一生2026重大疾病保险条款.md', 'critical_illness', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/91/12/rBYA3Gi1gZ2AXBL7AAYFJxRhbPg411.png', '120种重疾+30种中症+45种轻症，等待期90天，终身保障。', 620.00, 5200.00, '28天-50周岁（1-4类职业）', ARRAY['120种重疾','中轻症保障','终身保障']),
+(14, '少儿守护星3号少儿重疾险', '恒安人寿少儿守护星3号重疾险条款.md', 'critical_illness', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/90/E5/rBYA3Gi1BnWALIBtAAYFAsRjzwk030.png', '18种少儿特定重疾额外给付100%保额，含投保人豁免，等待期60天。', 320.00, 2600.00, '28天-17周岁（1-2类职业）', ARRAY['少儿特疾额外赔','投保人豁免','保障至30周岁']),
+(15, '臻享重疾多次给付计划', '瑞泰健康臻享重疾多次给付计划条款.md', 'critical_illness', '瑞泰健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/95/DE/rBYA3GjL0m-AN888AAEX8uDe8d4708.png', '125种重疾分6组最多给付3次，累计最高120万，等待期180天。', 1980.00, 8600.00, '18-55周岁（1-4类职业）', ARRAY['重疾分6组','最多给付3次','累计最高120万']),
+(16, '安心百万医疗险2026（家庭版）', '安和财险安心百万医疗险2026家庭版条款.md', 'medical', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AC/B9/rBYA3GlFEUWAWcX8AAO1o6m75Qg526.png', '家庭共享1万免赔额，一般医疗300万，保证续保20年。', 210.00, 1680.00, '30天-70周岁（1-6类职业）', ARRAY['家庭共享免赔额','保证续保20年','院外特药']),
+(17, '悦享中高端住院医疗险', '恒安健康悦享中高端住院医疗险条款.md', 'medical', '恒安健康保险股份有限公司', 'https://files.huizecdn.com/file3/M00/B0/02/rBYA3GlTLeGAGS9sAAEwUtrU9VE280.png', '零免赔额，覆盖特需部与国际部，年度限额800万，支持直付。', 890.00, 6800.00, '30天-65周岁（1-4类职业）', ARRAY['零免赔额','特需国际部','直付服务']),
+(18, '慢病无忧门急诊医疗险', '瑞泰财险慢病无忧门急诊医疗险条款.md', 'medical', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AC/B9/rBYA3GlFEUWAWcX8AAO1o6m75Qg526.png', '面向高血压、糖尿病等慢病人群，等待期仅15天，含门急诊与药品责任。', 168.00, 980.00, '18-70周岁（慢病人群）', ARRAY['慢病人群可投','等待期15天','门急诊保障']),
+(19, '安和传世2026增额终身寿险', '安和人寿安和传世2026增额终身寿险条款.md', 'life', '安和人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/C1/9A/rBYA3GmJR8qAMR8dAAEJXoRqbAU476.png', '有效保额按年复利2.5%递增，支持减保取现与保单贷款。', 5000.00, NULL, '30天-60周岁（1-6类职业）', ARRAY['有效保额2.5%复利','可减保取现','终身寿险']),
+(20, '恒安福寿定期寿险B款', '恒安人寿恒安福寿定期寿险B款条款.md', 'life', '恒安人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/AA/6B/rBYA3Gk34AKAZAQCAAEf3uIE2EQ251.png', '定期寿险，最高100万保额，航空意外额外给付100%，疾病身故等待期90天。', 380.00, 3200.00, '18-60周岁（1-4类职业）', ARRAY['定期寿险','航空额外给付','最高100万']),
+(21, '瑞泰年年盈年金保险（分红型）', '瑞泰人寿瑞泰年年盈年金保险分红型条款.md', 'life', '瑞泰人寿保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8E/92/rBYA3GitLDaAPo2fAADxu5ximjs300.png', '第5个保单周年日起终身给付生存年金，可参与保单红利分配。', 10000.00, NULL, '30天-65周岁', ARRAY['第5年起领年金','分红型','终身领取']),
+(22, '行者无忧综合意外险（尊享版）', '安和财险行者无忧综合意外险尊享版条款.md', 'accident', '安和财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/98/rBYA3GjUtNOASrCtAAP85DM8wvE838.png', '意外身故伤残100万，意外医疗0免赔100%赔付，含30万猝死责任。', 158.00, 398.00, '18-50周岁（1-3类职业）', ARRAY['意外医疗0免赔','猝死责任','住院津贴']),
+(23, '银发守护老年意外险', '恒安财险银发守护老年意外险条款.md', 'accident', '恒安财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/97/9A/rBYA3GjUuyyAHuBnAAQ7pqK0eTo763.png', '50-80周岁可投，含意外骨折津贴与救护车费用，无需健康告知。', 128.00, 368.00, '50-80周岁', ARRAY['50-80周岁可投','骨折津贴','救护车费用']),
+(24, '安心出行交通意外险', '瑞泰财险安心出行交通意外险条款.md', 'accident', '瑞泰财产保险股份有限公司', 'https://files.huizecdn.com/file3/M00/8A/2C/rBYA3Gia2NCAPoeMAAOJtnYK38s337.png', '航空意外500万，轨道交通100万，可按单次行程投保。', 66.00, 198.00, '30天-75周岁', ARRAY['航空500万','交通场景专属','按次投保'])
 ON CONFLICT (id) DO NOTHING;
 
-SELECT setval(pg_get_serial_sequence('products', 'id'), 12, true);
+SELECT setval(pg_get_serial_sequence('products', 'id'), 24, true);
 
 INSERT INTO rate_table_files (id, product_id, file_name, file_path, status)
 VALUES
@@ -609,7 +623,7 @@ COMMENT ON COLUMN users.updated_at IS '最后更新时间';
 COMMENT ON TABLE products IS '保险商城在售及历史保险产品';
 COMMENT ON COLUMN products.id IS '产品主键';
 COMMENT ON COLUMN products.name IS '商城展示名称';
-COMMENT ON COLUMN products.clause_name IS '主条款文件名，包含 .pdf 后缀';
+COMMENT ON COLUMN products.clause_name IS '主条款文件名：.pdf 走 MinerU 解析与整篇优化，.md 直接作为结构化正文导入';
 COMMENT ON COLUMN products.category IS '险种分类：医疗、重疾、意外或寿险';
 COMMENT ON COLUMN products.insurer IS '承保保险公司';
 COMMENT ON COLUMN products.image_url IS '产品展示图片地址';

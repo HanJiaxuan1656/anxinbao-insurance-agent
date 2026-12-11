@@ -4,13 +4,13 @@
 
 后端采用「父图分发 + 三个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
 
-> 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示。
+> 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示：id 1-12 的产品映射到 `data/raw/kb/` 下的真实条款 PDF，id 13-24 为虚构公司、虚构产品与演示用简化 Markdown 条款，均不构成任何真实保险产品或正式合同条款。
 
 ## 功能演示
 
 ### 1. 保险产品浏览
 
-按医疗险 / 重疾险 / 寿险 / 意外险分类筛选，展示承保公司、适用人群、保障要点与年缴保费参考。
+商城共 24 款产品，医疗险 / 重疾险 / 寿险 / 意外险四类各 6 款，可按分类筛选，展示承保公司、适用人群、保障要点与年缴保费参考。
 
 ![保险产品列表](docs/images/01-product-catalog.png)
 
@@ -58,7 +58,7 @@
 - **智能理赔与审核闭环**：`claim` 子图支持在对话中查询名下保单与理赔进度、按保单产品检索条款并带 `[ref-xxx]` 引用回答理赔材料与责任、以及收集保障中（`active`）保单与出险说明生成草稿（带单轮工具轮次熔断保护）；父图 `validate_claim` 核验保单归属与保障状态并签发草稿 ID，`confirm_claim` 中断展示可编辑理赔确认卡（支持切换保障中保单、填写或修改金额与出险说明）；确认后按 `thread_id + draft_id` 幂等落库创建 `submitted` 案件，并在「个人中心 → 理赔记录」同步展示后续审核结论、审核意见与最近审核时间。
 - **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类（带单轮工具轮次熔断保护），`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉同步查看全部 6 种状态及客服处理说明。
 - **客服与理赔工作台（独立密钥）**：`/api/v1/agent/human-tickets` 与 `/api/v1/agent/claims` 仅认请求头 `X-Agent-Key`，与 JWT 登录体系物理隔离；未配置密钥时接口返回 503。人工工单端点返回未脱敏联系方式并支持 6 种状态互改；理赔审核端点支持跨用户筛选、核定赔付金额、必填驳回原因与状态机流转控制（`paid` 终态不可回退）。
-- **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。
+- **RAG 全链路**：MinerU 解析 PDF → LLM 整理版式 → 父子块切分 → Milvus 混合检索（稠密向量 + BM25 稀疏向量）→ DashScope 语义重排 → 回 PostgreSQL 取父块组装上下文。另支持 `.md` 演示条款：人工编写的 Markdown 直接作为结构化正文，跳过 PDF 解析与整篇优化，其余切分、入库与检索流程一致。
 - **逐句引用溯源**：工具层通过请求级计数器 `ClauseRefCounter` 为同轮多次条款检索分配连续唯一编号（`ref-001`、`ref-002`…），避免多产品对比互相覆盖；流结束后按本轮最终 `AIMessage.id` 写入 State，由 checkpointer 持久化，刷新页面引用不丢失。
 - **认证与数据隔离**：提供用户名/邮箱注册与登录，采用 `pwdlib (Argon2)` 加盐哈希存储密码、`PyJWT` 签发 Bearer Token；所有会话、方案与工单接口均在服务端验签并校验 `active` 状态后提取 `user_id`。
 - **并发一致性**：PostgreSQL advisory lock 实现跨 worker 的同会话互斥；checkpointer 独立连接池避免长 SSE 占满业务池；会话删除在单事务内完成；前端切换会话或主动停止时通过 `AbortController` 中止在途请求。
@@ -73,7 +73,7 @@
 | 服务 | FastAPI + Uvicorn（异步） |
 | 认证 | PyJWT + pwdlib / Argon2（Bearer JWT 鉴权） |
 | Agent | LangGraph 1.x / LangChain 1.5（父图 + `create_agent` 子图 + 中间件 + `interrupt`） |
-| RAG | MinerU（PDF 解析）、Milvus 3.0（向量检索）、DashScope（Embedding / Rerank / LLM） |
+| RAG | MinerU（PDF 解析，另支持 Markdown 条款直入）、Milvus 3.0（向量检索）、DashScope（Embedding / Rerank / LLM） |
 | 数据 | PostgreSQL 16（业务表 + LangGraph checkpointer + 父块） |
 | 基础设施 | 独立部署的 PostgreSQL 与 Milvus（可选 Attu / MinIO） |
 | 语言 | Python 3.11+（推荐 3.12）、Node.js 18+ |
@@ -151,8 +151,8 @@ hm-insurance/
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
-│   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（207 项）
+│   ├── data/raw/kb/              # 原始条款 PDF 与演示用 Markdown 条款
+│   ├── tests/                    # unittest 离线回归测试（216 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
@@ -257,14 +257,15 @@ python -m app.main
 
 ### 4. 导入条款知识库（可选但推荐）
 
-将条款 PDF 放入 `agentService/data/raw/kb/`，然后执行：
+将条款文件放入 `agentService/data/raw/kb/`：`.pdf` 走 MinerU 解析 + LLM 整篇优化，`.md` 直接作为结构化正文导入。产品的 `clause_name` 需与该目录下的文件名一致，然后执行：
 
 ```bash
 cd agentService
-python scripts/ingest_rag.py
+python scripts/ingest_rag.py                    # 导入全部 active 产品
+python scripts/ingest_rag.py --product-ids 13-24  # 仅导入指定产品，支持逗号列表与闭区间
 ```
 
-脚本会按产品状态 `active` 逐份解析 PDF、用 LLM 整理 Markdown、切分父子块，并写入 PostgreSQL 与 Milvus。解析结果按 SHA-256 缓存，重复导入会跳过已解析文件；详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
+脚本会按产品状态 `active` 逐个处理条款、切分父子块，并写入 PostgreSQL 与 Milvus。PDF 解析结果按 SHA-256 缓存，重复导入会跳过已解析文件；`--product-ids` 可用于只导入新增产品，避免把已有 PDF 条款重新送进整篇优化模型。指定的 ID 不存在或非 `active` 时会直接报错，不会静默跳过。详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
 
 > 未导入知识库时 API 仍可启动，条款检索会返回空列表；首次导入后无需重启 API。
 
@@ -394,14 +395,14 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 
 ## 测试与构建
 
-后端离线回归测试（207 项）：
+后端离线回归测试（216 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、投保幂等生成订单与保单、存量已投保方案自愈补齐、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、智能理赔子图消息清洗与轮次熔断、理赔草稿校验/确认中断/幂等建单与跨用户冲突保护、理赔审核端密钥校验/状态流转矩阵/必填核定金额与驳回说明、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、RAG 并发锁与导入失败补偿等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、投保幂等生成订单与保单、存量已投保方案自愈补齐、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、智能理赔子图消息清洗与轮次熔断、理赔草稿校验/确认中断/幂等建单与跨用户冲突保护、理赔审核端密钥校验/状态流转矩阵/必填核定金额与驳回说明、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、RAG 并发锁与导入失败补偿、Markdown 条款跳过 PDF 解析与整篇优化、PDF 条款仍执行整篇优化、条款路径与空内容校验，以及导入脚本 `--product-ids` 的区间/列表解析与缺失 ID 拦截等。
 
 前端单元测试、代码检查与构建：
 

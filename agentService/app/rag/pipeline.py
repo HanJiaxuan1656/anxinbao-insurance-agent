@@ -132,6 +132,16 @@ class RAGPipeline:
         if not file_path.is_file():
             raise FileNotFoundError(f"条款文件不存在：{file_path}")
         markdown = self._extract_markdown(file_path)
+        if file_path.suffix.lower() == ".md":
+            # 整篇优化提示词只用于修复 PDF 表格解析错乱。Markdown 条款
+            # 由人工按章节编写，直接作为最终正文，避免一次无收益的模型调用。
+            self._save_optimized_markdown(file_path, markdown)
+            logger.info(
+                "Markdown 条款跳过整篇优化",
+                clause_name=clause_name,
+                output_chars=len(markdown),
+            )
+            return markdown
         logger.info(
             "开始整篇优化条款",
             clause_name=clause_name,
@@ -185,6 +195,19 @@ class RAGPipeline:
         return output_path
 
     def _extract_markdown(self, file_path: Path) -> str:
+        if file_path.suffix.lower() == ".md":
+            # 人工编写的 Markdown 条款本身就是结构化正文，
+            # 无需 MinerU 解析，也不进入按 PDF 字节哈希的解析缓存。
+            markdown = file_path.read_text(encoding="utf-8").strip()
+            if not markdown:
+                raise ValueError(f"Markdown 条款内容为空：{file_path.name}")
+            logger.info(
+                "读取 Markdown 条款",
+                clause_name=file_path.name,
+                input_chars=len(markdown),
+            )
+            return markdown
+
         source_hash = sha256(file_path.read_bytes()).hexdigest()
         cache_path = self._cache_dir / "parsed" / f"{source_hash}.json"
         if cache_path.is_file():
