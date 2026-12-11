@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, PaginationParams
 from app.core.exceptions import ApplicationError
 
 from .agent_schemas import AgentTicketRead, AgentTicketUpdate
@@ -74,6 +75,17 @@ class HumanTicketService:
         tickets = await self.repository.list_by_user(user_id)
         return [HandoffTicketRead.from_ticket(ticket) for ticket in tickets]
 
+    async def list_tickets_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> PageResult[HandoffTicketRead]:
+        tickets, total = await self.repository.list_by_user_paged(user_id, pagination)
+        return PageResult(
+            items=[HandoffTicketRead.from_ticket(ticket) for ticket in tickets],
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
+
     async def get_ticket(self, user_id: int, ticket_id: UUID) -> HandoffTicketRead:
         ticket = await self.repository.find_owned(user_id, ticket_id)
         if ticket is None:
@@ -86,6 +98,18 @@ class HumanTicketService:
         """客服侧全量列表：不带 user_id 过滤，返回未脱敏视图。"""
         tickets = await self.repository.list_all(status)
         return [AgentTicketRead.from_ticket(ticket) for ticket in tickets]
+
+    async def list_all_tickets_paged(
+        self, pagination: PaginationParams, status: str | None = None
+    ) -> PageResult[AgentTicketRead]:
+        """客服侧分页列表：不带 user_id 过滤，返回未脱敏视图。"""
+        tickets, total = await self.repository.list_all_paged(pagination, status)
+        return PageResult(
+            items=[AgentTicketRead.from_ticket(ticket) for ticket in tickets],
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
     async def update_ticket(
         self, ticket_id: UUID, data: AgentTicketUpdate

@@ -3,6 +3,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.pagination import paginate_scalars
+from app.common.schemas import PaginationParams
+
 from .models import HumanHandoffTicket
 from .schemas import HandoffTicketCreate
 
@@ -55,6 +58,19 @@ class HumanTicketRepository:
         )
         return list(result.all())
 
+    async def list_by_user_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> tuple[list[HumanHandoffTicket], int]:
+        statement = (
+            select(HumanHandoffTicket)
+            .where(HumanHandoffTicket.user_id == user_id)
+            .order_by(
+                HumanHandoffTicket.created_at.desc(),
+                HumanHandoffTicket.id.desc(),
+            )
+        )
+        return await paginate_scalars(self.session, statement, pagination)
+
     async def find_owned(
         self, user_id: int, ticket_id: UUID
     ) -> HumanHandoffTicket | None:
@@ -78,6 +94,19 @@ class HumanTicketRepository:
         )
         result = await self.session.scalars(statement)
         return list(result.all())
+
+    async def list_all_paged(
+        self, pagination: PaginationParams, status: str | None = None
+    ) -> tuple[list[HumanHandoffTicket], int]:
+        """客服侧分页查询：不带 user_id 过滤，可按状态筛选。"""
+        statement = select(HumanHandoffTicket)
+        if status is not None:
+            statement = statement.where(HumanHandoffTicket.status == status)
+        statement = statement.order_by(
+            HumanHandoffTicket.created_at.desc(),
+            HumanHandoffTicket.id.desc(),
+        )
+        return await paginate_scalars(self.session, statement, pagination)
 
     async def find_any(self, ticket_id: UUID) -> HumanHandoffTicket | None:
         return await self.session.scalar(

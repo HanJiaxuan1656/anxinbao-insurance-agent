@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.pagination import paginate_scalars
+from app.common.schemas import PaginationParams
 from app.modules.insurance_plan.models import (
     InsurancePlan,
     InsurancePlanItem,
@@ -594,3 +596,15 @@ class InsurancePlanRepository:
         ).all()
 
         return [await self._load_plan_read(plan_orm) for plan_orm in plans_orm]
+
+    async def find_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> tuple[list[InsurancePlanRead], int]:
+        statement = (
+            select(InsurancePlan)
+            .where(InsurancePlan.user_id == user_id)
+            .order_by(InsurancePlan.created_at.desc(), InsurancePlan.id.desc())
+        )
+        plans_orm, total = await paginate_scalars(self.session, statement, pagination)
+        plans = [await self._load_plan_read(plan_orm) for plan_orm in plans_orm]
+        return plans, total

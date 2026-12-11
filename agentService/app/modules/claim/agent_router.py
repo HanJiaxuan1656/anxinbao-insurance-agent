@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.human_ticket.agent_router import verify_agent_key
 
@@ -31,6 +32,19 @@ async def list_agent_claims(
     service: ClaimService = Depends(get_agent_claim_service),
 ) -> list[AgentClaimRead]:
     return await service.list_all_claims(status)
+
+
+@router.get(
+    "/page",
+    response_model=PageResult[AgentClaimRead],
+    dependencies=[Depends(verify_agent_key)],
+)
+async def list_agent_claims_paged(
+    pagination: Pagination,
+    status: ClaimStatus | None = Query(default=None),
+    service: ClaimService = Depends(get_agent_claim_service),
+) -> PageResult[AgentClaimRead]:
+    return await service.list_all_claims_paged(pagination, status)
 
 
 @router.patch(

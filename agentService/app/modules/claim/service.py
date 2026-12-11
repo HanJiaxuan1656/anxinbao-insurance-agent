@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, PaginationParams
 from app.core.exceptions import ApplicationError
 from app.modules.policy.repository import PolicyRepository
 from app.modules.policy.service import PolicyNotFoundError
@@ -62,6 +63,17 @@ class ClaimService:
 
     async def list_claims(self, user_id: int) -> list[ClaimRead]:
         return await self.repository.list_by_user(user_id)
+
+    async def list_claims_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> PageResult[ClaimRead]:
+        claims, total = await self.repository.list_by_user_paged(user_id, pagination)
+        return PageResult(
+            items=claims,
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
     async def get_claim(self, user_id: int, claim_id: UUID) -> ClaimRead:
         claim = await self.repository.find_owned(user_id, claim_id)
@@ -163,6 +175,17 @@ class ClaimService:
         self, status: str | None = None
     ) -> list[AgentClaimRead]:
         return await self.repository.list_all(status)
+
+    async def list_all_claims_paged(
+        self, pagination: PaginationParams, status: str | None = None
+    ) -> PageResult[AgentClaimRead]:
+        claims, total = await self.repository.list_all_paged(pagination, status)
+        return PageResult(
+            items=claims,
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
     async def update_claim(
         self, claim_id: UUID, data: AgentClaimUpdate

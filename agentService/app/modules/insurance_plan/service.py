@@ -3,6 +3,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, PaginationParams
 from app.modules.insurance_plan.exceptions import InsurancePlanNotFoundError
 from app.modules.insurance_plan.repository import InsurancePlanRepository
 from app.modules.insurance_plan.schemas import (
@@ -99,6 +100,17 @@ class InsurancePlanService:
         user_id: int,
     ) -> list[InsurancePlanRead]:
         return await self.repository.find(user_id=user_id)
+
+    async def find_plan_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> PageResult[InsurancePlanRead]:
+        plans, total = await self.repository.find_paged(user_id, pagination)
+        return PageResult(
+            items=plans,
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
     async def get_plan(
         self,

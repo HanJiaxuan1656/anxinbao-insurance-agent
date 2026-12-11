@@ -3,6 +3,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.pagination import paginate_rows
+from app.common.schemas import PaginationParams
 from app.modules.product.models import Product
 
 from .models import Policy
@@ -54,6 +56,18 @@ class PolicyRepository:
             )
         ).all()
         return [self._to_read(policy, product) for policy, product in rows]
+
+    async def list_by_user_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> tuple[list[PolicyRead], int]:
+        statement = (
+            select(Policy, Product)
+            .join(Product, Product.id == Policy.product_id)
+            .where(Policy.user_id == user_id)
+            .order_by(Policy.effective_at.desc(), Policy.created_at.desc())
+        )
+        rows, total = await paginate_rows(self.session, statement, pagination)
+        return [self._to_read(policy, product) for policy, product in rows], total
 
     async def find_owned(self, user_id: int, policy_id: UUID) -> PolicyRead | None:
         row = (

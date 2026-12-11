@@ -4,12 +4,18 @@ import {
   SafetyCertificateOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Empty, Modal, Segmented, Skeleton } from 'antd';
+import { Alert, Button, Empty, Modal, Pagination, Segmented, Skeleton } from 'antd';
 import { useEffect, useState } from 'react';
 
-import { listProducts } from './api';
+import { listProductsPage } from './api';
 import { AuthModal } from './AuthModal';
 import { CATEGORY_LABELS } from './categoryLabels';
+import {
+  DEFAULT_PAGE,
+  PRODUCT_PAGE_SIZE,
+  PRODUCT_PAGE_SIZE_OPTIONS,
+  clampPage,
+} from './paginationState';
 import { ProductCard } from './ProductCard';
 import type { AuthSession, InsuranceCategory, Product } from './types';
 
@@ -42,6 +48,9 @@ export function HomePage({
 }: HomePageProps) {
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [products, setProducts] = useState<Product[]>([]);
+  const [page, setPage] = useState(DEFAULT_PAGE);
+  const [pageSize, setPageSize] = useState(PRODUCT_PAGE_SIZE);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(initialAuthTarget !== null);
@@ -55,17 +64,40 @@ export function HomePage({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    listProducts(category, controller.signal)
-      .then(setProducts)
+    listProductsPage(category, { page, page_size: pageSize }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setProducts(result.items);
+        setTotal(result.total);
+        // 筛选后总数变小导致当前页越界时，回退到最后一页并重新加载。
+        const clamped = clampPage(result.page, result.total, result.page_size);
+        if (clamped !== page) setPage(clamped);
+      })
       .catch((reason) => {
         if (reason instanceof DOMException && reason.name === 'AbortError') return;
+        if (controller.signal.aborted) return;
         setError(reason instanceof Error ? reason.message : '产品加载失败');
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [category, reloadKey]);
+  }, [category, page, pageSize, reloadKey]);
+
+  function changeCategory(nextCategory: CategoryFilter) {
+    setCategory(nextCategory);
+    setPage(DEFAULT_PAGE);
+  }
+
+  function changePage(nextPage: number, nextSize?: number) {
+    // antd 在切换每页条数时同样触发 onChange；此时重置到第 1 页，避免页码越界。
+    if (nextSize !== undefined && nextSize !== pageSize) {
+      setPageSize(nextSize);
+      setPage(DEFAULT_PAGE);
+      return;
+    }
+    setPage(nextPage);
+  }
 
   function openAuth(target: '/advisor' | '/profile' | null = null) {
     setRedirectAfterLogin(target);
@@ -157,13 +189,13 @@ export function HomePage({
               <h2>保险产品</h2>
               <p>根据保障需求选择合适的产品类型</p>
             </div>
-            <span>{loading ? '正在加载' : `共 ${products.length} 款产品`}</span>
+            <span>{loading ? '正在加载' : `共 ${total} 款产品`}</span>
           </div>
           <div className="category-filter" aria-label="按保险类型筛选">
             <Segmented<CategoryFilter>
               value={category}
               options={CATEGORY_OPTIONS}
-              onChange={setCategory}
+              onChange={changeCategory}
             />
           </div>
 
@@ -193,6 +225,17 @@ export function HomePage({
           ) : (
             <Empty description="该类型暂时没有可展示的产品" />
           )}
+          <div className="products-pagination">
+            <Pagination
+              current={page}
+              pageSize={pageSize}
+              total={total}
+              showSizeChanger
+              pageSizeOptions={PRODUCT_PAGE_SIZE_OPTIONS}
+              showTotal={(count) => `共 ${count} 款产品`}
+              onChange={changePage}
+            />
+          </div>
         </section>
 
         <section className="service-strip" id="service">

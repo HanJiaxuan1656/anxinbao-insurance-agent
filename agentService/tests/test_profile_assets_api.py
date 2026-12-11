@@ -448,6 +448,45 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertIsNone(target["holder_name"])
         self.assertEqual(target["policy_snapshot"]["insured_profile"]["年龄"], "23岁")
 
+    def test_paged_endpoints_return_page_result_and_isolate_users(self):
+        # 先投保生成第二份保单，使当前用户有 2 份（1 active + 1 expired），他人保单不计入。
+        self.client.patch(
+            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
+        )
+        first = self.client.get("/api/v1/policies/page?page=1&page_size=1")
+        self.assertEqual(first.status_code, 200)
+        body = first.json()
+        self.assertEqual(set(body), {"items", "page", "page_size", "total"})
+        self.assertEqual(body["page"], 1)
+        self.assertEqual(body["page_size"], 1)
+        self.assertEqual(body["total"], 2)
+        self.assertEqual(len(body["items"]), 1)
+
+        second = self.client.get("/api/v1/policies/page?page=2&page_size=1").json()
+        self.assertEqual(second["page"], 2)
+        self.assertEqual(second["total"], 2)
+        self.assertEqual(len(second["items"]), 1)
+        self.assertNotEqual(body["items"][0]["id"], second["items"][0]["id"])
+
+        # 第三页越界：total 不变、items 为空。
+        third = self.client.get("/api/v1/policies/page?page=3&page_size=1").json()
+        self.assertEqual(third["total"], 2)
+        self.assertEqual(third["items"], [])
+
+        # 订单分页：投保生成 1 单，他人的订单隔离。
+        orders = self.client.get("/api/v1/orders/page?page=1&page_size=10").json()
+        self.assertEqual(orders["total"], 1)
+        self.assertEqual(len(orders["items"]), 1)
+
+        # 方案分页：当前用户 1 个方案。
+        plans = self.client.get("/api/v1/insurance-plans/page?page=1&page_size=10").json()
+        self.assertEqual(plans["total"], 1)
+
+    def test_paged_endpoints_reject_invalid_pagination(self):
+        for query in ("page=0", "page=-1", "page=abc", "page=1&page_size=0", "page=1&page_size=101"):
+            res = self.client.get(f"/api/v1/policies/page?{query}")
+            self.assertEqual(res.status_code, 422, msg=query)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,9 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
+from app.common.schemas import PageResult, PaginationParams
 from app.modules.product.models import Product
 from app.modules.product.repository import ProductRepository
-from app.modules.product.schemas import CandidateProductQuery
+from app.modules.product.schemas import CandidateProductQuery, ProductResponse
 
 
 class ProductService:
@@ -15,6 +16,19 @@ class ProductService:
         category: str | None = None,
     ) -> list[Product]:
         return await self.repository.find_by_category(category)
+
+    async def list_products_paged(
+        self, category: str | None, pagination: PaginationParams
+    ) -> PageResult[ProductResponse]:
+        products, total = await self.repository.find_by_category_paged(
+            category, pagination
+        )
+        return PageResult(
+            items=[ProductResponse.model_validate(p) for p in products],
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
     async def list_candidates(
             self,

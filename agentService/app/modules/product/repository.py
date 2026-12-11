@@ -1,6 +1,9 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
+
+from app.common.pagination import paginate_scalars
+from app.common.schemas import PaginationParams
 from app.modules.product.models import Product
 
 
@@ -26,6 +29,19 @@ class ProductRepository:
             .order_by(Product.id.asc())
         )
         return products.all()
+
+    async def find_by_category_paged(
+        self, category: str | None, pagination: PaginationParams
+    ) -> tuple[list[Product], int]:
+        conditions = [Product.status == "active"]
+        if category:
+            conditions.append(Product.category == category)
+        statement = (
+            select(Product)
+            .where(*conditions)
+            .order_by(Product.id.asc())
+        )
+        return await paginate_scalars(self.session, statement, pagination)
 
     async def find_limited_by_category(
             self,

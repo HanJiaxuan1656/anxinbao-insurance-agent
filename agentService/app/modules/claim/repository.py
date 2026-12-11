@@ -5,6 +5,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.pagination import paginate_rows
+from app.common.schemas import PaginationParams
 from app.modules.auth.models import User
 from app.modules.policy.models import Policy
 from app.modules.product.models import Product
@@ -69,6 +71,19 @@ class ClaimRepository:
         ).all()
         return [self._to_read(claim, policy, product) for claim, policy, product in rows]
 
+    async def list_by_user_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> tuple[list[ClaimRead], int]:
+        statement = (
+            select(Claim, Policy, Product)
+            .outerjoin(Policy, Policy.id == Claim.policy_id)
+            .outerjoin(Product, Product.id == Claim.product_id)
+            .where(Claim.user_id == user_id)
+            .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc())
+        )
+        rows, total = await paginate_rows(self.session, statement, pagination)
+        return [self._to_read(claim, policy, product) for claim, policy, product in rows], total
+
     async def find_owned(self, user_id: int, claim_id: UUID) -> ClaimRead | None:
         row = (
             await self.session.execute(
@@ -130,6 +145,25 @@ class ClaimRepository:
             AgentClaimRead.from_parts(claim, policy, product, user)
             for claim, policy, product, user in rows
         ]
+
+    async def list_all_paged(
+        self, pagination: PaginationParams, status: str | None = None
+    ) -> tuple[list[AgentClaimRead], int]:
+        """后台审核侧分页查询：跨用户返回全部理赔记录，可按状态筛选。"""
+        statement = (
+            select(Claim, Policy, Product, User)
+            .outerjoin(Policy, Policy.id == Claim.policy_id)
+            .outerjoin(Product, Product.id == Claim.product_id)
+            .outerjoin(User, User.id == Claim.user_id)
+        )
+        if status is not None:
+            statement = statement.where(Claim.status == status)
+        statement = statement.order_by(Claim.submitted_at.desc(), Claim.id.desc())
+        rows, total = await paginate_rows(self.session, statement, pagination)
+        return [
+            AgentClaimRead.from_parts(claim, policy, product, user)
+            for claim, policy, product, user in rows
+        ], total
 
     async def find_any_with_relations(
         self, claim_id: UUID

@@ -23,6 +23,7 @@ import {
   Empty,
   Input,
   Modal,
+  Pagination,
   Popconfirm,
   Select,
   Spin,
@@ -63,7 +64,7 @@ import {
   deleteInsurancePlan,
   getChatHistory,
   getInsurancePlan,
-  listChatThreads,
+  listChatThreadsPage,
   listHumanTickets,
   listInsurancePlans,
   listPolicies,
@@ -106,6 +107,8 @@ interface ApplyProductTarget {
 
 export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, onApplyProduct }: AdvisorPageProps) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [threadPage, setThreadPage] = useState(1);
+  const [threadTotal, setThreadTotal] = useState(0);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -427,30 +430,36 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     }
   }
 
-  useEffect(() => {
-    let ignore = false;
-    async function loadThreads() {
+  const loadThreadPage = useCallback(
+    async (targetPage: number, ignore: () => boolean) => {
       setLoadingThreads(true);
       setError(null);
       try {
-        const loaded = await listChatThreads(accessToken);
-        if (ignore) return;
-        if (loaded.length === 0) {
+        const result = await listChatThreadsPage(accessToken, {
+          page: targetPage,
+          page_size: 20,
+        });
+        if (ignore()) return;
+        setThreadTotal(result.total);
+        if (targetPage === 1 && result.items.length === 0) {
           const thread = await createChatThread(accessToken);
-          if (ignore) return;
+          if (ignore()) return;
           setThreads([thread]);
+          setThreadTotal(1);
           activeThreadIdRef.current = thread.id;
           setActiveThreadId(thread.id);
           setMessages([]);
           setPendingInterrupt(null);
           return;
         }
-        setThreads(loaded);
-        activeThreadIdRef.current = loaded[0].id;
-        setActiveThreadId(loaded[0].id);
-        await loadMessages(loaded[0].id);
+        setThreads(result.items);
+        if (targetPage === 1 && result.items.length > 0) {
+          activeThreadIdRef.current = result.items[0].id;
+          setActiveThreadId(result.items[0].id);
+          await loadMessages(result.items[0].id);
+        }
       } catch (reason) {
-        if (!ignore) {
+        if (!ignore()) {
           if (isUnauthorized(reason)) {
             onSessionExpired();
             return;
@@ -458,14 +467,24 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
           setError(reason instanceof Error ? reason.message : '会话加载失败');
         }
       } finally {
-        if (!ignore) setLoadingThreads(false);
+        if (!ignore()) setLoadingThreads(false);
       }
-    }
-    void loadThreads();
+    },
+    [accessToken, loadMessages, onSessionExpired],
+  );
+
+  useEffect(() => {
+    let ignore = false;
+    void loadThreadPage(1, () => ignore);
     return () => {
       ignore = true;
     };
-  }, [createThread, loadMessages, onSessionExpired, accessToken]);
+  }, [loadThreadPage]);
+
+  function changeThreadPage(nextPage: number) {
+    setThreadPage(nextPage);
+    void loadThreadPage(nextPage, () => false);
+  }
 
   useLayoutEffect(() => {
     if (instantScrollRef.current) {
@@ -770,6 +789,16 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
                 </div>
               </div>
             ))}
+          </div>
+          <div className="thread-pagination">
+            <Pagination
+              current={threadPage}
+              pageSize={20}
+              total={threadTotal}
+              size="small"
+              showSizeChanger={false}
+              onChange={changeThreadPage}
+            />
           </div>
         </aside>
 

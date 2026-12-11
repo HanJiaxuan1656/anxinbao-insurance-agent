@@ -3,6 +3,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.pagination import paginate_scalars
+from app.common.schemas import PaginationParams
+
 from .models import Order
 
 
@@ -17,6 +20,16 @@ class OrderRepository:
             .order_by(Order.created_at.desc(), Order.id.desc())
         )
         return list(result.all())
+
+    async def list_by_user_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> tuple[list[Order], int]:
+        statement = (
+            select(Order)
+            .where(Order.user_id == user_id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+        )
+        return await paginate_scalars(self.session, statement, pagination)
 
     async def find_owned(self, user_id: int, order_id: UUID) -> Order | None:
         return await self.session.scalar(

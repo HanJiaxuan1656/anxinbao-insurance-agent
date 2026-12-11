@@ -18,11 +18,10 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   AGENT_CLAIM_STATUS_OPTIONS,
-  filterAgentClaims,
   getAllowedClaimNextStatuses,
   isAgentClaimStatus,
   validateAgentClaimUpdate,
@@ -31,7 +30,6 @@ import {
   AGENT_TICKET_STATUS_OPTIONS,
   agentTicketStatusColor,
   agentTicketStatusLabel,
-  filterAgentTickets,
   formatAgentTicketTime,
   isAgentTicketStatus,
   validateAgentTicketUpdate,
@@ -39,8 +37,9 @@ import {
 import {
   ApiError,
   clearAgentKey,
-  listAgentClaims,
-  listAgentTickets,
+  listAgentClaimsPage,
+  listAgentTicketsPage,
+  DEFAULT_PAGE_SIZE,
   readAgentKey,
   saveAgentKey,
   updateAgentClaim,
@@ -89,6 +88,8 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
 
   // 人工工单状态
   const [tickets, setTickets] = useState<AgentTicket[]>([]);
+  const [ticketPage, setTicketPage] = useState(1);
+  const [ticketTotal, setTicketTotal] = useState(0);
   const [ticketsLoaded, setTicketsLoaded] = useState(false);
   const [loadingTickets, setLoadingTickets] = useState(false);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
@@ -101,6 +102,8 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
 
   // 理赔审核状态
   const [claims, setClaims] = useState<AgentClaim[]>([]);
+  const [claimPage, setClaimPage] = useState(1);
+  const [claimTotal, setClaimTotal] = useState(0);
   const [claimsLoaded, setClaimsLoaded] = useState(false);
   const [loadingClaims, setLoadingClaims] = useState(false);
   const [claimsError, setClaimsError] = useState<string | null>(null);
@@ -134,7 +137,7 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
   }, []);
 
   const refreshTickets = useCallback(
-    async (key: string) => {
+    async (key: string, targetPage = 1, statusOverride?: TicketStatusFilter) => {
       ticketAbortRef.current?.abort();
       const controller = new AbortController();
       ticketAbortRef.current = controller;
@@ -142,12 +145,21 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
       setTicketsError(null);
       setGateError(null);
       try {
-        const loaded = await listAgentTickets(key, undefined, controller.signal);
+        const result = await listAgentTicketsPage(
+          key,
+          { page: targetPage, page_size: DEFAULT_PAGE_SIZE },
+          (statusOverride ?? ticketStatusFilter) === 'all'
+            ? undefined
+            : (statusOverride ?? ticketStatusFilter),
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
-        setTickets(loaded);
+        setTickets(result.items);
+        setTicketTotal(result.total);
+        setTicketPage(result.page);
         setTicketsLoaded(true);
         setSelectedTicket((current) =>
-          current ? loaded.find((item) => item.id === current.id) ?? null : null,
+          current ? result.items.find((item) => item.id === current.id) ?? null : null,
         );
       } catch (reason) {
         if (
@@ -169,11 +181,11 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
         }
       }
     },
-    [resetToGate],
+    [resetToGate, ticketStatusFilter],
   );
 
   const refreshClaims = useCallback(
-    async (key: string) => {
+    async (key: string, targetPage = 1, statusOverride?: ClaimStatusFilter) => {
       claimAbortRef.current?.abort();
       const controller = new AbortController();
       claimAbortRef.current = controller;
@@ -181,12 +193,21 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
       setClaimsError(null);
       setGateError(null);
       try {
-        const loaded = await listAgentClaims(key, undefined, controller.signal);
+        const result = await listAgentClaimsPage(
+          key,
+          { page: targetPage, page_size: DEFAULT_PAGE_SIZE },
+          (statusOverride ?? claimStatusFilter) === 'all'
+            ? undefined
+            : (statusOverride ?? claimStatusFilter),
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
-        setClaims(loaded);
+        setClaims(result.items);
+        setClaimTotal(result.total);
+        setClaimPage(result.page);
         setClaimsLoaded(true);
         setSelectedClaim((current) =>
-          current ? loaded.find((item) => item.id === current.id) ?? null : null,
+          current ? result.items.find((item) => item.id === current.id) ?? null : null,
         );
       } catch (reason) {
         if (
@@ -208,7 +229,7 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
         }
       }
     },
-    [resetToGate],
+    [resetToGate, claimStatusFilter],
   );
 
   useEffect(() => {
@@ -242,16 +263,6 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
     }
   }
 
-  const visibleTickets = useMemo(
-    () => filterAgentTickets(tickets, ticketStatusFilter),
-    [tickets, ticketStatusFilter],
-  );
-
-  const visibleClaims = useMemo(
-    () => filterAgentClaims(claims, claimStatusFilter),
-    [claims, claimStatusFilter],
-  );
-
   async function enterWorkbench() {
     const trimmed = keyInput.trim();
     if (!trimmed) {
@@ -274,18 +285,32 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
     setGateError(null);
     try {
       if (targetTab === 'claims') {
-        const loaded = await listAgentClaims(trimmed, undefined, controller.signal);
+        const result = await listAgentClaimsPage(
+          trimmed,
+          { page: 1, page_size: DEFAULT_PAGE_SIZE },
+          undefined,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         saveAgentKey(trimmed);
         setAgentKey(trimmed);
-        setClaims(loaded);
+        setClaims(result.items);
+        setClaimTotal(result.total);
+        setClaimPage(1);
         setClaimsLoaded(true);
       } else {
-        const loaded = await listAgentTickets(trimmed, undefined, controller.signal);
+        const result = await listAgentTicketsPage(
+          trimmed,
+          { page: 1, page_size: DEFAULT_PAGE_SIZE },
+          undefined,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         saveAgentKey(trimmed);
         setAgentKey(trimmed);
-        setTickets(loaded);
+        setTickets(result.items);
+        setTicketTotal(result.total);
+        setTicketPage(1);
         setTicketsLoaded(true);
       }
       setKeyInput('');
@@ -633,7 +658,11 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
                       <Select<TicketStatusFilter>
                         value={ticketStatusFilter}
                         style={{ width: 200 }}
-                        onChange={(value) => setTicketStatusFilter(value)}
+                        onChange={(value) => {
+                          setTicketStatusFilter(value);
+                          setTicketPage(1);
+                          void refreshTickets(agentKey, 1, value);
+                        }}
                         options={[
                           { value: 'all', label: '全部状态' },
                           ...AGENT_TICKET_STATUS_OPTIONS.map((option) => ({
@@ -642,15 +671,27 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
                           })),
                         ]}
                       />
-                      <Text type="secondary">共 {visibleTickets.length} 条工单</Text>
+                      <Text type="secondary">共 {ticketTotal} 条工单</Text>
                     </div>
                     <Table<AgentTicket>
                       rowKey="id"
                       columns={ticketColumns}
-                      dataSource={visibleTickets}
+                      dataSource={tickets}
                       loading={loadingTickets}
                       scroll={{ x: 1080 }}
-                      pagination={{ pageSize: 10, showSizeChanger: false }}
+                      pagination={{
+                        current: ticketPage,
+                        pageSize: DEFAULT_PAGE_SIZE,
+                        total: ticketTotal,
+                        position: ['bottomCenter'],
+                        showSizeChanger: false,
+                        hideOnSinglePage: false,
+                        showTotal: (total) => `共 ${total} 条`,
+                        onChange: (nextPage) => {
+                          setTicketPage(nextPage);
+                          void refreshTickets(agentKey, nextPage);
+                        },
+                      }}
                       locale={{ emptyText: '暂无工单' }}
                     />
                   </>
@@ -678,7 +719,11 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
                       <Select<ClaimStatusFilter>
                         value={claimStatusFilter}
                         style={{ width: 200 }}
-                        onChange={(value) => setClaimStatusFilter(value)}
+                        onChange={(value) => {
+                          setClaimStatusFilter(value);
+                          setClaimPage(1);
+                          void refreshClaims(agentKey, 1, value);
+                        }}
                         options={[
                           { value: 'all', label: '全部状态' },
                           ...AGENT_CLAIM_STATUS_OPTIONS.map((option) => ({
@@ -687,15 +732,27 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
                           })),
                         ]}
                       />
-                      <Text type="secondary">共 {visibleClaims.length} 条理赔案件</Text>
+                      <Text type="secondary">共 {claimTotal} 条理赔案件</Text>
                     </div>
                     <Table<AgentClaim>
                       rowKey="id"
                       columns={claimColumns}
-                      dataSource={visibleClaims}
+                      dataSource={claims}
                       loading={loadingClaims}
                       scroll={{ x: 1120 }}
-                      pagination={{ pageSize: 10, showSizeChanger: false }}
+                      pagination={{
+                        current: claimPage,
+                        pageSize: DEFAULT_PAGE_SIZE,
+                        total: claimTotal,
+                        position: ['bottomCenter'],
+                        showSizeChanger: false,
+                        hideOnSinglePage: false,
+                        showTotal: (total) => `共 ${total} 条`,
+                        onChange: (nextPage) => {
+                          setClaimPage(nextPage);
+                          void refreshClaims(agentKey, nextPage);
+                        },
+                      }}
                       locale={{ emptyText: '暂无理赔案件' }}
                     />
                   </>

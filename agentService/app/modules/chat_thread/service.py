@@ -1,5 +1,8 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, PaginationParams
+from app.modules.chat_thread.schemas import ChatThreadResponse
+
 from .repository import ChatThreadRepository
 from .models import ChatThread
 from uuid import UUID
@@ -36,6 +39,17 @@ class ChatThreadService:
 
     async def list_by_user(self, user_id: int) -> list[ChatThread]:
         return await self.repository.list_by_user(user_id)
+
+    async def list_by_user_paged(
+        self, user_id: int, pagination: PaginationParams
+    ) -> PageResult[ChatThreadResponse]:
+        threads, total = await self.repository.list_by_user_paged(user_id, pagination)
+        return PageResult(
+            items=[ChatThreadResponse.model_validate(t) for t in threads],
+            page=pagination.page,
+            page_size=pagination.page_size,
+            total=total,
+        )
 
 
     async def rename(

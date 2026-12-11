@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
@@ -52,6 +53,15 @@ async def list_human_tickets(
     service: HumanTicketService = Depends(get_human_ticket_service),
 ) -> list[HandoffTicketRead]:
     return await service.list_tickets(user_id)
+
+
+@router.get("/page", response_model=PageResult[HandoffTicketRead])
+async def list_human_tickets_paged(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    pagination: Pagination,
+    service: HumanTicketService = Depends(get_human_ticket_service),
+) -> PageResult[HandoffTicketRead]:
+    return await service.list_tickets_paged(user_id, pagination)
 
 
 @router.get("/{ticket_id}", response_model=HandoffTicketRead)

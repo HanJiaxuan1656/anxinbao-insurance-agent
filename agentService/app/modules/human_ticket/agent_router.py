@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.core.config import settings
 from app.infra.database import get_session
 
@@ -49,6 +50,19 @@ async def list_agent_tickets(
     service: HumanTicketService = Depends(get_agent_ticket_service),
 ) -> list[AgentTicketRead]:
     return await service.list_all_tickets(status)
+
+
+@router.get(
+    "/page",
+    response_model=PageResult[AgentTicketRead],
+    dependencies=[Depends(verify_agent_key)],
+)
+async def list_agent_tickets_paged(
+    pagination: Pagination,
+    status: AgentTicketStatus | None = Query(default=None),
+    service: HumanTicketService = Depends(get_agent_ticket_service),
+) -> PageResult[AgentTicketRead]:
+    return await service.list_all_tickets_paged(pagination, status)
 
 
 @router.patch(

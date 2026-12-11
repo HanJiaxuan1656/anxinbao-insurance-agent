@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
@@ -26,6 +27,16 @@ async def list_claims(
 ) -> list[ClaimRead]:
     """查询当前用户的全部理赔记录。"""
     return await service.list_claims(user_id)
+
+
+@router.get("/page", response_model=PageResult[ClaimRead])
+async def list_claims_paged(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    pagination: Pagination,
+    service: ClaimService = Depends(get_claim_service),
+) -> PageResult[ClaimRead]:
+    """分页查询当前用户的理赔记录。"""
+    return await service.list_claims_paged(user_id, pagination)
 
 
 @router.get("/{claim_id}", response_model=ClaimRead)

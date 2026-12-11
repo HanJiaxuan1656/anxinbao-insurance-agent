@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.chat_thread.schemas import ChatHistoryResponse
@@ -38,6 +39,16 @@ async def list_chat_threads(
     """查询当前用户的会话列表"""
 
     return await service.list_by_user(user_id)
+
+
+@router.get("/page", response_model=PageResult[ChatThreadResponse])
+async def list_chat_threads_paged(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    pagination: Pagination,
+    service: ChatThreadService = Depends(get_service),
+):
+    """分页查询当前用户的会话列表"""
+    return await service.list_by_user_paged(user_id, pagination)
 
 
 @router.patch("/{thread_id}", response_model=ChatThreadResponse)

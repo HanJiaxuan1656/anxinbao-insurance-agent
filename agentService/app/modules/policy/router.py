@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
@@ -26,6 +27,16 @@ async def list_policies(
 ) -> list[PolicyRead]:
     """查询当前用户的全部保单。"""
     return await service.list_policies(user_id)
+
+
+@router.get("/page", response_model=PageResult[PolicyRead])
+async def list_policies_paged(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    pagination: Pagination,
+    service: PolicyService = Depends(get_policy_service),
+) -> PageResult[PolicyRead]:
+    """分页查询当前用户的保单。"""
+    return await service.list_policies_paged(user_id, pagination)
 
 
 @router.get("/{policy_id}", response_model=PolicyRead)

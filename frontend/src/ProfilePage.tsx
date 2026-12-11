@@ -25,6 +25,7 @@ import {
   Tabs,
   Tag,
   Tooltip,
+  Pagination,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -43,13 +44,16 @@ import {
 import {
   ApiError,
   createClaim,
+  DEFAULT_PAGE_SIZE,
   deleteInsurancePlan,
-  listClaims,
-  listHumanTickets,
-  listInsurancePlans,
-  listOrders,
+  listClaimsPage,
+  listHumanTicketsPage,
+  listInsurancePlansPage,
+  listOrdersPage,
   listPolicies,
+  listPoliciesPage,
 } from './api';
+import { DEFAULT_PAGE } from './paginationState';
 import { formatCategoryLabel } from './categoryLabels';
 import {
   claimStatusColor,
@@ -99,6 +103,21 @@ export function ProfilePage({
   const [plans, setPlans] = useState<InsurancePlan[]>([]);
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [tickets, setTickets] = useState<HumanTicket[]>([]);
+  const [policyOptionsSource, setPolicyOptionsSource] = useState<PolicyRecord[]>([]);
+  const [page, setPage] = useState<Record<ProfileTab, number>>({
+    policies: DEFAULT_PAGE,
+    orders: DEFAULT_PAGE,
+    plans: DEFAULT_PAGE,
+    claims: DEFAULT_PAGE,
+    tickets: DEFAULT_PAGE,
+  });
+  const [totals, setTotals] = useState<Record<ProfileTab, number>>({
+    policies: 0,
+    orders: 0,
+    plans: 0,
+    claims: 0,
+    tickets: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -115,8 +134,8 @@ export function ProfilePage({
   const accessToken = session.accessToken;
 
   const activePolicies = useMemo(
-    () => policies.filter((policy) => policy.status.toLowerCase() === 'active'),
-    [policies],
+    () => policyOptionsSource.filter((policy) => policy.status.toLowerCase() === 'active'),
+    [policyOptionsSource],
   );
   const openTicketsCount = useMemo(
     () =>
@@ -127,6 +146,68 @@ export function ProfilePage({
     [tickets],
   );
 
+  const handleLoadError = useCallback(
+    (reason: unknown, controller: AbortController) => {
+      if (reason instanceof DOMException && reason.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
+      if (reason instanceof ApiError && reason.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setError(reason instanceof Error ? reason.message : '个人中心数据加载失败');
+    },
+    [onSessionExpired],
+  );
+
+  const loadTab = useCallback(
+    async (tab: ProfileTab, targetPage: number, controller: AbortController) => {
+      const pagination = { page: targetPage, page_size: DEFAULT_PAGE_SIZE };
+      switch (tab) {
+        case 'policies': {
+          const result = await listPoliciesPage(accessToken, pagination, controller.signal);
+          if (!controller.signal.aborted) {
+            setPolicies(result.items);
+            setTotals((current) => ({ ...current, policies: result.total }));
+          }
+          break;
+        }
+        case 'orders': {
+          const result = await listOrdersPage(accessToken, pagination, controller.signal);
+          if (!controller.signal.aborted) {
+            setOrders(result.items);
+            setTotals((current) => ({ ...current, orders: result.total }));
+          }
+          break;
+        }
+        case 'plans': {
+          const result = await listInsurancePlansPage(accessToken, pagination, controller.signal);
+          if (!controller.signal.aborted) {
+            setPlans(result.items);
+            setTotals((current) => ({ ...current, plans: result.total }));
+          }
+          break;
+        }
+        case 'claims': {
+          const result = await listClaimsPage(accessToken, pagination, controller.signal);
+          if (!controller.signal.aborted) {
+            setClaims(result.items);
+            setTotals((current) => ({ ...current, claims: result.total }));
+          }
+          break;
+        }
+        case 'tickets': {
+          const result = await listHumanTicketsPage(accessToken, pagination, controller.signal);
+          if (!controller.signal.aborted) {
+            setTickets(result.items);
+            setTotals((current) => ({ ...current, tickets: result.total }));
+          }
+          break;
+        }
+      }
+    },
+    [accessToken],
+  );
+
   const loadAllAssets = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -135,35 +216,27 @@ export function ProfilePage({
     setError(null);
     setPlanError(null);
     try {
-      const [loadedPolicies, loadedOrders, loadedPlans, loadedClaims, loadedTickets] =
-        await Promise.all([
-          listPolicies(accessToken, controller.signal),
-          listOrders(accessToken, controller.signal),
-          listInsurancePlans(accessToken, controller.signal),
-          listClaims(accessToken, controller.signal),
-          listHumanTickets(accessToken, controller.signal),
-        ]);
-      if (controller.signal.aborted) return;
-      setPolicies(loadedPolicies);
-      setOrders(loadedOrders);
-      setPlans(loadedPlans);
-      setClaims(loadedClaims);
-      setTickets(loadedTickets);
-    } catch (reason) {
-      if (reason instanceof DOMException && reason.name === 'AbortError') return;
-      if (controller.signal.aborted) return;
-      if (reason instanceof ApiError && reason.status === 401) {
-        onSessionExpired();
-        return;
+      await Promise.all(
+        (['policies', 'orders', 'plans', 'claims', 'tickets'] as ProfileTab[]).map((tab) =>
+          loadTab(tab, 1, controller),
+        ),
+      );
+      // 理赔保单下拉需要全量 active 保单，单独加载一次。
+      try {
+        const allPolicies = await listPolicies(accessToken, controller.signal);
+        if (!controller.signal.aborted) setPolicyOptionsSource(allPolicies);
+      } catch {
+        // 下拉加载失败不阻断主流程，保留当前页数据即可。
       }
-      setError(reason instanceof Error ? reason.message : '个人中心数据加载失败');
+    } catch (reason) {
+      handleLoadError(reason, controller);
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
         setLoading(false);
       }
     }
-  }, [accessToken, onSessionExpired]);
+  }, [accessToken, loadTab, handleLoadError]);
 
   useEffect(() => {
     void loadAllAssets();
@@ -184,6 +257,22 @@ export function ProfilePage({
     const params = new URLSearchParams(window.location.search);
     params.set('tab', nextTab);
     window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+  }
+
+  function changePage(tab: ProfileTab, nextPage: number) {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setPage((current) => ({ ...current, [tab]: nextPage }));
+    setLoading(true);
+    void loadTab(tab, nextPage, controller)
+      .catch((reason) => handleLoadError(reason, controller))
+      .finally(() => {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setLoading(false);
+        }
+      });
   }
 
   async function handleDeletePlan(planId: string) {
@@ -304,7 +393,7 @@ export function ProfilePage({
             onClick={() => switchTab('policies')}
           >
             <span>我的保单</span>
-            <strong>{policies.length}</strong>
+            <strong>{totals.policies}</strong>
             <small>保障中 {activePolicies.length} 份</small>
           </button>
           <button
@@ -313,7 +402,7 @@ export function ProfilePage({
             onClick={() => switchTab('orders')}
           >
             <span>我的订单</span>
-            <strong>{orders.length}</strong>
+            <strong>{totals.orders}</strong>
             <small>投保订单记录</small>
           </button>
           <button
@@ -322,7 +411,7 @@ export function ProfilePage({
             onClick={() => switchTab('plans')}
           >
             <span>我的方案</span>
-            <strong>{plans.length}</strong>
+            <strong>{totals.plans}</strong>
             <small>顾问定制组合</small>
           </button>
           <button
@@ -331,7 +420,7 @@ export function ProfilePage({
             onClick={() => switchTab('claims')}
           >
             <span>理赔记录</span>
-            <strong>{claims.length}</strong>
+            <strong>{totals.claims}</strong>
             <small>理赔案件与进度</small>
           </button>
           <button
@@ -340,8 +429,8 @@ export function ProfilePage({
             onClick={() => switchTab('tickets')}
           >
             <span>人工工单</span>
-            <strong>{tickets.length}</strong>
-            <small>跟进中 {openTicketsCount} 件</small>
+            <strong>{totals.tickets}</strong>
+            <small>当前页跟进中 {openTicketsCount} 件</small>
           </button>
         </section>
 
@@ -365,7 +454,7 @@ export function ProfilePage({
                 key: 'policies',
                 label: (
                   <span>
-                    <SafetyCertificateOutlined /> 我的保单 ({policies.length})
+                    <SafetyCertificateOutlined /> 我的保单 ({totals.policies})
                   </span>
                 ),
                 children: loading ? (
@@ -448,7 +537,7 @@ export function ProfilePage({
                 key: 'orders',
                 label: (
                   <span>
-                    <SolutionOutlined /> 我的订单 ({orders.length})
+                    <SolutionOutlined /> 我的订单 ({totals.orders})
                   </span>
                 ),
                 children: loading ? (
@@ -511,7 +600,7 @@ export function ProfilePage({
                 key: 'plans',
                 label: (
                   <span>
-                    <FileProtectOutlined /> 我的方案 ({plans.length})
+                    <FileProtectOutlined /> 我的方案 ({totals.plans})
                   </span>
                 ),
                 children: loading ? (
@@ -649,7 +738,7 @@ export function ProfilePage({
                 key: 'claims',
                 label: (
                   <span>
-                    <AuditOutlined /> 理赔记录 ({claims.length})
+                    <AuditOutlined /> 理赔记录 ({totals.claims})
                   </span>
                 ),
                 children: loading ? (
@@ -741,7 +830,7 @@ export function ProfilePage({
                 key: 'tickets',
                 label: (
                   <span>
-                    <PhoneOutlined /> 人工工单 ({tickets.length})
+                    <PhoneOutlined /> 人工工单 ({totals.tickets})
                   </span>
                 ),
                 children: loading ? (
@@ -817,6 +906,16 @@ export function ProfilePage({
               },
             ]}
           />
+          <div className="profile-pagination">
+            <Pagination
+              current={page[activeTab]}
+              pageSize={DEFAULT_PAGE_SIZE}
+              total={totals[activeTab]}
+              showSizeChanger={false}
+              showTotal={(total) => `共 ${total} 条`}
+              onChange={(nextPage) => changePage(activeTab, nextPage)}
+            />
+          </div>
         </section>
       </main>
 

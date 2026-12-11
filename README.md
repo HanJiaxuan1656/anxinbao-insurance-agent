@@ -152,7 +152,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/ingest_rag.py     # 条款知识库导入脚本
 │   ├── data/raw/kb/              # 原始条款 PDF（演示数据）
-│   ├── tests/                    # unittest 离线回归测试（205 项）
+│   ├── tests/                    # unittest 离线回归测试（207 项）
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
 │   ├── src/AuthModal.tsx         # 登录与注册弹窗
@@ -164,7 +164,7 @@ hm-insurance/
 │   ├── src/AgentTicketPage.tsx   # 独立客服与理赔工作台页（密钥访问，Tab 切换）
 │   ├── src/agentTicketState.ts   # 工单状态与筛选纯函数
 │   ├── src/agentClaimState.ts    # 理赔审核状态流转与表单校验纯函数
-│   ├── tests/                    # Node 内置测试（29 项）
+│   ├── tests/                    # Node 内置测试（35 项）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库与 RAG 表初始化
@@ -324,6 +324,10 @@ VITE_BACKEND_PORT=8001
 | PATCH | `/api/v1/agent/human-tickets/{ticket_id}` | `X-Agent-Key` | 更新工单状态与处理备注，`escalated` 时备注必填 |
 | POST | `/api/v1/chat` | Bearer | 发送消息 / 提交确认结果（SSE 流式响应） |
 
+### 分页接口
+
+产品、会话、方案、保单、订单、理赔、人工工单及两个工作台列表均额外提供 `/page` 分页端点（如 `GET /api/v1/orders/page?page=1&page_size=20`），与原全量端点并存。`page` 从 1 起、`page_size` 取 1~100，非法值返回 422；响应统一为 `{ items, page, page_size, total }`，`total` 为过滤后的总条数，由数据库 `COUNT` 查询得出，`items` 用 `LIMIT/OFFSET` 切片。客服端分页端点复用 `X-Agent-Key`，并支持与原端点相同的 `status` 筛选。前端在首页产品区、个人中心、顾问会话列表与客服工作台接入这些端点，翻页与筛选均走服务端；分页控件**始终可见**（不按总数隐藏，单页或空数据时仅显示禁用状态）且置于列表底部居中，切换分类或筛选时重置到第 1 页，当前页越界时回退到最后一页。首页产品区与 3 列网格对齐，每页条数可选 6 / 12 / 18 / 24，默认 6；切换每页条数同样重置到第 1 页。其余列表保持各自每页条数（个人中心 / 顾问会话 20，工作台 10）。
+
 `/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `claim_confirm` 理赔确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
 
 ## 关键实现说明
@@ -390,7 +394,7 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 
 ## 测试与构建
 
-后端离线回归测试（205 项）：
+后端离线回归测试（207 项）：
 
 ```bash
 cd agentService
@@ -408,7 +412,7 @@ npm run lint
 npm run build
 ```
 
-前端单元测试 29 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
+前端单元测试 35 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
 ## 已知限制
 

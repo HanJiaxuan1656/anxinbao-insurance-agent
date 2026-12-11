@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends , Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.product.schemas import (
     CandidateCategories,
@@ -26,6 +27,16 @@ async def list_products(
 ) -> list[ProductResponse]:
     # 查询并返回产品列表
     return await service.list_products(category)  #自动转类型
+
+@router.get("/page", response_model=PageResult[ProductResponse])
+async def list_products_paged(
+    pagination: Pagination,
+    category: ProductCategory | None = None,
+    service: ProductService = Depends(get_product_service),
+) -> PageResult[ProductResponse]:
+    """分页查询在售产品列表。"""
+    return await service.list_products_paged(category, pagination)
+
 
 @router.get("/candidates", response_model=list[ProductResponse])
 async def list_candidates(

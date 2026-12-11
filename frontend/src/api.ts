@@ -23,12 +23,23 @@ import type {
   InsurancePlan,
   InterruptAction,
   OrderRecord,
+  PageResult,
+  PaginationParams,
   PolicyRecord,
   Product,
   UserSummary,
 } from './types';
 
 export const API_BASE = '/api/v1';
+
+export const DEFAULT_PAGE_SIZE = 20;
+
+export function paginationQuery(pagination: PaginationParams): string {
+  const params = new URLSearchParams();
+  params.set('page', String(pagination.page));
+  params.set('page_size', String(pagination.page_size));
+  return params.toString();
+}
 
 export class ApiError extends Error {
   constructor(
@@ -581,5 +592,117 @@ export function updateAgentClaim(
     `/agent/claims/${encodeURIComponent(claimId)}`,
     key,
     { method: 'PATCH', body: JSON.stringify(payload) },
+  );
+}
+
+export function listProductsPage(
+  category: InsuranceCategory | 'all',
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<Product>> {
+  const params = new URLSearchParams(paginationQuery(pagination));
+  if (category !== 'all') params.set('category', category);
+  return request<PageResult<Product>>(`/products/page?${params.toString()}`, { signal });
+}
+
+export function listInsurancePlansPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<InsurancePlan>> {
+  return authorizedRequest<PageResult<InsurancePlan>>(
+    `/insurance-plans/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listPoliciesPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<PolicyRecord>> {
+  return authorizedRequest<PageResult<PolicyRecord>>(
+    `/policies/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listOrdersPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<OrderRecord>> {
+  return authorizedRequest<PageResult<OrderRecord>>(
+    `/orders/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listClaimsPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<ClaimRecord>> {
+  return authorizedRequest<PageResult<ClaimRecord>>(
+    `/claims/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listHumanTicketsPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<HumanTicket>> {
+  return authorizedRequest<PageResult<HumanTicket>>(
+    `/human-tickets/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listChatThreadsPage(
+  accessToken: string,
+  pagination: PaginationParams,
+  signal?: AbortSignal,
+): Promise<PageResult<ChatThread>> {
+  return authorizedRequest<PageResult<ChatThread>>(
+    `/chat-threads/page?${paginationQuery(pagination)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listAgentTicketsPage(
+  key: string,
+  pagination: PaginationParams,
+  status?: string,
+  signal?: AbortSignal,
+): Promise<PageResult<AgentTicket>> {
+  const params = new URLSearchParams(paginationQuery(pagination));
+  if (status && status !== 'all') params.set('status', status);
+  return agentRequest<PageResult<AgentTicket>>(
+    `/agent/human-tickets/page?${params.toString()}`,
+    key,
+    { signal },
+  );
+}
+
+export function listAgentClaimsPage(
+  key: string,
+  pagination: PaginationParams,
+  status?: string,
+  signal?: AbortSignal,
+): Promise<PageResult<AgentClaim>> {
+  const params = new URLSearchParams(paginationQuery(pagination));
+  if (status && status !== 'all') params.set('status', status);
+  return agentRequest<PageResult<AgentClaim>>(
+    `/agent/claims/page?${params.toString()}`,
+    key,
+    { signal },
   );
 }

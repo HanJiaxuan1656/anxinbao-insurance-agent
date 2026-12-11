@@ -343,3 +343,15 @@ export interface AgentClaimUpdatePayload {
   amount?: number | null;
   review_note?: string | null;
 }
+
+export interface PaginationParams {
+  page: number;
+  page_size: number;
+}
+
+export interface PageResult<T> {
+  items: T[];
+  page: number;
+  page_size: number;
+  total: number;
+}

@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
@@ -26,6 +27,16 @@ async def list_orders(
 ) -> list[OrderRead]:
     """查询当前用户的全部订单。"""
     return await service.list_orders(user_id)
+
+
+@router.get("/page", response_model=PageResult[OrderRead])
+async def list_orders_paged(
+    user_id: Annotated[int, Depends(get_current_user_id)],
+    pagination: Pagination,
+    service: OrderService = Depends(get_order_service),
+) -> PageResult[OrderRead]:
+    """分页查询当前用户的订单。"""
+    return await service.list_orders_paged(user_id, pagination)
 
 
 @router.get("/{order_id}", response_model=OrderRead)
