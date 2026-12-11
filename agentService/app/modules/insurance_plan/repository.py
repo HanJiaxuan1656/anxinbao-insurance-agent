@@ -1,5 +1,7 @@
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from uuid import UUID
+from typing import Any
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +18,8 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanRead,
     PersonalProfileRead,
 )
+from app.modules.order.models import Order
+from app.modules.policy.models import Policy
 from app.modules.product.models import Product
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanItemNotFoundError,
@@ -310,7 +314,213 @@ class InsurancePlanRepository:
             raise InvalidPlanProductsError(
                 f"方案关联的产品不存在：{target_item.product_id}"
             )
+        await self._ensure_demo_order_and_policy(
+            user_id=user_id,
+            plan_orm=plan_orm,
+            item_orm=target_item,
+            product=product,
+        )
         return self._to_item_read(target_item, product)
+
+    @staticmethod
+    def _extract_profile_name(profile: Any) -> str | None:
+        if not isinstance(profile, dict):
+            return None
+        for key in ("insured_name", "name", "holder_name"):
+            value = profile.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:80]
+        return None
+
+    @staticmethod
+    def _normalize_timestamp(value: datetime | None) -> datetime:
+        if value is None:
+            return datetime.now(timezone.utc)
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+    async def backfill_insured_assets(self, user_id: int) -> int:
+        """为存量已投保但尚未生成订单/保单的方案项做幂等补齐，返回新增写入条目数。"""
+        rows = (
+            await self.session.execute(
+                select(InsurancePlan, InsurancePlanItem, Product)
+                .join(
+                    InsurancePlanItem,
+                    InsurancePlanItem.plan_id == InsurancePlan.id,
+                )
+                .join(Product, Product.id == InsurancePlanItem.product_id)
+                .where(
+                    InsurancePlan.user_id == user_id,
+                    InsurancePlanItem.status == "insured",
+                )
+                .order_by(
+                    InsurancePlanItem.updated_at.asc(),
+                    InsurancePlanItem.created_at.asc(),
+                )
+            )
+        ).all()
+        if not rows:
+            return 0
+
+        idempotency_keys = [
+            f"plan-item:{plan.id}:{item.id}" for plan, item, _ in rows
+        ]
+        application_nos = [
+            f"APP-{item.id.hex[:16].upper()}" for _, item, _ in rows
+        ]
+        existing_orders = {
+            order.idempotency_key: order
+            for order in (
+                await self.session.scalars(
+                    select(Order).where(Order.idempotency_key.in_(idempotency_keys))
+                )
+            ).all()
+            if order.idempotency_key
+        }
+        existing_policies = {
+            policy.application_no
+            for policy in (
+                await self.session.scalars(
+                    select(Policy).where(Policy.application_no.in_(application_nos))
+                )
+            ).all()
+            if policy.application_no
+        }
+
+        created_count = 0
+        for plan_orm, item_orm, product in rows:
+            key = f"plan-item:{plan_orm.id}:{item_orm.id}"
+            app_no = f"APP-{item_orm.id.hex[:16].upper()}"
+            existing_order = existing_orders.get(key)
+            has_policy = app_no in existing_policies
+            if existing_order is not None and has_policy:
+                continue
+
+            ts = self._normalize_timestamp(
+                item_orm.updated_at or item_orm.created_at
+            )
+            created_count += await self._ensure_demo_order_and_policy(
+                user_id=user_id,
+                plan_orm=plan_orm,
+                item_orm=item_orm,
+                product=product,
+                occurred_at=ts,
+                existing_order=existing_order,
+                has_existing_policy=has_policy,
+                check_existing=False,
+            )
+
+        if created_count > 0:
+            await self.session.flush()
+        return created_count
+
+    async def _ensure_demo_order_and_policy(
+        self,
+        *,
+        user_id: int,
+        plan_orm: InsurancePlan,
+        item_orm: InsurancePlanItem,
+        product: Product,
+        occurred_at: datetime | None = None,
+        existing_order: Order | None = None,
+        has_existing_policy: bool = False,
+        check_existing: bool = True,
+    ) -> int:
+        """在确认方案项已投保时幂等补齐对应的演示订单与有效保单。"""
+        now = self._normalize_timestamp(occurred_at)
+        premium = (
+            item_orm.annual_premium_budget
+            if item_orm.annual_premium_budget is not None
+            else (product.min_premium if product.min_premium is not None else Decimal("0.00"))
+        )
+        idempotency_key = f"plan-item:{plan_orm.id}:{item_orm.id}"
+        application_no = f"APP-{item_orm.id.hex[:16].upper()}"
+        order_number = f"ORD-{now:%Y%m%d}-{item_orm.id.hex[:12].upper()}"
+        policy_number = f"POL-{now:%Y%m%d}-{item_orm.id.hex[:12].upper()}"
+        profile = plan_orm.insured_profile if isinstance(plan_orm.insured_profile, dict) else {}
+        insured_name = self._extract_profile_name(profile)
+        highlights = product.highlights if isinstance(product.highlights, list) else []
+
+        if check_existing:
+            existing_order = await self.session.scalar(
+                select(Order).where(Order.idempotency_key == idempotency_key)
+            )
+            has_existing_policy = (
+                await self.session.scalar(
+                    select(Policy).where(Policy.application_no == application_no)
+                )
+            ) is not None
+
+        created = 0
+        if existing_order is None:
+            existing_order = Order(
+                id=uuid4(),
+                user_id=user_id,
+                order_number=order_number,
+                confirmation_id=f"CONF-{item_orm.id.hex[:16].upper()}",
+                idempotency_key=idempotency_key,
+                items=[
+                    {
+                        "plan_id": str(plan_orm.id),
+                        "plan_item_id": str(item_orm.id),
+                        "product_id": product.id,
+                        "product_name": product.name,
+                        "category": product.category,
+                        "insurer": product.insurer,
+                        "premium_amount": float(premium),
+                    }
+                ],
+                quote_ids=[],
+                total_premium=premium,
+                recommendation_snapshot={
+                    "plan_id": str(plan_orm.id),
+                    "plan_name": plan_orm.plan_name,
+                    "recommendation_reason": item_orm.recommendation_reason,
+                    "insured_profile": profile,
+                },
+                status="completed",
+            )
+            self.session.add(existing_order)
+            created += 1
+
+        if not has_existing_policy:
+            self.session.add(
+                Policy(
+                    id=uuid4(),
+                    user_id=user_id,
+                    product_id=product.id,
+                    policy_number=policy_number,
+                    application_no=application_no,
+                    status="active",
+                    effective_at=now,
+                    expires_at=now + timedelta(days=365),
+                    holder_name=insured_name,
+                    insured_name=insured_name,
+                    premium_amount=premium,
+                    payment_frequency="annual",
+                    policy_snapshot={
+                        "plan_id": str(plan_orm.id),
+                        "plan_item_id": str(item_orm.id),
+                        "plan_name": plan_orm.plan_name,
+                        "order_number": existing_order.order_number,
+                        "recommendation_reason": item_orm.recommendation_reason,
+                        "insured_profile": profile,
+                    },
+                    coverage_snapshot={
+                        "product_name": product.name,
+                        "category": product.category,
+                        "insurer": product.insurer,
+                        "highlights": highlights,
+                    },
+                    paid_at=now,
+                    issued_at=now,
+                )
+            )
+            created += 1
+        if check_existing:
+            await self.session.flush()
+        return created
 
     async def find(self, user_id: int) -> list[InsurancePlanRead]:
         plans_orm: list[InsurancePlan] = (

@@ -1,0 +1,403 @@
+"""Offline router and persistence tests for policies, orders, claims, and insured linkage."""
+
+from contextlib import asynccontextmanager
+import unittest
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.core.exceptions import ApplicationError
+from app.modules.auth.dependencies import get_current_user_id
+from app.modules.claim.router import get_claim_service, router as claim_router
+from app.modules.claim.service import ClaimService
+from app.modules.insurance_plan.router import (
+    get_insurance_plan_service,
+    router as plan_router,
+)
+from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.order.router import get_order_service, router as order_router
+from app.modules.order.service import OrderService
+from app.modules.policy.router import get_policy_service, router as policy_router
+from app.modules.policy.service import PolicyService
+
+
+class AsyncSessionFacade:
+    """Run real SQLAlchemy queries against an in-memory SQLite transaction."""
+
+    def __init__(self, session: Session):
+        self.session = session
+        self.rollback_calls = 0
+
+    async def execute(self, statement):
+        return self.session.execute(statement)
+
+    async def scalar(self, statement):
+        return self.session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self.session.scalars(statement)
+
+    def add(self, instance):
+        self.session.add(instance)
+
+    def add_all(self, instances):
+        self.session.add_all(instances)
+
+    async def flush(self):
+        self.session.flush()
+
+    async def commit(self):
+        self.session.commit()
+
+    async def rollback(self):
+        self.rollback_calls += 1
+        self.session.rollback()
+
+    @asynccontextmanager
+    async def begin(self):
+        try:
+            yield self
+            await self.commit()
+        except BaseException:
+            await self.rollback()
+            raise
+
+
+class ProfileAssetsApiTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite+pysqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_fk(connection, _):
+            connection.execute("PRAGMA foreign_keys=ON")
+
+        self.owner = 11
+        self.other_user = 22
+        self.plan_id = uuid4()
+        self.item_id = uuid4()
+        self.expired_policy_id = uuid4()
+        self.other_policy_id = uuid4()
+        self.other_order_id = uuid4()
+        self.other_claim_id = uuid4()
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE products (
+                    id BIGINT PRIMARY KEY,
+                    name VARCHAR(200) NOT NULL,
+                    clause_name VARCHAR(300) NOT NULL,
+                    category VARCHAR(50) NOT NULL,
+                    insurer VARCHAR(120) NOT NULL,
+                    image_url TEXT,
+                    description TEXT,
+                    min_premium NUMERIC(14,2),
+                    max_premium NUMERIC(14,2),
+                    target_group VARCHAR(300),
+                    highlights TEXT,
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE insurance_plans (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    plan_name VARCHAR(120) NOT NULL,
+                    summary TEXT,
+                    insured_profile JSON NOT NULL DEFAULT '{}',
+                    annual_premium_budget NUMERIC(14,2),
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE insurance_plan_items (
+                    id CHAR(32) PRIMARY KEY,
+                    plan_id CHAR(32) NOT NULL
+                        REFERENCES insurance_plans(id) ON DELETE CASCADE,
+                    product_id BIGINT NOT NULL REFERENCES products(id),
+                    priority INTEGER NOT NULL,
+                    recommendation_reason TEXT,
+                    annual_premium_budget NUMERIC(14,2),
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE orders (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    thread_id CHAR(32),
+                    order_number VARCHAR(40) NOT NULL UNIQUE,
+                    confirmation_id VARCHAR(60) UNIQUE,
+                    idempotency_key VARCHAR(160) UNIQUE,
+                    idempotency_fingerprint VARCHAR(64),
+                    items JSON NOT NULL,
+                    quote_ids JSON NOT NULL,
+                    total_premium NUMERIC(14,2) NOT NULL,
+                    recommendation_snapshot JSON,
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE policies (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    product_id BIGINT NOT NULL REFERENCES products(id),
+                    policy_number VARCHAR(60) NOT NULL UNIQUE,
+                    status VARCHAR(20) NOT NULL,
+                    effective_at DATETIME NOT NULL,
+                    expires_at DATETIME,
+                    application_no VARCHAR(60) UNIQUE,
+                    holder_name VARCHAR(80),
+                    insured_name VARCHAR(80),
+                    insured_id_no_masked VARCHAR(40),
+                    insured_phone VARCHAR(40),
+                    coverage_amount NUMERIC(14,2),
+                    premium_amount NUMERIC(14,2),
+                    payment_frequency VARCHAR(30),
+                    beneficiary JSON,
+                    policy_snapshot JSON,
+                    coverage_snapshot JSON,
+                    paid_at DATETIME,
+                    issued_at DATETIME,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE claims (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    policy_id CHAR(32) REFERENCES policies(id),
+                    product_id BIGINT REFERENCES products(id),
+                    claim_number VARCHAR(60) UNIQUE,
+                    claim_type VARCHAR(50) NOT NULL,
+                    amount NUMERIC(14,2),
+                    description TEXT,
+                    status VARCHAR(30) NOT NULL,
+                    submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+
+            connection.execute(text("""
+                INSERT INTO products (id, name, clause_name, category, insurer, min_premium, status)
+                VALUES
+                    (1, '尊享医疗险', 'med.pdf', 'medical', '安康保险', 350.00, 'active'),
+                    (2, '全能意外险', 'acc.pdf', 'accident', '平安财险', 136.00, 'active')
+            """))
+            connection.execute(text("""
+                INSERT INTO insurance_plans
+                    (id, user_id, plan_name, summary, insured_profile, annual_premium_budget, status)
+                VALUES
+                    (:plan_id, :owner, '个人医疗计划', '基础住院保障', '{"name": "林小安"}', 350.00, 'uninsured')
+            """), {"plan_id": self.plan_id.hex, "owner": self.owner})
+            connection.execute(text("""
+                INSERT INTO insurance_plan_items
+                    (id, plan_id, product_id, priority, recommendation_reason, annual_premium_budget, status)
+                VALUES
+                    (:item_id, :plan_id, 1, 1, '覆盖大额住院支出', 350.00, 'uninsured')
+            """), {"item_id": self.item_id.hex, "plan_id": self.plan_id.hex})
+
+            connection.execute(text("""
+                INSERT INTO policies
+                    (id, user_id, product_id, policy_number, status, effective_at, expires_at, premium_amount)
+                VALUES
+                    (:expired_pid, :owner, 2, 'POL-OLD-001', 'expired', '2024-01-01 00:00:00', '2025-01-01 00:00:00', 136.00),
+                    (:other_pid, :other, 1, 'POL-OTHER-001', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 350.00)
+            """), {
+                "expired_pid": self.expired_policy_id.hex,
+                "other_pid": self.other_policy_id.hex,
+                "owner": self.owner,
+                "other": self.other_user,
+            })
+            connection.execute(text("""
+                INSERT INTO orders
+                    (id, user_id, order_number, items, quote_ids, total_premium, status)
+                VALUES
+                    (:other_oid, :other, 'ORD-OTHER-001', '[]', '[]', 350.00, 'completed')
+            """), {"other_oid": self.other_order_id.hex, "other": self.other_user})
+            connection.execute(text("""
+                INSERT INTO claims
+                    (id, user_id, policy_id, product_id, claim_number, claim_type, amount, description, status)
+                VALUES
+                    (:other_cid, :other, :other_pid, 1, 'CLM-OTHER-001', 'medical', 500.00, '他人案件', 'reviewing')
+            """), {
+                "other_cid": self.other_claim_id.hex,
+                "other": self.other_user,
+                "other_pid": self.other_policy_id.hex,
+            })
+
+        self.session = AsyncSessionFacade(Session(self.engine, expire_on_commit=False))
+        app = FastAPI()
+        app.include_router(plan_router)
+        app.include_router(policy_router)
+        app.include_router(order_router)
+        app.include_router(claim_router)
+
+        @app.exception_handler(ApplicationError)
+        async def handle_application_error(request, exc):
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"code": exc.code, "message": exc.message},
+            )
+
+        app.dependency_overrides[get_insurance_plan_service] = (
+            lambda: InsurancePlanService(self.session)
+        )
+        app.dependency_overrides[get_policy_service] = lambda: PolicyService(self.session)
+        app.dependency_overrides[get_order_service] = lambda: OrderService(self.session)
+        app.dependency_overrides[get_claim_service] = lambda: ClaimService(self.session)
+        app.dependency_overrides[get_current_user_id] = lambda: self.owner
+        self.client = self.enterContext(TestClient(app))
+        self.addCleanup(self.engine.dispose)
+        self.addCleanup(self.session.session.close)
+
+    def test_insured_linkage_creates_order_and_policy_idempotently(self):
+        # 重复标记已投保只生成一个订单和一张有效保单
+        for _ in range(2):
+            res = self.client.patch(
+                f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["status"], "insured")
+
+        orders = self.client.get("/api/v1/orders").json()
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]["status"], "completed")
+        self.assertEqual(orders[0]["items"][0]["product_name"], "尊享医疗险")
+
+        policies = self.client.get("/api/v1/policies").json()
+        self.assertEqual(len(policies), 2)
+        active_policy = next(p for p in policies if p["status"] == "active")
+        self.assertEqual(active_policy["product_name"], "尊享医疗险")
+        self.assertEqual(active_policy["insured_name"], "林小安")
+
+        order_detail = self.client.get(f"/api/v1/orders/{orders[0]['id']}")
+        self.assertEqual(order_detail.status_code, 200)
+
+        policy_detail = self.client.get(f"/api/v1/policies/{active_policy['id']}")
+        self.assertEqual(policy_detail.status_code, 200)
+        self.assertEqual(policy_detail.json()["policy_number"], active_policy["policy_number"])
+
+    def test_policies_orders_claims_enforce_user_isolation(self):
+        for path, code in (
+            (f"/api/v1/policies/{self.other_policy_id}", "POLICY_NOT_FOUND"),
+            (f"/api/v1/policies/{uuid4()}", "POLICY_NOT_FOUND"),
+            (f"/api/v1/orders/{self.other_order_id}", "ORDER_NOT_FOUND"),
+            (f"/api/v1/orders/{uuid4()}", "ORDER_NOT_FOUND"),
+            (f"/api/v1/claims/{self.other_claim_id}", "CLAIM_NOT_FOUND"),
+            (f"/api/v1/claims/{uuid4()}", "CLAIM_NOT_FOUND"),
+        ):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 404)
+            self.assertEqual(res.json()["code"], code)
+
+        self.assertEqual(self.client.get("/api/v1/orders").json(), [])
+        self.assertEqual(self.client.get("/api/v1/claims").json(), [])
+
+    def test_create_claim_validates_active_policy_ownership_and_persists(self):
+        # 1. 到期保单禁止报案
+        expired_res = self.client.post(
+            "/api/v1/claims",
+            json={
+                "policy_id": str(self.expired_policy_id),
+                "amount": 500,
+                "description": "过期保单测试理赔",
+            },
+        )
+        self.assertEqual(expired_res.status_code, 409)
+        self.assertEqual(expired_res.json()["code"], "POLICY_NOT_CLAIMABLE")
+
+        # 2. 他人保单禁止报案
+        foreign_res = self.client.post(
+            "/api/v1/claims",
+            json={
+                "policy_id": str(self.other_policy_id),
+                "description": "跨用户保单测试理赔",
+            },
+        )
+        self.assertEqual(foreign_res.status_code, 404)
+        self.assertEqual(foreign_res.json()["code"], "POLICY_NOT_FOUND")
+
+        # 3. 投保生成有效保单后，可以成功发起理赔并查询
+        self.client.patch(
+            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
+        )
+        policies = self.client.get("/api/v1/policies").json()
+        active_policy = next(p for p in policies if p["status"] == "active")
+
+        created = self.client.post(
+            "/api/v1/claims",
+            json={
+                "policy_id": active_policy["id"],
+                "amount": "1880.50",
+                "description": "住院治疗医疗费用申请理赔",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        body = created.json()
+        self.assertEqual(body["status"], "submitted")
+        self.assertEqual(body["claim_type"], "medical")
+        self.assertEqual(body["policy_number"], active_policy["policy_number"])
+        self.assertEqual(body["product_name"], "尊享医疗险")
+        self.assertTrue(body["claim_number"].startswith("CLM-"))
+
+        claims_list = self.client.get("/api/v1/claims").json()
+        self.assertEqual(len(claims_list), 1)
+        self.assertEqual(claims_list[0]["id"], body["id"])
+
+        claim_detail = self.client.get(f"/api/v1/claims/{body['id']}")
+        self.assertEqual(claim_detail.status_code, 200)
+        self.assertEqual(claim_detail.json()["description"], "住院治疗医疗费用申请理赔")
+
+    def test_backfill_populates_legacy_insured_plan_items_idempotently(self):
+        # 模拟改动前就已经标为 insured 但未写 orders/policies 的历史方案项
+        legacy_plan_id = uuid4()
+        legacy_item_id = uuid4()
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO insurance_plans
+                    (id, user_id, plan_name, summary, insured_profile, annual_premium_budget, status)
+                VALUES
+                    (:plan_id, :owner, '历史已投保方案', '重构前投保', '{"insured_name": "陈旧档"}', 136.00, 'insured')
+            """), {"plan_id": legacy_plan_id.hex, "owner": self.owner})
+            connection.execute(text("""
+                INSERT INTO insurance_plan_items
+                    (id, plan_id, product_id, priority, recommendation_reason, annual_premium_budget, status)
+                VALUES
+                    (:item_id, :plan_id, 2, 1, '历史意外险保障', 136.00, 'insured')
+            """), {"item_id": legacy_item_id.hex, "plan_id": legacy_plan_id.hex})
+
+        # 首次查询保单与多次重复查询订单均应幂等返回且不重复建单
+        policies_first = self.client.get("/api/v1/policies").json()
+        policies_second = self.client.get("/api/v1/policies").json()
+        orders = self.client.get("/api/v1/orders").json()
+
+        self.assertEqual(len(policies_first), 2)  # 1 条原有 expired + 1 条自动补齐的 active
+        self.assertEqual(len(policies_second), 2)
+        self.assertEqual(len(orders), 1)
+
+        backfilled_policy = next(p for p in policies_first if p["status"] == "active")
+        self.assertEqual(backfilled_policy["product_name"], "全能意外险")
+        self.assertEqual(backfilled_policy["insured_name"], "陈旧档")
+        self.assertEqual(orders[0]["items"][0]["product_name"], "全能意外险")
+
+
+if __name__ == "__main__":
+    unittest.main()

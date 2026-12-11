@@ -14,6 +14,7 @@ import {
   SendOutlined,
   ShoppingCartOutlined,
   StopOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
@@ -84,6 +85,7 @@ import type { ChatMessage, ChatThread } from './types';
 interface AdvisorPageProps {
   session: AuthSession;
   onBack: () => void;
+  onGoProfile: () => void;
   onSessionExpired: () => void;
   onApplyProduct: (target: ApplyProductTarget) => void;
 }
@@ -94,7 +96,7 @@ interface ApplyProductTarget {
   itemId: string;
 }
 
-export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct }: AdvisorPageProps) {
+export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, onApplyProduct }: AdvisorPageProps) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -712,6 +714,7 @@ export function AdvisorPage({ session, onBack, onSessionExpired, onApplyProduct 
           <span>{session.user.displayName || session.user.username}</span>
           <Button icon={<FileProtectOutlined />} onClick={openPlansDrawer}>我的方案</Button>
           <Button icon={<AuditOutlined />} onClick={openTicketsDrawer}>人工工单</Button>
+          <Button icon={<UserOutlined />} onClick={onGoProfile}>个人中心</Button>
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回商城</Button>
         </div>
       </header>

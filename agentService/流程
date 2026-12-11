@@ -16,7 +16,7 @@
 1. 若存在 `pending_plan`，先进入 `validate_plan` 核对草稿内每个产品的存在性、在售状态及名称/险种一致性并规范化字段、签发唯一 `pending_draft_id`；校验失败则在重做上限内自动注入内部纠偏指令跳回 `recommendation_plan` 重试，超过上限则向用户返回失败提示。
 2. 核验通过后进入独立的 `confirm_plan` 节点，通过 `interrupt` 暂停并向用户展示带 `draft_id` 与三按钮（`approve` / `reject` / `discard`）的确认卡片。中断特意放在父图独立节点而非工具内部，因为放在工具里 resume 会重放整个 ReAct 循环，导致重复查询和重复生成方案。
 3. 用户提交决策时，服务端在锁内先校验当前会话存在挂起中断且提交的 `draft_id` 与之一致（无中断或过期草稿返回 409）。恢复中断后，后端根据动作写入对应的用户记录：
-   - `approve`：校验产品并写入 `insurance_plans` 与明细表，同时推送 `plan_items` 方案产品卡片。
+   - `approve`：校验产品并写入 `insurance_plans` 与明细表。
    - `reject`：清空草稿，将调整原因作为用户诉求跳回 `recommendation_plan` 重新查询候选产品并生成新草稿；若模型在重做轮次仅文字复述而未生成新草稿，条件边会路由至 `retry_recommendation` 补推明确指令（最多 2 次）。
    - `discard`：清空草稿并直接结束本轮，不重跑推荐也不再弹出确认卡。
 
@@ -33,5 +33,5 @@
 用户询问保险条款时，模型先确定具体产品（条款检索工具强制要求 `product_id` 参数），再调用检索工具。检索限定在指定产品范围内：由问题生成稠密向量做语义检索，同时生成稀疏向量做 BM25 关键词检索，两路召回共 10 个子块；随后调用 DashScope 语义重排模型排序，取前 k 个；再按 `parent_id` 去重，回到 PostgreSQL 查询父块全文，按召回顺序组装。工具层在返回给模型前会将 `<sup>N</sup>` 转为「（注N）」，并通过每次聊天请求绑定的 `ClauseRefCounter` 为同轮多次/并行检索连续分配唯一编号（`ref-001`、`ref-002`…），避免多产品对比时相互覆盖；系统提示词强制要求模型在每个事实陈述后紧跟引用标记，且每轮必须重新检索，禁止复用历史引用。
 
 附加信息与引用结果有两条出口：
-- 实时通道：工具与确认节点内通过 `get_stream_writer()` 写入 custom 事件，经 `ChatService` 按条目标识去重累积并转换为 SSE `additional_info` 推送前端，前端把 `[ref-xxx]` 渲染为可点击角标并展示候选/方案产品卡片；
+- 实时通道：条款检索工具内通过 `get_stream_writer()` 写入 custom 事件，经 `ChatService` 转换为 SSE `additional_info` 推送前端，前端把 `[ref-xxx]` 渲染为可点击角标；
 - 持久通道：流结束后（包括中断与断流兜底）仅按本轮新产出的最终可展示 `AIMessage.id` 写入 State 的 `additional_info` 字段，由 checkpointer 持久化到 PostgreSQL，刷新页面后仍能通过历史接口按消息 id 恢复。

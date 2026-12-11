@@ -41,6 +41,12 @@ class AsyncSessionFacade:
     async def flush(self):
         self.session.flush()
 
+    def add(self, instance):
+        self.session.add(instance)
+
+    def add_all(self, instances):
+        self.session.add_all(instances)
+
     async def commit(self):
         self.commit_calls += 1
         if self.fail_commit:
@@ -123,6 +129,50 @@ class InsurancePlanRouterTests(unittest.TestCase):
                     recommendation_reason TEXT,
                     annual_premium_budget NUMERIC(14,2),
                     status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE orders (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    thread_id CHAR(32),
+                    order_number VARCHAR(40) NOT NULL UNIQUE,
+                    confirmation_id VARCHAR(60) UNIQUE,
+                    idempotency_key VARCHAR(160) UNIQUE,
+                    idempotency_fingerprint VARCHAR(64),
+                    items JSON NOT NULL,
+                    quote_ids JSON NOT NULL,
+                    total_premium NUMERIC(14,2) NOT NULL,
+                    recommendation_snapshot JSON,
+                    status VARCHAR(30) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE policies (
+                    id CHAR(32) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    product_id BIGINT NOT NULL REFERENCES products(id),
+                    policy_number VARCHAR(60) NOT NULL UNIQUE,
+                    status VARCHAR(20) NOT NULL,
+                    effective_at DATETIME NOT NULL,
+                    expires_at DATETIME,
+                    application_no VARCHAR(60) UNIQUE,
+                    holder_name VARCHAR(80),
+                    insured_name VARCHAR(80),
+                    insured_id_no_masked VARCHAR(40),
+                    insured_phone VARCHAR(40),
+                    coverage_amount NUMERIC(14,2),
+                    premium_amount NUMERIC(14,2),
+                    payment_frequency VARCHAR(30),
+                    beneficiary JSON,
+                    policy_snapshot JSON,
+                    coverage_snapshot JSON,
+                    paid_at DATETIME,
+                    issued_at DATETIME,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )

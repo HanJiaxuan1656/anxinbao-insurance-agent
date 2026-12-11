@@ -41,6 +41,7 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
   const productId = params.get('product_id');
   const planId = params.get('plan_id');
   const itemId = params.get('item_id');
+  const fromProfile = params.get('from') === 'profile';
   const [currentStep, setCurrentStep] = useState(0);
   const [paying, setPaying] = useState(false);
   const [paid, setPaid] = useState(false);
@@ -120,7 +121,9 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
         </div>
         <div>
           <span>{session.user.displayName || session.user.username}</span>
-          <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回顾问</Button>
+          <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
+            {fromProfile ? '返回个人中心' : '返回顾问'}
+          </Button>
         </div>
       </header>
 
@@ -145,7 +148,11 @@ export function ApplicationPage({ session, onBack, onSessionExpired }: Applicati
               showIcon
               type="success"
               message="投保成功"
-              description="保单状态已更新为投保成功，返回智能顾问页面后方案状态将同步为已投保。"
+              description={
+                fromProfile
+                  ? '保单与订单已生成，返回个人中心后可查看最新方案、订单与保单状态。'
+                  : '保单与订单已生成，返回智能顾问或前往个人中心可查看最新保障状态。'
+              }
             />
           ) : (
             <div className="application-step-body">

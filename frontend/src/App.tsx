@@ -15,19 +15,34 @@ const ApplicationPage = lazy(() =>
 const AgentTicketPage = lazy(() =>
   import('./AgentTicketPage').then((module) => ({ default: module.AgentTicketPage })),
 );
+const ProfilePage = lazy(() =>
+  import('./ProfilePage').then((module) => ({ default: module.ProfilePage })),
+);
 
 function navigate(path: string) {
   window.history.pushState({}, '', path);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-function applyPath(target: { productId: string; planId: string; itemId: string }) {
+function applyPath(target: {
+  productId: string;
+  planId: string;
+  itemId: string;
+  from?: 'advisor' | 'profile';
+}) {
   const params = new URLSearchParams({
     product_id: target.productId,
     plan_id: target.planId,
     item_id: target.itemId,
   });
+  if (target.from) {
+    params.set('from', target.from);
+  }
   return `/apply?${params.toString()}`;
+}
+
+function isProtectedRoute(pathname: string): boolean {
+  return pathname === '/advisor' || pathname === '/apply' || pathname === '/profile';
 }
 
 export default function App() {
@@ -56,7 +71,7 @@ export default function App() {
         if (reason instanceof ApiError && reason.status === 401) {
           clearSession();
           setSession(null);
-          if (window.location.pathname === '/advisor' || window.location.pathname === '/apply') {
+          if (isProtectedRoute(window.location.pathname)) {
             navigate('/');
           }
         }
@@ -72,7 +87,7 @@ export default function App() {
   function logout() {
     clearSession();
     setSession(null);
-    if (path === '/advisor' || path === '/apply') navigate('/');
+    if (isProtectedRoute(path)) navigate('/');
   }
 
   const sessionExpired = useCallback(() => {
@@ -102,32 +117,52 @@ export default function App() {
         <AdvisorPage
           session={session}
           onBack={() => navigate('/')}
+          onGoProfile={() => navigate('/profile')}
           onSessionExpired={sessionExpired}
-          onApplyProduct={(target) => navigate(applyPath(target))}
+          onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'advisor' }))}
+        />
+      </Suspense>
+    );
+  }
+
+  if (path === '/profile' && session) {
+    return (
+      <Suspense fallback={pageFallback}>
+        <ProfilePage
+          session={session}
+          onBackHome={() => navigate('/')}
+          onGoAdvisor={() => navigate('/advisor')}
+          onSessionExpired={sessionExpired}
+          onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'profile' }))}
         />
       </Suspense>
     );
   }
 
   if (path === '/apply' && session) {
+    const fromProfile = new URLSearchParams(window.location.search).get('from') === 'profile';
     return (
       <Suspense fallback={pageFallback}>
         <ApplicationPage
           session={session}
-          onBack={() => navigate('/advisor?drawer=plans')}
+          onBack={() => navigate(fromProfile ? '/profile?tab=plans' : '/advisor?drawer=plans')}
           onSessionExpired={sessionExpired}
         />
       </Suspense>
     );
   }
 
+  const initialAuthTarget =
+    path === '/profile' ? '/profile' : path === '/advisor' || path === '/apply' ? '/advisor' : null;
+
   return (
     <HomePage
       session={session}
-      initialAuthOpen={path === '/advisor' || path === '/apply'}
+      initialAuthTarget={initialAuthTarget}
       onAuthenticated={authenticated}
       onLogout={logout}
       onConsult={() => navigate('/advisor')}
+      onProfile={() => navigate('/profile')}
     />
   );
 }

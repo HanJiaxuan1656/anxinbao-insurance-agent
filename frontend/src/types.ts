@@ -209,3 +209,90 @@ export type AdditionalInfo =
   | { type: 'clause_sources'; sources: ClauseSource[] }
   | { type: 'products'; title: string; products: AdditionalProduct[] }
   | { type: 'policies'; title: string; policies: AdditionalPolicy[] };
+
+export type PolicyStatus = 'pending' | 'active' | 'expired' | 'terminated';
+
+export interface PolicyRecord {
+  id: string;
+  product_id: number;
+  product_name: string;
+  category: InsuranceCategory | string;
+  insurer: string;
+  image_url: string | null;
+  clause_name: string | null;
+  policy_number: string;
+  application_no: string | null;
+  status: PolicyStatus | string;
+  effective_at: string;
+  expires_at: string | null;
+  holder_name: string | null;
+  insured_name: string | null;
+  insured_id_no_masked: string | null;
+  insured_phone: string | null;
+  coverage_amount: string | number | null;
+  premium_amount: string | number | null;
+  payment_frequency: string | null;
+  beneficiary: Record<string, unknown> | null;
+  policy_snapshot: Record<string, unknown> | null;
+  coverage_snapshot: Record<string, unknown> | null;
+  paid_at: string | null;
+  issued_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type OrderStatus =
+  | 'pending_payment'
+  | 'pending_policy'
+  | 'paid'
+  | 'completed'
+  | 'cancelled';
+
+export interface OrderItemSnapshot {
+  plan_id?: string;
+  plan_item_id?: string;
+  product_id?: number;
+  product_name?: string;
+  category?: string;
+  insurer?: string;
+  premium_amount?: number | string | null;
+  [key: string]: unknown;
+}
+
+export interface OrderRecord {
+  id: string;
+  thread_id: string | null;
+  order_number: string;
+  confirmation_id: string | null;
+  items: OrderItemSnapshot[];
+  quote_ids: string[];
+  total_premium: string | number;
+  recommendation_snapshot: Record<string, unknown> | null;
+  status: OrderStatus | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ClaimStatus = 'submitted' | 'reviewing' | 'approved' | 'rejected' | 'paid';
+
+export interface ClaimRecord {
+  id: string;
+  policy_id: string | null;
+  policy_number: string | null;
+  product_id: number | null;
+  product_name: string | null;
+  insurer: string | null;
+  claim_number: string | null;
+  claim_type: InsuranceCategory | string;
+  amount: string | number | null;
+  description: string | null;
+  status: ClaimStatus | string;
+  submitted_at: string;
+  updated_at: string;
+}
+
+export interface ClaimCreatePayload {
+  policy_id: string;
+  amount?: number | null;
+  description: string;
+}

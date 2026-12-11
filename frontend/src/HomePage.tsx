@@ -2,6 +2,7 @@ import {
   CustomerServiceOutlined,
   LoginOutlined,
   SafetyCertificateOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Empty, Modal, Segmented, Skeleton } from 'antd';
 import { useEffect, useState } from 'react';
@@ -24,25 +25,29 @@ const CATEGORY_OPTIONS: Array<{ label: string; value: CategoryFilter }> = [
 
 interface HomePageProps {
   session: AuthSession | null;
-  initialAuthOpen?: boolean;
+  initialAuthTarget?: '/advisor' | '/profile' | null;
   onAuthenticated: (session: AuthSession) => void;
   onLogout: () => void;
   onConsult: () => void;
+  onProfile: () => void;
 }
 
 export function HomePage({
   session,
-  initialAuthOpen = false,
+  initialAuthTarget = null,
   onAuthenticated,
   onLogout,
   onConsult,
+  onProfile,
 }: HomePageProps) {
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [authOpen, setAuthOpen] = useState(initialAuthOpen);
-  const [consultAfterLogin, setConsultAfterLogin] = useState(initialAuthOpen);
+  const [authOpen, setAuthOpen] = useState(initialAuthTarget !== null);
+  const [redirectAfterLogin, setRedirectAfterLogin] = useState<'/advisor' | '/profile' | null>(
+    initialAuthTarget,
+  );
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -62,8 +67,8 @@ export function HomePage({
     return () => controller.abort();
   }, [category, reloadKey]);
 
-  function openAuth(continueToAdvisor = false) {
-    setConsultAfterLogin(continueToAdvisor);
+  function openAuth(target: '/advisor' | '/profile' | null = null) {
+    setRedirectAfterLogin(target);
     setAuthOpen(true);
   }
 
@@ -72,14 +77,23 @@ export function HomePage({
       onConsult();
       return;
     }
-    openAuth(true);
+    openAuth('/advisor');
+  }
+
+  function openProfile() {
+    if (session) {
+      onProfile();
+      return;
+    }
+    openAuth('/profile');
   }
 
   function authenticated(nextSession: AuthSession) {
     onAuthenticated(nextSession);
     setAuthOpen(false);
-    if (consultAfterLogin) onConsult();
-    setConsultAfterLogin(false);
+    if (redirectAfterLogin === '/advisor') onConsult();
+    else if (redirectAfterLogin === '/profile') onProfile();
+    setRedirectAfterLogin(null);
   }
 
   return (
@@ -98,10 +112,25 @@ export function HomePage({
             {session ? (
               <>
                 <span className="user-name">{session.user.displayName || session.user.username}</span>
+                <Button
+                  className="site-profile-btn"
+                  icon={<UserOutlined />}
+                  onClick={openProfile}
+                >
+                  个人中心
+                </Button>
                 <Button type="text" onClick={onLogout}>退出</Button>
               </>
             ) : (
               <>
+                <Button
+                  className="site-profile-btn"
+                  type="text"
+                  icon={<UserOutlined />}
+                  onClick={openProfile}
+                >
+                  个人中心
+                </Button>
                 <Button type="text" icon={<LoginOutlined />} onClick={() => openAuth()}>
                   登录
                 </Button>
@@ -179,7 +208,7 @@ export function HomePage({
         open={authOpen}
         onCancel={() => {
           setAuthOpen(false);
-          setConsultAfterLogin(false);
+          setRedirectAfterLogin(null);
         }}
         onSuccess={authenticated}
       />

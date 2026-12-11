@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.insurance_plan.exceptions import InsurancePlanNotFoundError
@@ -123,6 +124,18 @@ class InsurancePlanService:
             )
             await self.session.commit()
             return item
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def backfill_insured_assets(self, user_id: int) -> None:
+        """幂等补齐历史已投保方案对应的订单与保单，并发冲突时自动回滚让步。"""
+        try:
+            created = await self.repository.backfill_insured_assets(user_id)
+            if created > 0:
+                await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
         except Exception:
             await self.session.rollback()
             raise

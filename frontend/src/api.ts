@@ -12,11 +12,15 @@ import type {
   ChatHistory,
   ChatInterrupt,
   ChatThread,
+  ClaimCreatePayload,
+  ClaimRecord,
   HandoffTicketDraft,
   HumanTicket,
   InsuranceCategory,
   InsurancePlan,
   InterruptAction,
+  OrderRecord,
+  PolicyRecord,
   Product,
   UserSummary,
 } from './types';
@@ -191,6 +195,73 @@ export async function deleteInsurancePlan(
     accessToken,
     { method: 'DELETE' },
   );
+}
+
+export function listPolicies(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<PolicyRecord[]> {
+  return authorizedRequest<PolicyRecord[]>('/policies', accessToken, { signal });
+}
+
+export function getPolicy(
+  accessToken: string,
+  policyId: string,
+  signal?: AbortSignal,
+): Promise<PolicyRecord> {
+  return authorizedRequest<PolicyRecord>(
+    `/policies/${encodeURIComponent(policyId)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listOrders(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<OrderRecord[]> {
+  return authorizedRequest<OrderRecord[]>('/orders', accessToken, { signal });
+}
+
+export function getOrder(
+  accessToken: string,
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<OrderRecord> {
+  return authorizedRequest<OrderRecord>(
+    `/orders/${encodeURIComponent(orderId)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function listClaims(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<ClaimRecord[]> {
+  return authorizedRequest<ClaimRecord[]>('/claims', accessToken, { signal });
+}
+
+export function getClaim(
+  accessToken: string,
+  claimId: string,
+  signal?: AbortSignal,
+): Promise<ClaimRecord> {
+  return authorizedRequest<ClaimRecord>(
+    `/claims/${encodeURIComponent(claimId)}`,
+    accessToken,
+    { signal },
+  );
+}
+
+export function createClaim(
+  accessToken: string,
+  payload: ClaimCreatePayload,
+): Promise<ClaimRecord> {
+  return authorizedRequest<ClaimRecord>('/claims', accessToken, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function listChatThreads(accessToken: string): Promise<ChatThread[]> {
