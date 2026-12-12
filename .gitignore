@@ -35,5 +35,6 @@ agentService/data/rate_tables_cache/
 .DS_Store
 Thumbs.db
 
-# WorkBuddy 本地数据（非项目源码）
+# AI 工具本地数据（非项目源码）
 .workbuddy/
+.superpowers/
