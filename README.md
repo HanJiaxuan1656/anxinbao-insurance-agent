@@ -175,7 +175,7 @@ hm-insurance/
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
-│   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / export_demo_seed.py 演示数据导出）
+│   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / export_demo_seed.py 演示数据导出）
 │   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
 │   ├── tests/                    # unittest 离线回归测试（251 项）
 │   ├── Dockerfile                # 后端服务容器镜像
@@ -199,7 +199,7 @@ hm-insurance/
 ├── deploy/
 │   └── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
 ├── docs/
-│   ├── evaluation/               # RAG 检索基准、架构消融实验与离线回归报告
+│   ├── evaluation/               # RAG 检索基准、架构消融实验、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
 ├── docker-compose.yml            # 全栈一键编排（PG + Milvus + RAG 初始化 + 前后端）
 ├── .env.example                  # 一键运行环境变量模板
@@ -500,6 +500,16 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
   - 三 Agent 拆分在跨角色转述过程中出现 15 次引用编号幻觉（引文可核验率 `0.80`），平均输入 token `47,211.67`、p50 延迟 `22,562.75 ms`；
   - 单推荐子图直接消费工具返回编号，引文可核验率达 `0.96`（0 次编号幻觉），平均输入 token 降至 `21,958.67`、p50 延迟降至 `11,474.56 ms`，支撑了当前采用单推荐子图的工程选型。
 
+上述检索评测由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 复现，逐题原始记录与运行元数据归档在 [`docs/evaluation/results/`](docs/evaluation/results/)：
+
+```bash
+cd agentService
+python scripts/eval_rag.py --offline   # 从 120 条归档记录重算，与归档报告逐项比对（当前误差 0）
+python scripts/eval_rag.py --live      # 在当前知识库重跑四模式，按时间戳落盘新结果
+```
+
+`--offline` 不需要 API Key 或外部服务；`--live` 需要 `DASHSCOPE_API_KEY`、Milvus 与 PostgreSQL。2026-12-12 在当前生产配置（DashScope embedding + `insurance_collection`）上的重跑结果为：`dense` hit@1 `0.9667`、`bm25` `0.8667`、`hybrid` `1.0000`、`hybrid_rerank` `1.0000`（120 条记录 0 错误），但 p50 延迟升至 `671.48 / 1074.97 ms`。归档运行使用 Ollama 4096 维 embedding 与另一 collection，**两次指标不可直接对比**，配置差异与口径边界见 [`docs/evaluation/README.md`](docs/evaluation/README.md)。
+
 ## 测试与构建
 
 后端离线回归测试（251 项）：
@@ -528,7 +538,7 @@ npm run build
 
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与 12 题三 Agent vs 单 Agent 架构消融实验（引文可核验率 / 幻觉数 / token / 延迟），且有 251 项后端与 44 项前端回归测试；但**尚未建立**覆盖最新全链路（含智能理赔与动态保费试算）的端到端真实模型任务成功率、答案语义蕴含与自动化在线评估门禁。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）、逐题原始记录与 12 题三 Agent vs 单 Agent 架构消融实验（引文可核验率 / 幻觉数 / token / 延迟），检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 251 项后端与 44 项前端回归测试；但**尚未建立**覆盖最新全链路（含智能理赔与动态保费试算）的端到端真实模型任务成功率、答案语义蕴含与自动化在线评估门禁。
 - **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放；项目无迁移机制，`human_handoff_tickets`（V15 段）与 `claims`（V16 段）的增量字段与索引写在 init SQL 中，已初始化的库需手工重跑对应脚本。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

@@ -104,3 +104,22 @@ python scripts/export_demo_seed.py --username test
 ```
 
 导出内容按外键顺序覆盖 `checkpoint_migrations`、`users`、`insurance_plans`、`insurance_plan_items`、`premium_quotes`、`orders`、`policies`、`claims`、`human_handoff_tickets`、`chat_threads` 以及该用户名下会话的 `checkpoints`、`checkpoint_blobs`、`checkpoint_writes`，并附带 `AsyncPostgresSaver` 建表 DDL 与 `users.id` 序列重置语句（所有写入均带 `ON CONFLICT DO NOTHING`）。
+
+---
+
+# 检索评测复现
+
+`eval_rag.py` 用 30 题基准集 [`docs/evaluation/rag-reviewed-30.jsonl`](../../docs/evaluation/rag-reviewed-30.jsonl) 复现 RAG 检索评测，离线重算与在线重跑共用同一套指标函数：
+
+```bash
+cd agentService
+python scripts/eval_rag.py --offline             # 从归档逐题记录重算，无需外部服务
+python scripts/eval_rag.py --offline --write-report  # 额外覆盖 docs/evaluation/rag-30-4modes-report.md
+python scripts/eval_rag.py --live                # 在当前知识库重跑四模式
+python scripts/eval_rag.py --live --limit 1      # 只跑首题，接口 smoke 验证
+```
+
+- 离线输入为 [`docs/evaluation/results/2026-12-02-rag-30-4modes/records.jsonl`](../../docs/evaluation/results/2026-12-02-rag-30-4modes/records.jsonl)（120 条 = 30 题 × 4 模式），输出与归档 `report.json` 的逐项误差，并把重建报告写到同目录 `report.md`。
+- 在线模式需要 `DASHSCOPE_API_KEY`（查询向量化）、Milvus（子块检索与语义重排）与 PostgreSQL（父块回查），使用当前生产配置：collection `insurance_collection`、embedding `qwen3.7-text-embedding-flash`、重排 `qwen3.7-text-rerank`。dense 索引度量由 `describe_index` 动态读取，不写死。
+- 结果按时间戳与 git 短 hash 落在 `docs/evaluation/results/<时间戳>-live-<hash>/`，含 `records.jsonl` / `report.json` / `run.json` / `report.md`。
+- 指标口径与边界见 [`docs/evaluation/README.md`](../../docs/evaluation/README.md)。归档运行与当前配置的 embedding 不同，两次指标不可直接对比。

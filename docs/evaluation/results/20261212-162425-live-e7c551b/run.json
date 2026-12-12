@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "status": "completed",
+  "created_at": "2026-12-12T08:25:59.528274+00:00",
+  "dataset_sha256": "6f759012dda32abd96c1a5923fe91050d1d88a776749f3ce80165d46275282cb",
+  "case_ids": [
+    "ins-rag-004",
+    "ins-rag-007",
+    "ins-rag-008",
+    "ins-rag-010",
+    "ins-rag-011",
+    "ins-rag-012",
+    "ins-rag-019",
+    "ins-rag-021",
+    "ins-rag-022",
+    "ins-rag-028",
+    "ins-rag-033",
+    "ins-rag-034",
+    "ins-rag-037",
+    "ins-rag-040",
+    "ins-rag-042",
+    "ins-rag-048",
+    "ins-rag-049",
+    "ins-rag-054",
+    "ins-rag-058",
+    "ins-rag-062",
+    "ins-rag-063",
+    "ins-rag-064",
+    "ins-rag-066",
+    "ins-rag-070",
+    "ins-rag-074",
+    "ins-rag-079",
+    "ins-rag-081",
+    "ins-rag-083",
+    "ins-rag-087",
+    "ins-rag-088"
+  ],
+  "configuration": {
+    "modes": [
+      "dense",
+      "bm25",
+      "hybrid",
+      "hybrid_rerank"
+    ],
+    "k": 5,
+    "fetch_k": 10
+  },
+  "runtime": {
+    "embedding_provider": "dashscope",
+    "embedding_model": "qwen3.7-text-embedding-flash",
+    "reranker_model": "qwen3.7-text-rerank",
+    "collection_name": "insurance_collection",
+    "git_commit": "e7c551b"
+  }
+}
