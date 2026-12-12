@@ -184,7 +184,7 @@ hm-insurance/
 
 ## 快速开始
 
-### 方式一：Docker Compose 一键运行（推荐）
+### 方式一：Docker Compose 一键运行（已实测）
 
 只需本机已安装 Docker（含 Compose v2），即可自动拉起 PostgreSQL 16、Milvus 3.0、首次知识库导入（`--prefer-optimized --if-empty`，复用仓库自带 `data/optimized/` 免 `MINERU_TOKEN`）、FastAPI 后端与 Nginx 前端：
 
@@ -196,6 +196,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+该流程已在 Windows + Docker Desktop（Compose v2）环境实测：单次执行 `docker compose up -d --build` 完成，无报错；6 个常驻服务均正常（frontend 为 Up，其余 healthy），`rag-init` 以退出码 0 结束并输出 `RAG知识库构建完成 product_count=48`；前端 <http://localhost:5173> 返回 HTTP 200，演示账号与工作台默认密钥可直接登录使用。详见下方「复现验证记录」。
+
 启动完成后：
 - 商城与 AI 顾问：<http://localhost:5173>（默认 5173 端口避免与本机 80 端口冲突；如需 80 端口，可在 `.env` 修改 `FRONTEND_PORT=80`）
   - **开箱即用演示账号**：点击登录已自动填入 `test` / `test123`（由 [`03-seed-demo-data.sql`](deploy/postgres/init/03-seed-demo-data.sql) 自动导入完整对话记录、保险方案、有效保单、已审核理赔及人工工单），直接点「登录」即可体验，也可切到「新用户注册」自建账号。
@@ -203,7 +205,30 @@ docker compose up -d --build
 - 可选启用 Milvus 可视化工具 Attu：`docker compose --profile tools up -d`（访问 <http://localhost:3000>）
 - 查看知识库首次导入日志：`docker compose logs -f rag-init`
 
-> 初次启动时，`rag-init` 会对 `agentService/data/optimized/` 中的 46 份优化条款切块并调用百炼 Embedding 写入 Milvus（约数十秒）；后续重启容器检测到 `parent_chunks` 非空会自动秒跳过。若你使用的是百炼 MaaS 专属推理接入点而非通用兼容地址，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
+> 初次启动时，`rag-init` 会对 `agentService/data/optimized/` 中的 46 份优化条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准；后续重启容器检测到 `parent_chunks` 非空会自动秒跳过。若你使用的是百炼 MaaS 专属推理接入点而非通用兼容地址，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
+
+#### 复现验证记录
+
+验证环境：Windows + Docker Desktop（Compose v2），`cp .env.example .env` 后仅填入 `DASHSCOPE_API_KEY`，单次执行 `docker compose up -d --build` 完成，无报错。
+
+| 服务 | 镜像 | 状态 | 端口 |
+| --- | --- | --- | --- |
+| frontend | anxinbao-insurance-agent-frontend | Up | 5173 |
+| backend | hm-insurance-backend:local | healthy | 8001 |
+| postgres | postgres:16 | healthy | 5432 |
+| etcd | quay.io/coreos/etcd:v3.5.13 | healthy | 2379/2380 |
+| minio | milvusdb/minio:RELEASE.2025-04-08T15-41-24Z | healthy | 9000 |
+| milvus | milvusdb/milvus:v3.0.0 | healthy | 19530 |
+| rag-init | hm-insurance-backend:local | Exited (0) | - |
+
+关键验证项：
+
+- `rag-init` 输出 `RAG知识库构建完成 product_count=48`，48 款产品全部入库并退出 0；`data/optimized/` 的零 `MINERU_TOKEN` 导入与 `greenlet` 依赖生效。
+- 前端 <http://localhost:5173> HTTP 200；`test` / `test123` 登录接口返回有效 token，`03-seed-demo-data.sql` 预置数据与 checkpointer 建表生效。
+- 客服工作台密钥 `hm-insurance-agent-key-change-me`（`.env` 默认值）可用。
+- minio 的 `mc ready local` healthcheck 通过，`milvusdb/minio` 镜像拉取正常；前端默认端口 5173 避开 80 端口冲突。
+
+本次验证覆盖基础设施、知识库导入、认证与预置演示数据；实时模型对话链路与 Milvus 服务端重排未在该次记录中取证，端到端真实模型评测仍以「已知限制」口径为准。
 
 ---
 
