@@ -21,6 +21,8 @@ jobs:
         run: pip install -r agentService/requirements.txt
       - name: 后端 unittest 离线回归
         working-directory: agentService
+        env:
+          DASHSCOPE_API_KEY: ci-placeholder
         run: python -B -m unittest discover -s tests
 
   frontend:
