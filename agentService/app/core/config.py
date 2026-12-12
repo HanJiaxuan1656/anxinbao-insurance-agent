@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, computed_field, PostgresDsn
+from pydantic import Field, PostgresDsn, computed_field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 以当前文件为基准，找向上2级的父目录，也就是项目的根目录
@@ -16,7 +16,7 @@ class EnvSettings(BaseSettings):
 
 class AppSettings(EnvSettings):
     """应用相关设置"""
-    name: str = Field(alias="APP_NAME")
+    name: str = Field(alias="APP_NAME", default="安心保")
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8001)
     debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启FastAPI的DEBUG模式")
@@ -62,7 +62,10 @@ class DashScopeSettings(EnvSettings):
     语义重排由 Milvus 服务端通过 MILVUS_DASHSCOPE_API_KEY 环境变量提供凭据，与这里的 key 无关。
     """
     api_key: str = Field(alias="DASHSCOPE_API_KEY")
-    base_url: str = Field(alias="DASHSCOPE_BASE_URL")
+    base_url: str = Field(
+        alias="DASHSCOPE_BASE_URL",
+        default="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    )
 
 
 class LLMSettings(EnvSettings):
@@ -124,18 +127,40 @@ class AgentSettings(EnvSettings):
 
 class RAGSettings(EnvSettings):
     """RAG相关配置"""
-    mineru_token: str = Field(alias="MINERU_TOKEN")
+    mineru_token: str | None = Field(alias="MINERU_TOKEN", default=None)
     milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)
-    embedding_model: str = Field(alias="EMBEDDING_MODEL")
-    reranker_model: str = Field(alias="RERANKER_MODEL")
-    cache_dir: Path = Field(
-        alias="RAG_CACHE_DIR", default=APP_ROOT / "data" / "cache" / "rag"
+    embedding_model: str = Field(
+        alias="EMBEDDING_MODEL", default="qwen3.7-text-embedding-flash"
+    )
+    reranker_model: str = Field(
+        alias="RERANKER_MODEL", default="qwen3.7-text-rerank"
+    )
+    optimized_dir: Path = Field(
+        alias="RAG_OPTIMIZED_DIR", default=APP_ROOT / "data" / "optimized"
     )
     parse_timeout: int = Field(alias="RAG_PARSE_TIMEOUT", default=900, gt=0)
     optimization_max_tokens: int = Field(
         alias="RAG_OPTIMIZATION_MAX_TOKENS", default=65_536, ge=1024
     )
+    prefer_optimized: bool = Field(alias="RAG_PREFER_OPTIMIZED", default=False)
+
+    @field_validator("mineru_token", mode="before")
+    @classmethod
+    def _normalize_optional_mineru_token(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("prefer_optimized", mode="before")
+    @classmethod
+    def _normalize_prefer_optimized(cls, value: object) -> object:
+        if value is None:
+            return False
+        if isinstance(value, str) and not value.strip():
+            return False
+        return value
 
     @computed_field
     @property

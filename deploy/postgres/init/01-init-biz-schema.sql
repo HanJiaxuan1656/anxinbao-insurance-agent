@@ -167,7 +167,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_idempotency ON orders(idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
 
 -- ==== V3__seed_products.sql ====
--- id 1-12 对应 data/raw/kb/ 下的真实条款 PDF；id 13-48 为演示扩展产品，
+-- id 1-12 对应 data/kb/ 下的真实条款 PDF；id 13-48 为演示扩展产品，
 -- 其 clause_name 指向同目录的简化 Markdown 条款（导入时跳过 PDF 解析与整篇优化）。
 -- id 13-24 为首批 12 款（四类各 3 款），id 25-48 为第二批 24 款，按真实市场供给分布：
 -- 医疗险 9 款、意外险 7 款、重疾险 5 款、寿险 3 款。
@@ -227,16 +227,16 @@ SELECT setval(pg_get_serial_sequence('products', 'id'), 48, true);
 
 INSERT INTO rate_table_files (id, product_id, file_name, file_path, status)
 VALUES
-('10000000-0000-0000-0000-000000000001', 2, '复星联合优选K重疾险(达尔文12号)费率表.pdf', 'data/raw/rate_tables/复星联合优选K重疾险(达尔文12号)费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000002', 3, '复星联合医联有盟重疾险费率表.pdf', 'data/raw/rate_tables/复星联合医联有盟重疾险费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000003', 4, '复星联合优选二号长期住院医疗险(星相守2号)费率表.pdf', 'data/raw/rate_tables/复星联合优选二号长期住院医疗险(星相守2号)费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000004', 6, '众安尊享e生百万医疗险2026版费率表.pdf', 'data/raw/rate_tables/众安尊享e生百万医疗险2026版费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000005', 10, '太平洋小蜜蜂6号综合意外险费率表.pdf', 'data/raw/rate_tables/太平洋小蜜蜂6号综合意外险费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000006', 11, '太平洋小蜜蜂6号玫瑰版综合意外险费率表.pdf', 'data/raw/rate_tables/太平洋小蜜蜂6号玫瑰版综合意外险费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000007', 12, '人保小学童2号Pro学平险费率表.pdf', 'data/raw/rate_tables/人保小学童2号Pro学平险费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000008', 7, '中英人寿福满佳C款(悦享版)终身寿险分红型费率表.pdf', 'data/raw/rate_tables/中英人寿福满佳C款(悦享版)终身寿险分红型费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000009', 8, '太平洋福有余2025终身寿险分红型费率表.pdf', 'data/raw/rate_tables/太平洋福有余2025终身寿险分红型费率表.pdf', 'pending'),
-('10000000-0000-0000-0000-000000000010', 9, '新华人寿E增福优享版终身寿险互联网费率表.pdf', 'data/raw/rate_tables/新华人寿E增福优享版终身寿险互联网费率表.pdf', 'pending')
+('10000000-0000-0000-0000-000000000001', 2, '复星联合优选K重疾险(达尔文12号)费率表.pdf', 'data/rate_tables/复星联合优选K重疾险(达尔文12号)费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000002', 3, '复星联合医联有盟重疾险费率表.pdf', 'data/rate_tables/复星联合医联有盟重疾险费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000003', 4, '复星联合优选二号长期住院医疗险(星相守2号)费率表.pdf', 'data/rate_tables/复星联合优选二号长期住院医疗险(星相守2号)费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000004', 6, '众安尊享e生百万医疗险2026版费率表.pdf', 'data/rate_tables/众安尊享e生百万医疗险2026版费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000005', 10, '太平洋小蜜蜂6号综合意外险费率表.pdf', 'data/rate_tables/太平洋小蜜蜂6号综合意外险费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000006', 11, '太平洋小蜜蜂6号玫瑰版综合意外险费率表.pdf', 'data/rate_tables/太平洋小蜜蜂6号玫瑰版综合意外险费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000007', 12, '人保小学童2号Pro学平险费率表.pdf', 'data/rate_tables/人保小学童2号Pro学平险费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000008', 7, '中英人寿福满佳C款(悦享版)终身寿险分红型费率表.pdf', 'data/rate_tables/中英人寿福满佳C款(悦享版)终身寿险分红型费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000009', 8, '太平洋福有余2025终身寿险分红型费率表.pdf', 'data/rate_tables/太平洋福有余2025终身寿险分红型费率表.pdf', 'pending'),
+('10000000-0000-0000-0000-000000000010', 9, '新华人寿E增福优享版终身寿险互联网费率表.pdf', 'data/rate_tables/新华人寿E增福优享版终身寿险互联网费率表.pdf', 'pending')
 ON CONFLICT (id) DO NOTHING;
 
 -- ==== V4__order_idempotency_and_demo_user.sql ====

@@ -462,7 +462,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_markdown_clause_skips_mineru_and_optimization_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir = root / "data" / "kb"
             clause_dir.mkdir(parents=True)
             body = (
                 "# 演示条款\n\n## 第一章 等待期\n\n"
@@ -482,7 +482,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "offline_pipeline", "app/rag/pipeline.py", deps
             ) as module:
                 pipeline = module.RAGPipeline()
-                pipeline._cache_dir = root / "cache"
+                pipeline._optimized_dir = root / "data" / "optimized"
                 pipeline._mineru = Mock()
                 pipeline._model = Mock()
                 result = pipeline._parse_and_optimize("演示条款.md")
@@ -490,50 +490,71 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, body.strip())
             pipeline._mineru.extract.assert_not_called()
             pipeline._model.invoke.assert_not_called()
-            optimized = root / "cache" / "optimized" / "演示条款.md"
+            optimized = root / "data" / "optimized" / "演示条款.md"
             self.assertEqual(optimized.read_text(encoding="utf-8"), body.strip())
-            self.assertFalse((root / "cache" / "parsed").exists())
+            self.assertFalse((root / "data" / "parsed").exists())
+            self.assertFalse((root / "cache").exists())
 
-    async def test_pdf_clause_still_runs_optimization_model(self):
+    async def test_pdf_clause_still_runs_optimization_model_and_only_saves_optimized(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir = root / "data" / "kb"
             clause_dir.mkdir(parents=True)
             (clause_dir / "a.pdf").write_bytes(b"dummy pdf")
 
+            mineru_instance = Mock()
+            mineru_instance.extract.return_value = types.SimpleNamespace(
+                state="done", markdown="# 原始\n正文"
+            )
+            model_instance = Mock()
+            model_instance.invoke.return_value = types.SimpleNamespace(
+                content="  # 优化后\n正文  ", usage_metadata={"total_tokens": 10}
+            )
             deps = self.dependencies(object(), Mock())
+            deps["mineru"] = fake_module("mineru", MinerU=Mock(return_value=mineru_instance))
+            deps["app.core.llm"] = fake_module(
+                "app.core.llm",
+                build_chat_model=Mock(return_value=model_instance),
+                finish_reason_of=Mock(return_value="stop"),
+                register_client_cleanup=Mock(),
+            )
             deps["app.core.config"] = fake_module(
                 "app.core.config",
                 APP_ROOT=root,
                 settings=types.SimpleNamespace(
+                    llm=types.SimpleNamespace(clause_provider=None),
                     rag=types.SimpleNamespace(
-                        optimization_max_tokens=1024, parse_timeout=900
-                    )
+                        mineru_token="valid-token",
+                        optimized_dir=root / "data" / "optimized",
+                        prefer_optimized=False,
+                        optimization_max_tokens=1024,
+                        parse_timeout=900,
+                    ),
                 ),
             )
             with load_source(
                 "offline_pipeline", "app/rag/pipeline.py", deps
             ) as module:
-                pipeline = module.RAGPipeline()
-                pipeline._cache_dir = root / "cache"
-                pipeline._extract_markdown = Mock(return_value="# 原始\n正文")
-                pipeline._model = Mock()
-                pipeline._model.invoke.return_value = types.SimpleNamespace(
-                    content="  # 优化后\n正文  ", usage_metadata={"total_tokens": 10}
-                )
-                result = pipeline._parse_and_optimize("a.pdf")
+                async with module.RAGPipeline() as pipeline:
+                    result = pipeline._parse_and_optimize("a.pdf")
 
             self.assertEqual(result, "# 优化后\n正文")
-            pipeline._model.invoke.assert_called_once()
-            optimized = root / "cache" / "optimized" / "a.md"
+            mineru_instance.extract.assert_called_once()
+            model_instance.invoke.assert_called_once()
+            optimized = root / "data" / "optimized" / "a.md"
             self.assertEqual(
                 optimized.read_text(encoding="utf-8"), "# 优化后\n正文"
+            )
+            # 只保留 kb 与 optimized，不写 parsed/source_pdf 等多余目录
+            self.assertEqual(
+                sorted(p.name for p in (root / "data").iterdir()),
+                ["kb", "optimized"],
             )
 
     async def test_markdown_clause_validates_content_and_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            clause_dir = root / "data" / "raw" / "kb"
+            clause_dir = root / "data" / "kb"
             clause_dir.mkdir(parents=True)
             (clause_dir / "空条款.md").write_text("   \n", encoding="utf-8")
 
@@ -547,7 +568,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "offline_pipeline", "app/rag/pipeline.py", deps
             ) as module:
                 pipeline = module.RAGPipeline()
-                pipeline._cache_dir = root / "cache"
+                pipeline._optimized_dir = root / "data" / "optimized"
                 pipeline._mineru = Mock()
                 pipeline._model = Mock()
 
@@ -560,6 +581,234 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
             pipeline._mineru.extract.assert_not_called()
             pipeline._model.invoke.assert_not_called()
+
+    async def test_prefer_optimized_reuses_cached_markdown_without_mineru_or_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "a.pdf").write_bytes(b"dummy pdf")
+            optimized_dir = root / "data" / "optimized"
+            optimized_dir.mkdir(parents=True)
+            (optimized_dir / "a.md").write_text("  # 缓存条款\n已优化正文  ", encoding="utf-8")
+
+            mineru_cls = Mock()
+            build_model = Mock()
+            deps = self.dependencies(object(), Mock())
+            deps["mineru"] = fake_module("mineru", MinerU=mineru_cls)
+            deps["app.core.llm"] = fake_module(
+                "app.core.llm",
+                build_chat_model=build_model,
+                finish_reason_of=Mock(return_value="stop"),
+                register_client_cleanup=Mock(),
+            )
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    llm=types.SimpleNamespace(clause_provider=None),
+                    rag=types.SimpleNamespace(
+                        mineru_token=None,
+                        optimized_dir=optimized_dir,
+                        prefer_optimized=False,
+                        optimization_max_tokens=1024,
+                        parse_timeout=900,
+                    ),
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                async with module.RAGPipeline(prefer_optimized=True) as pipeline:
+                    result = pipeline._parse_and_optimize("a.pdf")
+
+            self.assertEqual(result, "# 缓存条款\n已优化正文")
+            mineru_cls.assert_not_called()
+            build_model.assert_not_called()
+
+    async def test_prefer_optimized_falls_back_when_cache_missing_or_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "a.pdf").write_bytes(b"dummy pdf")
+            optimized_dir = root / "data" / "optimized"
+            optimized_dir.mkdir(parents=True)
+            (optimized_dir / "a.md").write_text("   \n", encoding="utf-8")
+
+            model_instance = Mock()
+            model_instance.invoke.return_value = types.SimpleNamespace(
+                content="# 回退优化\n正文", usage_metadata={"total_tokens": 8}
+            )
+            mineru_instance = Mock()
+            mineru_instance.extract.return_value = types.SimpleNamespace(
+                state="done", markdown="# 原始解析\n正文"
+            )
+            mineru_cls = Mock(return_value=mineru_instance)
+            deps = self.dependencies(object(), Mock())
+            deps["mineru"] = fake_module("mineru", MinerU=mineru_cls)
+            deps["app.core.llm"] = fake_module(
+                "app.core.llm",
+                build_chat_model=Mock(return_value=model_instance),
+                finish_reason_of=Mock(return_value="stop"),
+                register_client_cleanup=Mock(),
+            )
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    llm=types.SimpleNamespace(clause_provider=None),
+                    rag=types.SimpleNamespace(
+                        mineru_token="valid-token",
+                        optimized_dir=optimized_dir,
+                        prefer_optimized=True,
+                        optimization_max_tokens=1024,
+                        parse_timeout=900,
+                    ),
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                async with module.RAGPipeline() as pipeline:
+                    self.assertTrue(pipeline.prefer_optimized)
+                    result = pipeline._parse_and_optimize("a.pdf")
+
+            self.assertEqual(result, "# 回退优化\n正文")
+            mineru_cls.assert_called_once_with("valid-token")
+            mineru_instance.extract.assert_called_once()
+            mineru_instance.close.assert_called_once()
+            model_instance.invoke.assert_called_once()
+            self.assertEqual(
+                (optimized_dir / "a.md").read_text(encoding="utf-8"),
+                "# 回退优化\n正文",
+            )
+
+    async def test_prefer_optimized_never_overrides_raw_markdown_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "演示条款.md").write_text("# 最新原文\n正文", encoding="utf-8")
+            optimized_dir = root / "data" / "optimized"
+            optimized_dir.mkdir(parents=True)
+            (optimized_dir / "演示条款.md").write_text("# 旧缓存\n旧内容", encoding="utf-8")
+
+            deps = self.dependencies(object(), Mock())
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    llm=types.SimpleNamespace(clause_provider=None),
+                    rag=types.SimpleNamespace(
+                        mineru_token=None,
+                        optimized_dir=optimized_dir,
+                        prefer_optimized=True,
+                        optimization_max_tokens=1024,
+                        parse_timeout=900,
+                    ),
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                async with module.RAGPipeline(prefer_optimized=True) as pipeline:
+                    result = pipeline._parse_and_optimize("演示条款.md")
+
+            self.assertEqual(result, "# 最新原文\n正文")
+            self.assertEqual(
+                (optimized_dir / "演示条款.md").read_text(encoding="utf-8"),
+                "# 最新原文\n正文",
+            )
+
+    async def test_mineru_token_is_validated_only_when_pdf_parse_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clause_dir = root / "data" / "kb"
+            clause_dir.mkdir(parents=True)
+            (clause_dir / "a.pdf").write_bytes(b"dummy pdf")
+            (clause_dir / "b.md").write_text("# 演示\n内容", encoding="utf-8")
+
+            mineru_cls = Mock()
+            deps = self.dependencies(object(), Mock())
+            deps["mineru"] = fake_module("mineru", MinerU=mineru_cls)
+            deps["app.core.config"] = fake_module(
+                "app.core.config",
+                APP_ROOT=root,
+                settings=types.SimpleNamespace(
+                    llm=types.SimpleNamespace(clause_provider=None),
+                    rag=types.SimpleNamespace(
+                        mineru_token="   ",
+                        optimized_dir=root / "data" / "optimized",
+                        prefer_optimized=False,
+                        optimization_max_tokens=1024,
+                        parse_timeout=900,
+                    ),
+                ),
+            )
+            with load_source(
+                "offline_pipeline", "app/rag/pipeline.py", deps
+            ) as module:
+                async with module.RAGPipeline() as pipeline:
+                    # 仅导入 Markdown 不需要 MINERU_TOKEN
+                    self.assertEqual(pipeline._parse_and_optimize("b.md"), "# 演示\n内容")
+                    # 未缓存 PDF 进入实际解析时才校验 MINERU_TOKEN
+                    with self.assertRaisesRegex(ValueError, "MINERU_TOKEN"):
+                        pipeline._parse_and_optimize("a.pdf")
+
+            mineru_cls.assert_not_called()
+
+    def test_rag_settings_mineru_token_and_prefer_optimized_defaults(self):
+        base_env = {
+            "DASHSCOPE_API_KEY": "sk-offline",
+        }
+        with patch.dict("os.environ", base_env, clear=True):
+            with load_source("offline_config", "app/core/config.py") as cfg_mod:
+                rag_default = cfg_mod.RAGSettings(_env_file=None)
+                app_cfg = cfg_mod.Settings(
+                    _env_file=None,
+                    app=cfg_mod.AppSettings(_env_file=None),
+                    db=cfg_mod.DatabaseSettings(_env_file=None),
+                    auth=cfg_mod.AuthSettings(_env_file=None),
+                    agent=cfg_mod.AgentSettings(_env_file=None),
+                    dashscope=cfg_mod.DashScopeSettings(_env_file=None),
+                    llm=cfg_mod.LLMSettings(_env_file=None),
+                    logging=cfg_mod.LoggingSettings(_env_file=None),
+                    rag=rag_default,
+                )
+                self.assertEqual(app_cfg.app.name, "安心保")
+                self.assertEqual(
+                    app_cfg.dashscope.base_url,
+                    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                )
+                self.assertEqual(
+                    app_cfg.rag.embedding_model, "qwen3.7-text-embedding-flash"
+                )
+                self.assertEqual(
+                    app_cfg.rag.reranker_model, "qwen3.7-text-rerank"
+                )
+                self.assertIsNone(app_cfg.rag.mineru_token)
+                self.assertFalse(app_cfg.rag.prefer_optimized)
+
+                cfg_blank = cfg_mod.RAGSettings(
+                    _env_file=None,
+                    MINERU_TOKEN="   ",
+                    RAG_PREFER_OPTIMIZED="",
+                    EMBEDDING_MODEL="text-embedding-v4",
+                    RERANKER_MODEL="gte-rerank-v2",
+                )
+                self.assertIsNone(cfg_blank.mineru_token)
+                self.assertFalse(cfg_blank.prefer_optimized)
+
+                cfg_enabled = cfg_mod.RAGSettings(
+                    _env_file=None,
+                    MINERU_TOKEN="  tok-123  ",
+                    RAG_PREFER_OPTIMIZED="true",
+                    EMBEDDING_MODEL="text-embedding-v4",
+                    RERANKER_MODEL="gte-rerank-v2",
+                )
+                self.assertEqual(cfg_enabled.mineru_token, "tok-123")
+                self.assertTrue(cfg_enabled.prefer_optimized)
 
 
 if __name__ == "__main__":

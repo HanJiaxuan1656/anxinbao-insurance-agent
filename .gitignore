@@ -1,6 +1,7 @@
 # 环境变量与密钥（含真实 API Key，禁止提交）
 .env
 .env.*
+!.env.example
 !frontend/.env.example
 !agentService/.env.example
 
@@ -25,8 +26,6 @@ yarn-debug.log*
 
 # 应用运行产物
 output/
-agentService/data/cache/
-agentService/data/logs/
 agentService/data/rate_tables_cache/
 *.log
 

@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy import select
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -16,6 +17,7 @@ from app.core.logging import configure_logging, get_logger
 from app.infra.database import AsyncSessionFactory, close_database
 from app.modules.product.models import Product
 from app.modules.product.repository import ProductRepository
+from app.rag.models import ParentChunk
 from app.rag.pipeline import RAGPipeline
 
 
@@ -60,6 +62,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "如 13-24 或 13,15,20；不传则导入全部 active 产品"
         ),
     )
+    parser.add_argument(
+        "--prefer-optimized",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "优先复用 data/optimized/ 下已生成的 Markdown（仅对非 .md 条款生效），"
+            "命中时跳过 MinerU 解析与整篇模型优化；传 --no-prefer-optimized 可强制重新解析优化；"
+            "未传时跟随环境变量 RAG_PREFER_OPTIMIZED（默认 false）"
+        ),
+    )
+    parser.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="仅当知识库 parent_chunks 表尚无记录时执行导入；已有数据时直接跳过并成功退出",
+    )
     return parser
 
 
@@ -79,19 +96,38 @@ async def find_all_products(product_ids: list[int] | None = None) -> list[Produc
     return [product for product in products if product.id in selected]
 
 
-async def main(product_ids: list[int] | None = None) -> None:
+async def has_existing_knowledge() -> bool:
+    """检查知识库父块表中是否已存在导入记录。"""
+    async with AsyncSessionFactory() as session:
+        result = await session.execute(select(ParentChunk.id).limit(1))
+        return result.scalar_one_or_none() is not None
+
+
+async def main(
+    product_ids: list[int] | None = None,
+    *,
+    prefer_optimized: bool | None = None,
+    if_empty: bool = False,
+) -> None:
     configure_logging(settings.logging.level)
 
     async with AsyncExitStack() as resources:
         # 逐一注册清理：初始化或任何关闭步骤失败时，其余资源仍会释放。
         resources.push_async_callback(close_database)
-        pipeline = await resources.enter_async_context(RAGPipeline())
+        if if_empty and await has_existing_knowledge():
+            logger.info("知识库已有父块记录，按 --if-empty 跳过本次导入")
+            return
+
+        pipeline = await resources.enter_async_context(
+            RAGPipeline(prefer_optimized=prefer_optimized)
+        )
 
         products = await find_all_products(product_ids)
         logger.info(
             "开始构建RAG知识库",
             product_count=len(products),
             product_ids=product_ids,
+            prefer_optimized=pipeline.prefer_optimized,
         )
 
         for index, product in enumerate(products, start=1):
@@ -112,4 +148,10 @@ if __name__ == "__main__":
         selected_ids = parse_product_ids(args.product_ids)
     except ValueError as exc:
         raise SystemExit(f"参数错误：{exc}") from exc
-    asyncio.run(main(selected_ids))
+    asyncio.run(
+        main(
+            selected_ids,
+            prefer_optimized=args.prefer_optimized,
+            if_empty=args.if_empty,
+        )
+    )

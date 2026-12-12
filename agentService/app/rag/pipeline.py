@@ -2,7 +2,6 @@ from __future__ import annotations
 from app.core.llm import build_chat_model, finish_reason_of, register_client_cleanup
 import json
 from contextlib import AsyncExitStack
-from hashlib import sha256
 from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
@@ -41,8 +40,20 @@ MARKDOWN_OPTIMIZATION_PROMPT = """
 class RAGPipeline:
     """通过 async with 使用，确保同步和异步客户端均被释放。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, prefer_optimized: bool | None = None) -> None:
         self._resources = AsyncExitStack()
+        self._prefer_optimized = prefer_optimized
+        self._mineru: MinerU | None = None
+        self._model: Any = None
+        self._optimized_dir = APP_ROOT / "data" / "optimized"
+
+    @property
+    def prefer_optimized(self) -> bool:
+        """是否优先复用已优化 Markdown 缓存（默认 False）。"""
+        if self._prefer_optimized is not None:
+            return self._prefer_optimized
+        rag_settings = getattr(settings, "rag", None)
+        return bool(getattr(rag_settings, "prefer_optimized", False))
 
     async def __aenter__(self) -> RAGPipeline:
         try:
@@ -62,22 +73,14 @@ class RAGPipeline:
         return await self._resources.__aexit__(exc_type, exc, traceback)
 
     def _initialize(self) -> None:
-        self._mineru = MinerU(settings.rag.mineru_token)
-        self._resources.callback(self._mineru.close)
+        # MinerU 与优化模型均改为按需创建，仅在解析未缓存 PDF 或执行整篇优化时初始化。
+        self._mineru = None
+        self._model = None
 
-        # 条款整理是唯一需要大输出预算的节点；
-        # 工厂内部会按通道把它翻译成 max_tokens 或 num_predict。
-        self._model = build_chat_model(
-            settings.llm.clause_provider,
-            max_tokens=settings.rag.optimization_max_tokens,
-        )
-        # 兼容 OpenAI 兼容客户端与原生 Ollama 客户端的字段名
-        register_client_cleanup(self._model, self._resources)
-
-        cache_dir = settings.rag.cache_dir
-        if not cache_dir.is_absolute():
-            cache_dir = APP_ROOT / cache_dir
-        self._cache_dir = cache_dir
+        optimized_dir = settings.rag.optimized_dir
+        if not optimized_dir.is_absolute():
+            optimized_dir = APP_ROOT / optimized_dir
+        self._optimized_dir = optimized_dir
 
         self._markdown_splitter = MarkdownHeaderTextSplitter(
             headers_to_split_on=[
@@ -94,7 +97,42 @@ class RAGPipeline:
             separators=["\n\n", "\n", "。", "；", ";", "，", ",", ""],
             keep_separator="end",
         )
-        logger.info("RAG Pipeline 初始化完成✅️")
+        logger.info(
+            "RAG Pipeline 初始化完成✅️",
+            prefer_optimized=self.prefer_optimized,
+        )
+
+    def _get_mineru(self) -> MinerU:
+        """按需初始化 MinerU 客户端并校验 MINERU_TOKEN。"""
+        if self._mineru is not None:
+            return self._mineru
+        rag_settings = getattr(settings, "rag", None)
+        raw_token = getattr(rag_settings, "mineru_token", None)
+        token = raw_token.strip() if isinstance(raw_token, str) else ""
+        if not token:
+            raise ValueError(
+                "解析 PDF 条款需要配置有效的 MINERU_TOKEN；"
+                "若仅导入 Markdown 条款或复用已优化缓存（--prefer-optimized），可留空"
+            )
+        mineru = MinerU(token)
+        self._resources.callback(mineru.close)
+        self._mineru = mineru
+        return mineru
+
+    def _get_model(self):
+        """按需初始化整篇条款优化模型并注册客户端清理。"""
+        if self._model is not None:
+            return self._model
+        # 条款整理是唯一需要大输出预算的节点；
+        # 工厂内部会按通道把它翻译成 max_tokens 或 num_predict。
+        model = build_chat_model(
+            settings.llm.clause_provider,
+            max_tokens=settings.rag.optimization_max_tokens,
+        )
+        # 兼容 OpenAI 兼容客户端与原生 Ollama 客户端的字段名
+        register_client_cleanup(model, self._resources)
+        self._model = model
+        return model
 
     async def ingest(self, product: Product) -> None:
         # 解析、优化和切分均通过检查之后，才允许写数据库。
@@ -123,18 +161,56 @@ class RAGPipeline:
             child_count=len(child_chunks),
         )
 
+    def _optimized_markdown_path(self, source_path: Path) -> Path:
+        return self._optimized_dir / f"{source_path.stem}.md"
+
+    def _load_optimized_markdown(self, file_path: Path) -> str | None:
+        """尝试读取已优化 Markdown 缓存；缺失、读取异常或空文件时返回 None 以便回退。"""
+        optimized_path = self._optimized_markdown_path(file_path)
+        if not optimized_path.is_file():
+            logger.info(
+                "未找到已优化 Markdown 缓存，回退到正常解析与模型优化",
+                clause_name=file_path.name,
+                optimized_path=str(optimized_path),
+            )
+            return None
+        try:
+            cached = optimized_path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning(
+                "读取已优化 Markdown 缓存失败，回退到正常解析与模型优化",
+                clause_name=file_path.name,
+                optimized_path=str(optimized_path),
+                error=str(exc),
+            )
+            return None
+        if not cached:
+            logger.warning(
+                "已优化 Markdown 缓存内容为空，回退到正常解析与模型优化",
+                clause_name=file_path.name,
+                optimized_path=str(optimized_path),
+            )
+            return None
+        logger.info(
+            "命中已优化 Markdown 缓存，跳过解析与模型优化",
+            clause_name=file_path.name,
+            optimized_path=str(optimized_path),
+            output_chars=len(cached),
+        )
+        return cached
+
     def _parse_and_optimize(self, clause_name: str) -> str:
-        # 1.使用MinerU解析PDF
-        clause_root = (APP_ROOT / "data" / "raw" / "kb").resolve()
+        # 1.校验条款路径位于 data/kb 内且原始文件存在
+        clause_root = (APP_ROOT / "data" / "kb").resolve()
         file_path = (clause_root / clause_name).resolve()
         if not file_path.is_relative_to(clause_root):
             raise ValueError(f"条款文件必须位于 {clause_root} 目录内")
         if not file_path.is_file():
             raise FileNotFoundError(f"条款文件不存在：{file_path}")
-        markdown = self._extract_markdown(file_path)
         if file_path.suffix.lower() == ".md":
             # 整篇优化提示词只用于修复 PDF 表格解析错乱。Markdown 条款
             # 由人工按章节编写，直接作为最终正文，避免一次无收益的模型调用。
+            markdown = self._extract_markdown(file_path)
             self._save_optimized_markdown(file_path, markdown)
             logger.info(
                 "Markdown 条款跳过整篇优化",
@@ -142,13 +218,19 @@ class RAGPipeline:
                 output_chars=len(markdown),
             )
             return markdown
+        if self.prefer_optimized:
+            cached_markdown = self._load_optimized_markdown(file_path)
+            if cached_markdown is not None:
+                return cached_markdown
+
+        markdown = self._extract_markdown(file_path)
         logger.info(
             "开始整篇优化条款",
             clause_name=clause_name,
             input_chars=len(markdown),
             max_tokens=settings.rag.optimization_max_tokens,
         )
-        response = self._model.invoke(
+        response = self._get_model().invoke(
             [
                 {"role": "system", "content": MARKDOWN_OPTIMIZATION_PROMPT},
                 {"role": "user", "content": markdown},
@@ -175,7 +257,7 @@ class RAGPipeline:
 
     def _save_optimized_markdown(self, source_path: Path, markdown: str) -> Path:
         """将已通过完成状态和非空检查的完整 Markdown 原子保存到本地。"""
-        output_path = self._cache_dir / "optimized" / f"{source_path.stem}.md"
+        output_path = self._optimized_markdown_path(source_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = output_path.with_name(
             f".{output_path.name}.{uuid4().hex}.tmp"
@@ -196,8 +278,7 @@ class RAGPipeline:
 
     def _extract_markdown(self, file_path: Path) -> str:
         if file_path.suffix.lower() == ".md":
-            # 人工编写的 Markdown 条款本身就是结构化正文，
-            # 无需 MinerU 解析，也不进入按 PDF 字节哈希的解析缓存。
+            # 人工编写的 Markdown 条款本身就是结构化正文，无需 MinerU 解析。
             markdown = file_path.read_text(encoding="utf-8").strip()
             if not markdown:
                 raise ValueError(f"Markdown 条款内容为空：{file_path.name}")
@@ -208,32 +289,8 @@ class RAGPipeline:
             )
             return markdown
 
-        source_hash = sha256(file_path.read_bytes()).hexdigest()
-        cache_path = self._cache_dir / "parsed" / f"{source_hash}.json"
-        if cache_path.is_file():
-            try:
-                cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                markdown = cached["markdown"]
-                if (
-                    cached.get("version") == 1
-                    and cached.get("status") == "done"
-                    and cached.get("source_sha256") == source_hash
-                    and isinstance(markdown, str)
-                    and markdown.strip()
-                    and cached.get("markdown_sha256")
-                    == sha256(markdown.encode("utf-8")).hexdigest()
-                ):
-                    logger.info(
-                        "命中条款解析缓存",
-                        clause_name=file_path.name,
-                        input_chars=len(markdown),
-                    )
-                    return markdown
-            except (OSError, ValueError, KeyError, TypeError):
-                logger.warning("条款解析缓存损坏，重新解析", clause_name=file_path.name)
-
         logger.info("开始解析条款 PDF", clause_name=file_path.name)
-        result = self._mineru.extract(
+        result = self._get_mineru().extract(
             str(file_path), timeout=settings.rag.parse_timeout
         )
         if result.state != "done":
@@ -243,25 +300,8 @@ class RAGPipeline:
             )
         if not isinstance(result.markdown, str) or not result.markdown.strip():
             raise ValueError(f"条款解析结果为空：{file_path.name}")
-        payload = {
-            "version": 1,
-            "status": "done",
-            "source_sha256": source_hash,
-            "source_name": file_path.name,
-            "markdown_sha256": sha256(result.markdown.encode("utf-8")).hexdigest(),
-            "markdown": result.markdown,
-        }
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = cache_path.with_suffix(f".{uuid4().hex}.tmp")
-        try:
-            temporary.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            temporary.replace(cache_path)
-        finally:
-            temporary.unlink(missing_ok=True)
         logger.info(
-            "条款 PDF 解析完成并缓存",
+            "条款 PDF 解析完成",
             clause_name=file_path.name,
             input_chars=len(result.markdown),
         )

@@ -6,7 +6,7 @@ import types
 import unittest
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,12 @@ def load_ingest_script(products):
 
     dependencies = {
         "dotenv": fake_module("dotenv", load_dotenv=Mock()),
+        "sqlalchemy": fake_module(
+            "sqlalchemy",
+            select=lambda *columns: types.SimpleNamespace(
+                limit=lambda n: ("SELECT", columns, n)
+            ),
+        ),
         "app.core.config": fake_module(
             "app.core.config",
             settings=types.SimpleNamespace(
@@ -49,13 +55,17 @@ def load_ingest_script(products):
         "app.infra.database": fake_module(
             "app.infra.database",
             AsyncSessionFactory=session_factory,
-            close_database=Mock(),
+            close_database=AsyncMock(),
         ),
         "app.modules.product.models": fake_module(
             "app.modules.product.models", Product=object
         ),
         "app.modules.product.repository": fake_module(
             "app.modules.product.repository", ProductRepository=Repository
+        ),
+        "app.rag.models": fake_module(
+            "app.rag.models",
+            ParentChunk=types.SimpleNamespace(id="parent_chunk_id"),
         ),
         "app.rag.pipeline": fake_module("app.rag.pipeline", RAGPipeline=object),
     }
@@ -96,10 +106,100 @@ class ParseProductIdsTests(unittest.TestCase):
         with load_ingest_script([]) as module:
             args = module.build_arg_parser().parse_args([])
             self.assertIsNone(args.product_ids)
+            self.assertIsNone(args.prefer_optimized)
+            self.assertFalse(args.if_empty)
             args = module.build_arg_parser().parse_args(
-                ["--product-ids", "13-24"]
+                ["--product-ids", "13-24", "--prefer-optimized", "--if-empty"]
             )
             self.assertEqual(args.product_ids, "13-24")
+            self.assertTrue(args.prefer_optimized)
+            self.assertTrue(args.if_empty)
+            args = module.build_arg_parser().parse_args(["--no-prefer-optimized"])
+            self.assertFalse(args.prefer_optimized)
+
+
+class MainPipelineWiringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_main_forwards_prefer_optimized_to_pipeline(self):
+        products = [types.SimpleNamespace(id=13, name="a")]
+        created_options = []
+
+        class FakePipeline:
+            def __init__(self, *, prefer_optimized=None):
+                created_options.append(prefer_optimized)
+                self.prefer_optimized = bool(prefer_optimized)
+                self.ingest = AsyncMock()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return None
+
+        with load_ingest_script(products) as module:
+            with patch.object(module, "RAGPipeline", FakePipeline):
+                await module.main([13], prefer_optimized=True)
+
+        self.assertEqual(created_options, [True])
+
+    async def test_has_existing_knowledge_checks_parent_chunk_presence(self):
+        @asynccontextmanager
+        async def nonempty_session():
+            yield types.SimpleNamespace(
+                execute=AsyncMock(
+                    return_value=types.SimpleNamespace(scalar_one_or_none=lambda: "uuid-1")
+                )
+            )
+
+        @asynccontextmanager
+        async def empty_session():
+            yield types.SimpleNamespace(
+                execute=AsyncMock(
+                    return_value=types.SimpleNamespace(scalar_one_or_none=lambda: None)
+                )
+            )
+
+        with load_ingest_script([]) as module:
+            with patch.object(module, "AsyncSessionFactory", nonempty_session):
+                self.assertTrue(await module.has_existing_knowledge())
+            with patch.object(module, "AsyncSessionFactory", empty_session):
+                self.assertFalse(await module.has_existing_knowledge())
+
+    async def test_main_skips_pipeline_when_if_empty_and_data_exists(self):
+        pipeline_cls = Mock()
+        with load_ingest_script([types.SimpleNamespace(id=13, name="a")]) as module:
+            with (
+                patch.object(module, "has_existing_knowledge", AsyncMock(return_value=True)),
+                patch.object(module, "RAGPipeline", pipeline_cls),
+            ):
+                await module.main(None, prefer_optimized=True, if_empty=True)
+
+        pipeline_cls.assert_not_called()
+
+    async def test_main_runs_pipeline_when_if_empty_and_database_is_empty(self):
+        products = [types.SimpleNamespace(id=13, name="a")]
+        ingested_ids = []
+
+        class FakePipeline:
+            def __init__(self, *, prefer_optimized=None):
+                self.prefer_optimized = bool(prefer_optimized)
+
+            async def ingest(self, product):
+                ingested_ids.append(product.id)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return None
+
+        with load_ingest_script(products) as module:
+            with (
+                patch.object(module, "has_existing_knowledge", AsyncMock(return_value=False)),
+                patch.object(module, "RAGPipeline", FakePipeline),
+            ):
+                await module.main(None, prefer_optimized=True, if_empty=True)
+
+        self.assertEqual(ingested_ids, [13])
 
 
 class FindAllProductsTests(unittest.IsolatedAsyncioTestCase):

@@ -1,21 +1,23 @@
 # RAG 知识库导入
 
-`ingest_rag.py` 读取状态为 `active` 的保险产品，将 `data/raw/kb/` 中产品 `clause_name` 对应的条款导入知识库。
+`ingest_rag.py` 读取状态为 `active` 的保险产品，将 `data/kb/` 中产品 `clause_name` 对应的条款导入知识库。
 
 ## 条款文件类型
 
 | 后缀 | 解析 | 整篇优化 | 说明 |
 | --- | --- | --- | --- |
-| `.pdf` | MinerU | 调用模型一次，修复 PDF 表格解析错乱 | 真实条款 PDF，解析结果按内容 SHA-256 缓存。 |
-| `.md` | 直接读取 UTF-8 文本 | 跳过 | 人工编写的演示条款，本身已是按章节组织的结构化正文；不进入 PDF 解析缓存，也不产生模型调用。 |
+| `.pdf` | MinerU | 调用模型一次，修复 PDF 表格解析错乱 | 真实条款 PDF，优化后保存最终 Markdown 到 `data/optimized/`。 |
+| `.md` | 直接读取 UTF-8 文本 | 跳过 | 人工编写的演示条款，本身已是按章节组织的结构化正文；不产生模型调用。 |
 
-两种类型后续共用同一套父子块切分、PostgreSQL 父块写入、Milvus 向量写入与失败补偿流程。`.md` 文本同样会保存一份到 `data/cache/rag/optimized/`，便于核对最终入库正文。
+两种类型后续共用同一套父子块切分、PostgreSQL 父块写入、Milvus 向量写入与失败补偿流程。`.md` 文本同样会保存一份到 `data/optimized/`，便于核对最终入库正文（导入过程不生成其他中间缓存文件）。
 
 ## 命令与产品筛选
 
 ```bash
 cd agentService
 python scripts/ingest_rag.py                     # 导入全部 active 产品
+python scripts/ingest_rag.py --prefer-optimized  # 优先复用 data/optimized/*.md，跳过 PDF 解析与模型优化
+python scripts/ingest_rag.py --prefer-optimized --if-empty  # 仅在父块表为空时自动导入（容器初始化用）
 python scripts/ingest_rag.py --product-ids 13-24  # 首批 12 款演示产品
 python scripts/ingest_rag.py --product-ids 25-48  # 第二批 24 款演示产品
 python scripts/ingest_rag.py --product-ids 13,15,20
@@ -23,14 +25,26 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 `--product-ids` 支持逗号分隔的单个 ID 与闭区间（如 `13-24`），会自动去重并按 ID 升序处理；单个区间跨度上限为 1000。不传该参数时行为与旧版一致，导入全部 active 产品。指定的 ID 不存在或状态非 `active` 时直接报错，不静默跳过。
 
-由于 PDF 条款每次导入都会重新调用一次整篇优化模型（解析缓存只覆盖 MinerU 阶段），新增产品建议使用 `--product-ids` 只导入目标产品，避免对已有 PDF 重复产生模型调用与费用。
+`--if-empty` 用于容器或脚本冷启动幂等初始化：开始前先查询 PostgreSQL `parent_chunks` 表，若已有记录则直接跳过本次导入并正常退出，避免每次重启服务重复向量化。
+
+`--prefer-optimized`（或环境变量 `RAG_PREFER_OPTIMIZED=true`）用于**优先复用已优化 Markdown 文件**：导入 `.pdf` 条款时，若 `data/optimized/<条款文件名>.md` 已存在且非空，则直接跳过 MinerU 解析与整篇模型优化并切分入库；若对应文件缺失、损坏或为空，则自动回退到正常的解析与优化流程。传入 `--no-prefer-optimized` 可覆盖环境变量，强制重新解析与优化。
+
+由于未开启 `--prefer-optimized` 时 PDF 条款每次导入都会重新调用 MinerU 解析并执行整篇优化模型，而仓库已在 `data/optimized/` 随附预优化文件，重跑已有产品或新环境一键复现建议直接加上 `--prefer-optimized`（可免配 `MINERU_TOKEN`）；新增未优化 PDF 产品时使用 `--product-ids` 只导入目标产品，避免对已有 PDF 重复产生模型调用与费用。
+
+### 新环境复现前置条件
+
+拉取仓库后使用 `python scripts/ingest_rag.py --prefer-optimized` 直接入库，无需 `MINERU_TOKEN` 也不消耗生成类大模型额度，但目标环境仍需事先就绪：
+
+1. **PostgreSQL 16**：已执行 [`deploy/postgres/init/01-init-biz-schema.sql`](../../deploy/postgres/init/01-init-biz-schema.sql)（含 48 款产品记录）与 [`02-init-agent-schema.sql`](../../deploy/postgres/init/02-init-agent-schema.sql)（含 `parent_chunks` 表）。
+2. **Milvus 3.0**：可正常连接 `MILVUS_HOST:MILVUS_PORT`（默认 `127.0.0.1:19530`）。
+3. **`agentService/.env` 必填项**：配置 `APP_NAME`、`DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`EMBEDDING_MODEL` 与 `RERANKER_MODEL`（向量化固定依赖阿里百炼 Embedding，`MINERU_TOKEN` 可留空）。
 
 ## 更新顺序
 
 每个产品依次执行：
 
-1. 校验条款路径必须位于 `data/raw/kb/` 内且文件存在。`.pdf` 需 MinerU 解析成功且正文非空；`.md` 直接读取，空内容立即报错。
-2. `.pdf` 将整份 Markdown 提交给模型优化一次，输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库；`.md` 跳过该步骤，原样作为最终正文。
+1. 校验条款路径必须位于 `data/kb/` 内且文件存在。若为 `.pdf` 且开启了 `--prefer-optimized`（或 `RAG_PREFER_OPTIMIZED=true`），优先检查 `data/optimized/<文件名>.md` 是否存在且非空，命中则直接跳过 MinerU 解析与第 2 步模型优化；否则 `.pdf` 需 MinerU 解析成功且正文非空，`.md` 直接读取，空内容立即报错。
+2. 未跳过优化的 `.pdf` 将整份 Markdown 提交给模型优化一次，输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库；`.md` 原文件跳过该步骤，原样作为最终正文。
 3. 切分父子块，拒绝空的切分结果。
 4. 取得 PostgreSQL 全局事务咨询锁，再创建本次导入使用的 Milvus 实例。实例的 schema/index 缓存在锁内读取，避免空库上的多个导入进程缓存旧状态；全部数据库写入和向量更新串行执行。
 5. 在独立事务中插入并提交本次父块，保留历史父块。
@@ -61,11 +75,11 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 - 固定从 `agentService/.env` 加载配置；显式传入聊天模型服务地址和 embedding 密钥。
 - 保留现有 embedding 模型名、`insurance_collection`、`dense`/`sparse` 字段和 900 秒解析超时，无需修改数据库表或迁移 collection。
 - 入口通过 `AsyncExitStack` 释放资源；初始化或任意关闭步骤失败时，其他已经注册的资源仍会执行清理。
-- `RAGPipeline` 使用异步上下文管理器，进入上下文后才初始化 MinerU 和优化模型；Milvus 实例按产品在咨询锁内创建和关闭。无论初始化失败还是正常退出，均会关闭 MinerU、聊天模型的同步/异步 HTTP 客户端，以及已创建的 Milvus 同步/异步客户端，最后释放数据库连接池。某个关闭步骤失败不会跳过其他资源。
+- `RAGPipeline` 使用异步上下文管理器，MinerU 与优化模型改为按需惰性初始化：仅在需要解析未跳过优化的 PDF 时才校验 `MINERU_TOKEN` 并创建 MinerU 客户端（仅导入 `.md`、启动 API 或通过 `--prefer-optimized` 命中已优化 Markdown 文件时可不配置 `MINERU_TOKEN`）；Milvus 实例按产品在咨询锁内创建和关闭。无论初始化失败还是正常退出，均会关闭已创建的 MinerU、聊天模型的同步/异步 HTTP 客户端，以及已创建的 Milvus 同步/异步客户端，最后释放数据库连接池。某个关闭步骤失败不会跳过其他资源。
 - `import app.rag` 不会连接外部服务。API 生命周期显式调用 `await init_rag()` 和 `await close_rag()`；查询侧只创建检索所需的资源，不创建 MinerU 或条款优化模型。`retriever` 是稳定代理，初始化前和关闭后调用会抛出明确错误。
 - API 可以先于首次知识库导入启动：collection 不存在时检索返回空列表；首次导入创建 collection 后，查询端在后续请求中重新读取字段和检索参数，不需要重启 API，也不会在读取路径中创建索引。
 
-## 整篇优化和解析缓存
+## 整篇优化和输出目录
 
 以下参数均可在 `agentService/.env` 中设置，未设置时使用默认值：
 
@@ -73,6 +87,7 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 | --- | --- | --- |
 | `RAG_OPTIMIZATION_MAX_TOKENS` | `65536` | 整篇优化的单次模型输出预算。 |
 | `RAG_PARSE_TIMEOUT` | `900` | PDF 解析超时秒数。 |
-| `RAG_CACHE_DIR` | `data/cache/rag` | 解析缓存目录，相对路径以 `agentService` 为基准。 |
+| `RAG_OPTIMIZED_DIR` | `data/optimized` | 优化后的 Markdown 存放目录，相对路径以 `agentService` 为基准。 |
+| `RAG_PREFER_OPTIMIZED` | `false` | 是否默认优先复用 `data/optimized/` 中已优化的 Markdown（CLI 参数 `--prefer-optimized` / `--no-prefer-optimized` 优先级更高）。 |
 
-原始 Markdown（仅 `.pdf` 分支）按 PDF 内容 SHA-256 缓存。完整模型响应通过检查后，会同步保存 UTF-8 Markdown 文件至 `data/cache/rag/optimized/<条款文件名>.md`；`.md` 条款则直接保存其原文副本。保存采用临时文件替换，避免留下半写入文件。截断、空响应或模型调用失败时不会覆盖本地的成功结果。日志记录输入字符数、输出预算、模型 token 用量、完成原因和 Markdown 保存路径。
+完整模型响应通过检查后，会同步保存 UTF-8 Markdown 文件至 `data/optimized/<条款文件名>.md`；`.md` 条款则直接保存其原文副本；不再保留 PDF 解析中间 JSON。保存采用临时文件替换，避免留下半写入文件。截断、空响应或模型调用失败时不会覆盖本地的成功结果。日志记录输入字符数、输出预算、模型 token 用量、完成原因和 Markdown 保存路径。
