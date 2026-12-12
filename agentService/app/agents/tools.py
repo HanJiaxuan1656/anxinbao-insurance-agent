@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import re
+import unicodedata
 from typing import Annotated, Any
 from langgraph.config import get_config, get_stream_writer
 from langgraph.types import Command
@@ -37,6 +38,41 @@ from app.modules.product.schemas import CandidateCategories, CandidateLimit, Pre
 
 ClauseTopK = Annotated[int, Field(ge=1, le=10)]
 PositiveProductId = Annotated[int, Field(gt=0)]
+ProductNameLimit = Annotated[int, Field(ge=1, le=10)]
+ProductName = Annotated[str, Field(min_length=1, max_length=200)]
+
+_PRODUCT_NAME_PUNCTUATION = re.compile(
+    r"[\s()\[\]{}<>“”\"'·、,，.。:：;；!！?？\-_/\\|]+"
+)
+
+
+def normalize_product_name(value: str) -> str:
+    """把产品名归一化为无标点、无空白的半角小写串，用于简称匹配。"""
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return _PRODUCT_NAME_PUNCTUATION.sub("", normalized)
+
+
+def _is_ordered_subsequence(needle: str, haystack: str) -> bool:
+    """判断 needle 的字符能否按顺序在 haystack 中找到，允许中间插入其他字符。"""
+    iterator = iter(haystack)
+    return all(char in iterator for char in needle)
+
+
+def _product_name_rank(needle: str, product: Any) -> tuple[int, str] | None:
+    """返回产品与名称的匹配等级；不匹配返回 None。"""
+    fields = (
+        normalize_product_name(product.name),
+        normalize_product_name(product.clause_name),
+        normalize_product_name(product.insurer),
+    )
+    for rank, field in enumerate(fields[:3]):
+        if needle in field:
+            return rank, "exact"
+    if len(needle) >= 4:
+        for offset, field in enumerate(fields[:2]):
+            if _is_ordered_subsequence(needle, field):
+                return 3 + offset, "fuzzy"
+    return None
 
 
 def emit_additional_info(data: dict[str, Any]) -> None:
@@ -77,6 +113,61 @@ async def query_candidate_products(
         )
         # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
         return jsonable_encoder(products)
+
+
+@tool
+async def resolve_product_by_name(
+    name: ProductName,
+    limit: ProductNameLimit = 5,
+) -> dict[str, Any]:
+    """按产品名称、简称、保险公司或条款文件名反查产品编号与条款名。
+
+    当用户用口语简称提到某个具体保险产品（例如"福满佳C款悦享版"）而尚未给出
+    product_id 时调用本工具，再用返回的 product_id 调用 query_product_clause。
+    本工具只做名称解析，不用于产品推荐，不替代 query_candidate_products。
+
+    Args:
+        name: 用户提到的产品名称、简称、保险公司或条款文件名片段。
+        limit: 最多返回的候选数量，范围1至10，默认5。
+    """
+    needle = normalize_product_name(name)
+    if not needle:
+        return {"matched": 0, "products": [], "message": "产品名称为空，无法解析。"}
+
+    async with AsyncSessionFactory() as session:
+        products = await ProductService(session).list_products()
+
+    scored: list[tuple[int, int, Any, str]] = []
+    for product in products:
+        rank = _product_name_rank(needle, product)
+        if rank is not None:
+            match_rank, match_type = rank
+            scored.append((match_rank, product.id, product, match_type))
+    scored.sort(key=lambda item: (item[0], item[1]))
+
+    if not scored:
+        message = "未匹配到在售产品，请核对名称或向用户确认保险公司与产品全称。"
+    elif len(scored) == 1 and scored[0][3] == "exact":
+        message = "已唯一匹配到产品，请用返回的 product_id 调用 query_product_clause。"
+    else:
+        message = "匹配到多个或非精确候选，请先与用户确认具体产品再调用 query_product_clause。"
+
+    return {
+        "matched": len(scored),
+        "products": [
+            {
+                "product_id": product.id,
+                "name": product.name,
+                "clause_name": product.clause_name,
+                "insurer": product.insurer,
+                "category": product.category,
+                "status": product.status,
+                "match_type": match_type,
+            }
+            for _, _, product, match_type in scored[:limit]
+        ],
+        "message": message,
+    }
 
 
 @tool
@@ -426,7 +517,8 @@ def _validation_error_message(error: ValidationError) -> str:
 
 
 for _tool in (
-    query_candidate_products, get_product_pricing_schema, calculate_premium_quote,
+    query_candidate_products, resolve_product_by_name,
+    get_product_pricing_schema, calculate_premium_quote,
     save_insurance_plan, save_handoff_draft,
     find_insurance_plan, find_personal_profile,
     delete_insurance_plan, query_product_clause,

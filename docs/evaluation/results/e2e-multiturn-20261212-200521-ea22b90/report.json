@@ -1,0 +1,231 @@
+{
+  "total": 30,
+  "errors": 0,
+  "empty_answers": 0,
+  "session_count": 20,
+  "confirm_rounds": 2,
+  "confirm_errors": 0,
+  "citation_coverage": {
+    "value": 1.0,
+    "num": 12,
+    "den": 12
+  },
+  "interrupt_match_rate": {
+    "value": 0.25,
+    "num": 1,
+    "den": 4
+  },
+  "answer_accuracy": {
+    "value": 1.0,
+    "num": 30,
+    "den": 30
+  },
+  "answer_partial_or_better": {
+    "value": 1.0,
+    "num": 30,
+    "den": 30
+  },
+  "citation_entailment_rate": {
+    "value": 1.0,
+    "num": 12,
+    "den": 12
+  },
+  "task_success_rate": {
+    "value": 1.0,
+    "num": 30,
+    "den": 30
+  },
+  "annotation_count": 30,
+  "annotation_sources": {
+    "ai_assisted": 30
+  },
+  "latency_ms": {
+    "p50": 10983.125,
+    "p95": 16972.054999999997,
+    "max": 18082.46
+  },
+  "by_category": {
+    "clause_qa": {
+      "count": 12,
+      "errors": 0,
+      "citation_coverage": {
+        "value": 1.0,
+        "num": 12,
+        "den": 12
+      },
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 12293.29
+    },
+    "product_recommend": {
+      "count": 4,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 9998.97
+    },
+    "pricing": {
+      "count": 3,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 10592.3
+    },
+    "plan_confirm": {
+      "count": 3,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 2,
+      "latency_p50_ms": 8354.52
+    },
+    "order": {
+      "count": 3,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 10089.6
+    },
+    "claim": {
+      "count": 2,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 9902.62
+    },
+    "handoff": {
+      "count": 2,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 4430.005
+    },
+    "chitchat": {
+      "count": 1,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 4905.54
+    }
+  },
+  "by_session": {
+    "chitchat": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "claim": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-01": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-02": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-03": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-04": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-05": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-06": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-07": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-08": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-09": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-10": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-11": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-12": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "handoff": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "pricing": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend": {
+      "turns": 7,
+      "confirms": 2,
+      "interrupts": 2,
+      "errors": 0
+    },
+    "recommend-013": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend-015": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend-016": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    }
+  }
+}

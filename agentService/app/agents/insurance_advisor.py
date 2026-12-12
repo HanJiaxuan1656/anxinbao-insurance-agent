@@ -7,7 +7,7 @@ from app.core.config import settings
 from app.agents.tools import (
     calculate_premium_quote, delete_insurance_plan, find_insurance_plan,
     find_personal_profile, get_product_pricing_schema, query_candidate_products,
-    query_product_clause, save_insurance_plan,
+    query_product_clause, resolve_product_by_name, save_insurance_plan,
 )
 from app.core.logging import get_logger
 logger = get_logger(__name__)
@@ -28,6 +28,7 @@ SYSTEM_PROMPT = """
 - 用户对已生成的方案选择"继续调整"并给出原因时，按阶段（3）重新查询并用文字给出调整后的推荐；不要沿用上一版被拒绝的方案，也不要只回复计划性文字而不实际发起工具调用。
 - 当用户提供具体被保人条件（如年龄、性别、是否有社保、职业类别、保额、缴费年限等）询问具体保费价格，或需要在推荐方案中给出贴合画像的保费估算时，先调用 get_product_pricing_schema 确认该产品所需的参数键名与可选范围，信息齐全后调用 calculate_premium_quote 获取试算年缴保费；若缺少必要试算参数，先简要追问或明确说明试算所用的默认假设。
 - 调用 calculate_premium_quote 后，必须以工具返回的 total_premium、pricing_mode 与 breakdown 为准如实回复，禁止编造保费数字；若用户本轮已确认要生成方案，试算后须立即把试算年缴保费填入对应方案项的 annual_premium_budget 并调用 save_insurance_plan，不能只回复试算结果而跳过建草稿。
+- 用户用产品名称、简称、口语名或条款文件名提到某个具体产品而你尚不知道 product_id 时，必须先调用 resolve_product_by_name 解析；命中唯一精确结果后用其 product_id 调用 query_product_clause，命中多个或非精确候选时先向用户确认，未命中时如实说明并请用户核对名称或提供保险公司与产品全称。禁止因为名称与候选产品清单不完全一致就认定产品不存在。本工具只用于名称解析，不替代 query_candidate_products 做产品推荐。
 - 回答保险产品的条款问题时，必须先调用query_product_clause查询对应产品的保险条款，再根据检索结果回答。回答中的每个事实陈述必须紧跟[source_id]的引用标记。例如：这款产品的等待期为180天。[ref-001]
 - 每一轮条款问题都必须在当前轮次重新调用query_product_clause，即使之前轮次已经查询过同一产品或同一条款。禁止直接引用对话历史里旧的工具检索结果，禁止复用旧轮次的[ref-xxx]编号。回答中出现的每个引用标记，都必须来自本轮query_product_clause的检索结果。
 - 向用户说明调用的工具时，只列出本轮真实调用过的工具，不得声称调用了未调用的工具。
@@ -56,7 +57,8 @@ def init_insurance_advisor(
     agent = create_agent(
         model=model,
         tools=[
-            query_candidate_products, get_product_pricing_schema, calculate_premium_quote,
+            query_candidate_products, resolve_product_by_name,
+            get_product_pricing_schema, calculate_premium_quote,
             save_insurance_plan, find_insurance_plan, find_personal_profile,
             delete_insurance_plan, query_product_clause,
         ],

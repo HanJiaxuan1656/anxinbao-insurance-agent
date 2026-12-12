@@ -1,0 +1,14 @@
+{
+  "collected_at": "2026-12-12T19:48:50+08:00",
+  "git_short_hash": "ea22b90",
+  "base_url": "http://127.0.0.1:8001",
+  "account": "test",
+  "chat_model": "deepseek-v4.1-flash",
+  "embedding_model": "qwen3.7-text-embedding-flash",
+  "reranker_model": "qwen3.7-text-rerank",
+  "benchmark": "e2e-multiturn-30.jsonl",
+  "session_count": 20,
+  "benchmark_turns": 30,
+  "total_records": 32,
+  "limit": null
+}

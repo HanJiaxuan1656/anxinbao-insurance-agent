@@ -123,3 +123,24 @@ python scripts/eval_rag.py --live --limit 1      # 只跑首题，接口 smoke �
 - 在线模式需要 `DASHSCOPE_API_KEY`（查询向量化）、Milvus（子块检索与语义重排）与 PostgreSQL（父块回查），使用当前生产配置：collection `insurance_collection`、embedding `qwen3.7-text-embedding-flash`、重排 `qwen3.7-text-rerank`。dense 索引度量由 `describe_index` 动态读取，不写死。
 - 结果按时间戳与 git 短 hash 落在 `docs/evaluation/results/<时间戳>-live-<hash>/`，含 `records.jsonl` / `report.json` / `run.json` / `report.md`。
 - 指标口径与边界见 [`docs/evaluation/README.md`](../../docs/evaluation/README.md)。归档运行与当前配置的 embedding 不同，两次指标不可直接对比。
+
+---
+
+# 分组多轮端到端回答评测
+
+`eval_e2e.py` 用基准集 [`docs/evaluation/e2e-multiturn-30.jsonl`](../../docs/evaluation/e2e-multiturn-30.jsonl) 采集真实模型对话并可离线重算指标：
+
+```bash
+cd agentService
+python scripts/eval_e2e.py --self-check                # 合成样例验证计算路径，不代表评测结果
+python scripts/eval_e2e.py --collect                  # 真实后端 SSE 分组多轮采集，产生 DashScope 调用成本
+python scripts/eval_e2e.py --collect --limit 1        # 单会话组接口验证
+python scripts/eval_e2e.py --score                   # 从归档 records.jsonl 重算，无网可跑
+python scripts/eval_e2e.py --score --write-report    # 额外写出 docs/evaluation/e2e-multiturn-report.md
+```
+
+- `--collect` 前置条件：后端已启动、`agentService/.env` 已配置模型凭据、演示账号 `test` 可登录（可用 `--account` / `--password` 覆盖）。按 `session_group` 分组，同组轮次共享 `thread_id`，依赖上文的问法具备真实上下文。
+- 检测到 `interrupt` 事件时自动发送一次 `approve` 决策确认轮，确认轮落盘但 `scored=false`，不计入指标分母。
+- 结果落在 `docs/evaluation/results/e2e-multiturn-<时间戳>-<git短hash>/`，含 `records.jsonl` 与 `run.json`。回答全文、`additional_info` 引用来源、中断事件、延迟与错误逐轮留痕。
+- 主观指标由同目录 `annotations.jsonl` 提供，脚本不自动判定；缺失标注时报告写为「无适用样本」。判据为 `expect.expected_behavior`，标注规则见 [`docs/evaluation/README.md`](../../docs/evaluation/README.md)。
+- 采集依赖 `httpx`（已在 `requirements.txt`），不修改 `app/` 下任何生产代码。

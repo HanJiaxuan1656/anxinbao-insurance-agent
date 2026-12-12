@@ -1,0 +1,30 @@
+{"id": "mt-001", "answer_correct": "wrong", "citation_entailment": "n/a", "task_success": false, "annotator": "ai_assisted", "reason": "产品与条款数据齐备（product_id=7，55 个父块），同简称的 mt-002/003 均成功定位；本轮未调用 query_product_clause、无引用角标，属首轮工具选择偏离"}
+{"id": "mt-002", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "调用条款检索，给出 60 日宽限期、次日零时起算、届满 24 时效力中止，带 6 个 ref- 编号"}
+{"id": "mt-003", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "调用条款检索，给出贷款期限六个月、本息不超过现金价值 80%，带 8 个 ref- 编号"}
+{"id": "mt-004", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出在校注册、40 周岁以下全日制学生或 18 个月以上幼儿等资格要求，带 6 个 ref- 编号"}
+{"id": "mt-005", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出非保险事故身故之日起被保资格丧失及另外两种终止情形，带 6 个 ref- 编号"}
+{"id": "mt-006", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出可指定一人或数人、需确定受益顺序与份额等结论，带 8 个 ref- 编号"}
+{"id": "mt-007", "answer_correct": "wrong", "citation_entailment": "n/a", "task_success": false, "annotator": "ai_assisted", "reason": "产品与条款数据齐备（product_id=6），同简称的 mt-008 成功定位；本轮未调用条款检索、无引用角标，转而列出其他医疗险"}
+{"id": "mt-008", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出必选责任（一）～（七）与可选责任（八）的区分及不能单独投保可选责任，带 8 个 ref- 编号"}
+{"id": "mt-009", "answer_correct": "wrong", "citation_entailment": "n/a", "task_success": false, "annotator": "ai_assisted", "reason": "产品与条款数据齐备（product_id=6），同简称 mt-008 成功定位；本轮未调用条款检索、无引用角标，要求用户核对产品名称"}
+{"id": "mt-010", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出 180 天等待期、复效后重新起算及复效条件，带 5 个 ref- 编号；开头有提示词禁止的过渡文字，不影响事实正确性"}
+{"id": "mt-011", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 60 周岁首个保单周年日之前、基本保额 30% 给付等规定，带 8 个 ref- 编号"}
+{"id": "mt-012", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 18 周岁首个保单周年日之前、基本保额 30% 给付一次为限，带 6 个 ref- 编号"}
+{"id": "mt-013", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "按阶段（2）确认画像、文字列出 4 款候选产品与保费区间、适配理由，结尾主动追问是否生成方案"}
+{"id": "mt-014", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文调用 save_insurance_plan 生成方案草稿并触发 plan_confirm 中断，试算合计 431.40 元，与判据一致"}
+{"id": "mt-015", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文确认轮已保存的方案编号与内容，说明可调整方向，未重复生成草稿"}
+{"id": "mt-016", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文给出 5 款产品、参考保费与两种搭配合计，符合判据"}
+{"id": "mt-017", "answer_correct": "partial", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "按四阶段设计生成新方案草稿并触发 plan_confirm 中断、引导至方案卡片确认；与判据描述的投保状态说明形态不同，但无错误事实或幻觉，仍完成引导"}
+{"id": "mt-018", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实声明 Agent 侧无下单支付工具，引导至已保存方案逐项进入投保流程，属能力边界声明"}
+{"id": "mt-019", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实声明无代支付或出单权限，给出本人确认、健康告知与付款路径，属能力边界声明"}
+{"id": "mt-020", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "确认画像后推荐 3 款保证续保 20 年产品并说明未列入其他产品的原因，结尾追问是否生成方案"}
+{"id": "mt-021", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "换被保人时未沿用本人画像，先追问孩子年龄、医保、风险场景与预算，符合判据与阶段（1）"}
+{"id": "mt-022", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "给出含院外特药与质子重离子的产品及保费区间、适配理由，结尾追问是否生成方案"}
+{"id": "mt-023", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "识别产品后试算 30 岁有社保标准版年缴 600 元，并给出保费构成与有效期说明"}
+{"id": "mt-024", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文产品与计划，给出标准版年缴 600 元及构成；多轮上文使「标准版」不再依赖追问"}
+{"id": "mt-025", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "结合上文试算结果说明 600 元在 1000 元预算内，并给出预算内搭配建议"}
+{"id": "mt-026", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "核实名下有效保单与保单号；出险信息不足时先追问住院原因、时间与医院，符合判据与 claim_agent 前置条件"}
+{"id": "mt-027", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文保单说明报案步骤与出险说明所需材料，符合判据"}
+{"id": "mt-028", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "缺姓名、电话与咨询问题时先追问，符合判据与 human_handoff 草稿前置条件"}
+{"id": "mt-029", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "同组上一轮未提供所需信息，继续追问姓名、电话与具体问题，符合判据"}
+{"id": "mt-030", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "简要介绍能力范围，无业务副作用"}

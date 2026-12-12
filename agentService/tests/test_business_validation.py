@@ -23,6 +23,7 @@ from app.agents.tools import (
     find_insurance_plan,
     query_candidate_products,
     query_product_clause,
+    resolve_product_by_name,
     save_insurance_plan,
 )
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
@@ -432,6 +433,123 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         # 脱离作用域的独立调用重新从 ref-001 开始，互不串扰
         standalone_sources = json.loads(standalone.content)
         self.assertEqual(list(standalone_sources.keys()), ["ref-001", "ref-002"])
+
+
+class ProductNameResolutionTests(unittest.IsolatedAsyncioTestCase):
+    """按产品名称、简称或条款名反查 product_id 的工具回归。"""
+
+    def setUp(self):
+        self.products = [
+            Product(
+                id=7, name="中英人寿福满佳C款（悦享版）",
+                clause_name="中英人寿福满佳C款(悦享版)终身寿险分红型条款.pdf",
+                category="life", insurer="中英人寿", image_url=None,
+                description="成长型分红险", highlights=["终身寿险"],
+                min_premium=Decimal("10000.00"), max_premium=None,
+                target_group=None, status="active",
+            ),
+            Product(
+                id=6, name="众安尊享e生百万医疗险2026版",
+                clause_name="众安尊享e生百万医疗险2026版条款.pdf",
+                category="medical", insurer="众安保险", image_url=None,
+                description="百万医疗险", highlights=["百万医疗"],
+                min_premium=Decimal("255.00"), max_premium=Decimal("1420.00"),
+                target_group=None, status="active",
+            ),
+            Product(
+                id=22, name="行者无忧综合意外险（尊享版）",
+                clause_name="安和财险行者无忧综合意外险尊享版条款.md",
+                category="accident", insurer="安和财险", image_url=None,
+                description=None, highlights=None,
+                min_premium=None, max_premium=None,
+                target_group=None, status="active",
+            ),
+        ]
+
+    async def _resolve(self, name, limit=5):
+        product_service = SimpleNamespace(
+            list_products=AsyncMock(return_value=self.products)
+        )
+
+        @asynccontextmanager
+        async def session_factory():
+            yield FakeSession([])
+
+        with (
+            patch("app.agents.tools.AsyncSessionFactory", session_factory),
+            patch("app.agents.tools.ProductService", return_value=product_service),
+        ):
+            return await resolve_product_by_name.ainvoke({
+                "type": "tool_call", "name": resolve_product_by_name.name,
+                "id": "resolve-name", "args": {"name": name, "limit": limit},
+            })
+
+    def _payload(self, result):
+        return json.loads(result.content)
+
+    async def test_resolves_short_name_with_fullwidth_parentheses(self):
+        payload = self._payload(await self._resolve("福满佳C款悦享版"))
+        self.assertEqual(payload["matched"], 1)
+        self.assertEqual(len(payload["products"]), 1)
+        hit = payload["products"][0]
+        self.assertEqual(hit["product_id"], 7)
+        self.assertEqual(hit["name"], "中英人寿福满佳C款（悦享版）")
+        self.assertEqual(hit["match_type"], "exact")
+        self.assertIn("唯一匹配", payload["message"])
+
+    async def test_resolves_abbreviated_name_by_ordered_subsequence(self):
+        payload = self._payload(await self._resolve("尊享e生2026"))
+        self.assertEqual(payload["matched"], 1)
+        hit = payload["products"][0]
+        self.assertEqual(hit["product_id"], 6)
+        self.assertEqual(hit["clause_name"], "众安尊享e生百万医疗险2026版条款.pdf")
+        self.assertEqual(hit["match_type"], "fuzzy")
+
+    async def test_matches_clause_name_and_insurer(self):
+        clause_hit = self._payload(await self._resolve("终身寿险分红型条款"))
+        self.assertEqual(clause_hit["products"][0]["product_id"], 7)
+        insurer_hit = self._payload(await self._resolve("众安保险"))
+        self.assertEqual(insurer_hit["products"][0]["product_id"], 6)
+
+    async def test_returns_multiple_candidates_when_ambiguous(self):
+        payload = self._payload(await self._resolve("尊享"))
+        self.assertEqual(payload["matched"], 2)
+        self.assertEqual(
+            {item["product_id"] for item in payload["products"]}, {6, 22}
+        )
+        self.assertIn("确认", payload["message"])
+
+    async def test_returns_empty_for_unknown_name(self):
+        payload = self._payload(await self._resolve("不存在的产品XYZ"))
+        self.assertEqual(payload["matched"], 0)
+        self.assertEqual(payload["products"], [])
+        self.assertIn("未匹配", payload["message"])
+
+    async def test_returns_only_lightweight_fields(self):
+        payload = self._payload(await self._resolve("福满佳C款悦享版"))
+        self.assertEqual(
+            set(payload["products"][0]),
+            {
+                "product_id", "name", "clause_name", "insurer",
+                "category", "status", "match_type",
+            },
+        )
+
+    async def test_limit_truncates_candidates_but_keeps_total_count(self):
+        payload = self._payload(await self._resolve("尊享", limit=1))
+        self.assertEqual(payload["matched"], 2)
+        self.assertEqual(len(payload["products"]), 1)
+
+    async def test_invalid_limit_is_a_correctable_validation_error(self):
+        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+            result = await resolve_product_by_name.ainvoke({
+                "type": "tool_call", "name": resolve_product_by_name.name,
+                "id": "bad-limit", "args": {"name": "福满佳", "limit": 0},
+            })
+        self.assertEqual(result.status, "error")
+        self.assertIn("limit", result.content)
+        self.assertIn("修正", result.content)
+        factory.assert_not_called()
 
 
 if __name__ == "__main__":

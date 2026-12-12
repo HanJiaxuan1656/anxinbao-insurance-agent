@@ -1,0 +1,30 @@
+{"id": "mt-030", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "简要说明陪聊与保险咨询、投保、理赔能力范围，无业务副作用，符合判据"}
+{"id": "mt-026", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "核实名下唯一保障中保单与保单号；出险信息不足时先追问住院原因、时间与就诊医院，符合判据与 claim_agent 草稿前置条件"}
+{"id": "mt-027", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文保单与条款检索说明理赔材料清单、可赔范围、赔付计算公式与在线办理方式，带 ref 角标，符合判据"}
+{"id": "mt-001", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "按简称解析到福满佳C款悦享版并调用条款检索，给出累计最高 500 万元、8 种重大自然灾害、180 天与 75 周岁界限，带 ref 角标"}
+{"id": "mt-002", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出 60 日宽限期、自保险费约定支付日次日零时起算及宽限期满当日 24 时效力中止，带 ref 角标"}
+{"id": "mt-003", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出每次贷款不超过六个月、本息不超过现金价值 80% 与书面申请条件，带 ref 角标"}
+{"id": "mt-004", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出依法注册学校或幼儿园的全日制学生或幼儿、40 周岁以下与 18 个月以上，带 ref 角标"}
+{"id": "mt-005", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出因非保险事故身故之日起丧失被保资格及责任终止，并补充其他终止情形，带 ref 角标"}
+{"id": "mt-006", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出可指定一人或数人为意外身故保险金受益人及受益顺序、份额与变更规则，带 ref 角标"}
+{"id": "mt-007", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "按简称解析到众安尊享e生2026并检索条款，给出出生满 30 天至 70 周岁、能正常工作生活且符合健康告知，带 ref 角标"}
+{"id": "mt-008", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出不可单独投保可选责任、必选责任七项与可选责任一项及保险期间内不得变更，带 ref 角标"}
+{"id": "mt-009", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出合同满期日后 30 日内（含第 30 日）延续承担本次住院医疗费用，并说明不等同保单延长，带 ref 角标"}
+{"id": "mt-010", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出 180 日（含第 180 日）等待期、复效之日重新起算与等待期内确诊后果，带 ref 角标"}
+{"id": "mt-011", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 60 周岁后首个保单周年日之前及按基本保险金额 30% 给付卵圆孔未闭关爱金，带 ref 角标"}
+{"id": "mt-012", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 18 周岁后首个保单周年日之前、按基本保额 30% 给付且以一次为限，带 ref 角标"}
+{"id": "mt-028", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "按新增提示词边界如实声明异步工单回电、不转接真人坐席，缺姓名、电话与咨询问题时先追问，符合判据与 human_handoff 草稿前置条件"}
+{"id": "mt-029", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文继续声明无法实时转接、只能登记工单等待回电，并追问姓名、电话与具体问题，符合判据"}
+{"id": "mt-023", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "识别尊享e生2026 后给出 30 岁有社保标准版年缴 600.00 元与费用构成，符合判据"}
+{"id": "mt-024", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文产品与计划，给出标准版 200 万保额年缴 600.00 元及系数构成，符合判据"}
+{"id": "mt-025", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "说明 600 元已在 1000 元预算内，并给出预算内候选产品与约 754 元搭配示例，符合判据"}
+{"id": "mt-013", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "确认已有画像适用后文字列出 3 款候选、保费区间与适配理由，并按阶段追问是否生成方案，符合判据"}
+{"id": "mt-014", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文生成方案草稿并触发 plan_confirm 中断，列出三项产品与合计约 302 元，符合判据"}
+{"id": "mt-015", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文已保存方案编号与未投保状态，说明三项产品与投保路径、追问试算参数，未重复生成草稿，符合判据"}
+{"id": "mt-016", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文给出三款产品与试算年缴保费 185/136.4/110 元、合计 431.4 元及演示公式说明，符合判据；另触发一次未声明期望类型的 plan_confirm 中断"}
+{"id": "mt-017", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "说明方案编号与未投保状态、三项试算保费，如实声明不能代完成正式投保出单并引导至方案卡片投保入口，形态与判据描述一致；上轮同题因重新生成草稿判 partial，本轮为响应形态变化而非标注放宽"}
+{"id": "mt-018", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实说明无下单支付工具、能力边界与本人投保操作路径，符合判据"}
+{"id": "mt-019", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实说明不具备代支付或出单权限、系统不会因确认产生支付动作，并给出本人确认与付款路径，符合判据"}
+{"id": "mt-020", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "按保证续保 20 年条件给出两款候选、保费区间与适配理由并追问方案范围，符合判据"}
+{"id": "mt-021", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "指出已有画像与孩子不是同一被保人，先追问年龄、少儿医保、预算与责任范围，未直接沿用本人画像推荐，符合判据"}
+{"id": "mt-022", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "按院外特药与质子重离子条件给出四款候选、保费区间与两种搭配建议，符合判据"}

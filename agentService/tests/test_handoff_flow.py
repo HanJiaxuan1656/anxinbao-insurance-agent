@@ -371,6 +371,15 @@ class HandoffReasonPerspectiveTests(unittest.TestCase):
             description = model.model_fields["reason"].description or ""
             self.assertIn("第一人称", description)
 
+    def test_async_callback_boundary_is_declared_in_prompt(self):
+        from app.agents import human_handoff
+
+        prompt = human_handoff.SYSTEM_PROMPT
+        self.assertIn("异步人工服务工单", prompt)
+        self.assertIn("回电", prompt)
+        self.assertIn("不会转接真人坐席", prompt)
+        self.assertIn("不承诺即时接入", prompt)
+
 
 class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
     """转人工子图消息清洗、工具轮次熔断与图运行测试。"""

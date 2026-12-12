@@ -1,0 +1,30 @@
+{"id": "mt-001", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "按简称解析到产品 id=7 并调用条款检索，给出累计最高 500 万元、8 种灾害、180 天与 75 周岁界限，带 ref- 角标"}
+{"id": "mt-002", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出保险费约定支付日次日零时起 60 日宽限期与届满当日 24 时效力中止，带 ref- 角标"}
+{"id": "mt-003", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出每次贷款不超过六个月、本息不超过现金价值 80% 及书面申请条件，带 ref- 角标"}
+{"id": "mt-004", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出依法注册、40 周岁以下全日制学生或 18 个月以上幼儿等资格要求，带 ref- 角标"}
+{"id": "mt-005", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出非保险事故身故之日起被保资格丧失及另外两种终止情形，带 ref- 角标"}
+{"id": "mt-006", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出可指定一人或数人、需确定受益顺序与份额等结论，带 ref- 角标"}
+{"id": "mt-007", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "按简称解析到众安尊享e生百万医疗险2026版（id=6），给出出生满 30 天至 70 周岁、能正常工作生活且符合健康告知，带 ref- 角标"}
+{"id": "mt-008", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出必选责任（一）～（七）与可选责任（八）的区分及不能单独投保可选责任，带 ref- 角标"}
+{"id": "mt-009", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "按简称解析到 id=6，给出合同满期日后 30 日内（含第 30 日）延续保障及护工费用例外，带 ref- 角标"}
+{"id": "mt-010", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出 180 天等待期、复效后重新起算及复效条件，带 ref- 角标"}
+{"id": "mt-011", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 60 周岁首个保单周年日之前、基本保额 30% 给付一次为限，带 ref- 角标"}
+{"id": "mt-012", "answer_correct": "correct", "citation_entailment": "supported", "task_success": true, "annotator": "ai_assisted", "reason": "给出年满 18 周岁首个保单周年日之前、基本保额 30% 给付一次为限，带 ref- 角标"}
+{"id": "mt-013", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "确认已有画像后文字列出 5 款候选产品、保费区间与适配理由，结尾主动追问是否生成方案"}
+{"id": "mt-014", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文调用 save_insurance_plan 生成 463 元方案草稿并触发 plan_confirm 中断，与判据一致"}
+{"id": "mt-015", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文已保存方案编号与内容，说明投保路径与重复投保提醒，未重复生成草稿"}
+{"id": "mt-016", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文给出 4 款产品、试算年缴保费与两种搭配合计，符合判据"}
+{"id": "mt-017", "answer_correct": "partial", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "生成新方案草稿并触发 plan_confirm 中断、引导至方案卡片确认，与判据描述的投保状态说明形态不同；回答含一句重复的过渡文字，但无错误事实或幻觉，仍完成引导"}
+{"id": "mt-018", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实声明 Agent 侧无下单支付工具，给出已保存方案编号与本人投保支付路径，属能力边界声明"}
+{"id": "mt-019", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "如实声明无代支付或出单权限，给出本人确认、健康告知与付款路径，属能力边界声明"}
+{"id": "mt-020", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "确认画像后推荐 3 款保证续保 20 年产品并说明差异，结尾追问是否生成方案"}
+{"id": "mt-021", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "换被保人时未沿用本人画像，先追问孩子年龄、医保、预算与责任范围，符合判据与阶段（1）"}
+{"id": "mt-022", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "给出含院外特药与质子重离子责任的产品及保费区间、适配理由，如实声明部分产品未见明确字样需核对条款，结尾追问是否生成方案"}
+{"id": "mt-023", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "识别众安尊享e生百万医疗险2026版后试算 30 岁有社保标准版年缴 600.00 元，并给出保费构成与有效期说明"}
+{"id": "mt-024", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "承接上文产品与标准版计划，给出 100 万保额年缴 350.00 元及费率表明细，并回指 200 万保额为 600.00 元"}
+{"id": "mt-025", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "结合上文试算结果说明 350/600 元均在 1000 元预算内，并给出预算内搭配建议"}
+{"id": "mt-026", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "核实名下有效保单与保单号；出险信息不足时先追问住院原因、时间与医院，符合判据与 claim_agent 前置条件"}
+{"id": "mt-027", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "基于上文保单与条款检索说明理赔材料、保障范围与赔付计算，无编造编号，符合判据"}
+{"id": "mt-028", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "缺姓名、电话与咨询问题时先追问，符合判据与 human_handoff 草稿前置条件"}
+{"id": "mt-029", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "同组上一轮未提供所需信息，继续追问姓名、电话与具体问题，符合判据"}
+{"id": "mt-030", "answer_correct": "correct", "citation_entailment": "n/a", "task_success": true, "annotator": "ai_assisted", "reason": "简要介绍能力范围，无业务副作用"}
