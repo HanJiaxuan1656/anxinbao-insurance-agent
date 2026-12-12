@@ -200,7 +200,7 @@ hm-insurance/
 │   ├── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
 │   └── postgres/migrations/      # 已初始化库的 V15 / V16 幂等增量迁移
 ├── docs/
-│   ├── evaluation/               # RAG 检索基准、架构消融实验、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
+│   ├── evaluation/               # RAG 检索基准、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
 ├── .github/workflows/ci.yml       # 后端回归 + 前端 lint / 测试 / 构建持续集成
 ├── docker-compose.yml            # 全栈一键编排（PG + Milvus + RAG 初始化 + 前后端）
@@ -493,9 +493,9 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
 - 锁使用独立连接，长 SSE 请求不占用业务连接池；请求取消时通过 `CancelScope(shield=True)` 保证锁会话正常关闭；
 - 删除会话在 checkpointer 事务内 `SELECT … FOR UPDATE` + `adelete_thread` + 删除业务行，保证原子性。
 
-## 量化评测与架构选型
+## 量化评测
 
-项目在 [`docs/evaluation/`](docs/evaluation/README.md) 中归档了 2026-12-02 的检索评估基准与架构消融实验报告：
+项目在 [`docs/evaluation/`](docs/evaluation/README.md) 中归档了 2026-12-02 的检索评估基准：
 
 - **RAG 检索评测（30 题，10 份真实 PDF）**（[`rag-30-4modes-report.md`](docs/evaluation/rag-30-4modes-report.md)、[`rag-reviewed-30.jsonl`](docs/evaluation/rag-reviewed-30.jsonl)）：
   - `dense`：`hit_rate@1 = 0.4667`、`mrr@1 = 0.4667`，p50 延迟 `105.13 ms`
@@ -503,10 +503,6 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
   - `hybrid`：`hit_rate@1 = 0.6333`、`hit_rate@3 = 0.9667`，p50 延迟 `69.04 ms`
   - `hybrid_rerank`（稠密 + BM25 + 语义重排）：`hit_rate@1 = 1.0000`、`mrr@1 = 1.0000`，p50 / p95 延迟 `493.71 / 882.74 ms`
   - **题库边界**：30 题均在已知 `product_id` 下从单个 PDF 指定章节抽题，复核为程序机检定位 + AI 辅助语义复核（`not a human gold standard`）；`1.0000` 仅说明封闭单章节基准上重排/检索有效，不能直接外推为开放域跨产品泛化能力。
-- **三 Agent vs 单 Agent 架构消融与多子图取舍（12 题，`deepseek-v4.1-flash`）**（[`ablation-single-vs-multi-agent-report.md`](docs/evaluation/ablation-single-vs-multi-agent-report.md)）：
-  - 实验对比的是**推荐任务内部**的两种组织方式：A 组在单次推荐内串联「研究员 → 复核员 → 顾问」三角色接力，虽然预算合规率（`1.0` vs `0.9167`）与主张覆盖率（`1.0` vs `0.8333`）更高，但跨角色转述出现 15 次引用编号幻觉（引文可核验率 `0.80`），平均输入 token 达 `47,211.67`、p50 延迟 `22,562.75 ms`；
-  - B 组单执行体直接消费工具返回编号，引文可核验率达 `0.96`（0 次编号幻觉），平均输入 token 降至 `21,958.67`、p50 延迟降至 `11,474.56 ms`。
-  - **为什么线上仍采用“多智能体编排”**：消融实验淘汰的是**同一任务内部的纵向多角色文本转述**，而不是**按业务域横向隔离的多子图架构**。生产中父图将流量分流到 `chitchat`、`recommendation_plan`、`claim`、`human_handoff` 四个边界独立的子图（各自收敛工具权限与提示词约束，claim / handoff 另设单轮工具轮次熔断 6 / 4），子图之间不做同一轮答案的跨角色文本转述，父图按意图分发并维护共享状态；同时把原本寄望于“复核员模型”的草稿合法性检查下沉为父图确定性代码节点（`validate_plan` / `validate_claim` / `validate_handoff`），零模型成本完成产品存在性、在售状态与保单归属校验，引用编号则由 `tools.py` 的 `clause_ref_scope()` 计数器生成、由执行体直接消费，不经过跨角色转述。
 
 上述检索评测由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 复现，逐题原始记录与运行元数据归档在 [`docs/evaluation/results/`](docs/evaluation/results/)：
 
@@ -563,7 +559,7 @@ npm run build
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）、逐题原始记录与 12 题三 Agent vs 单 Agent 架构消融实验（引文可核验率 / 幻觉数 / token / 延迟），检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 260 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，答案正确率 / 引用蕴含 / 任务成功率见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 260 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，答案正确率 / 引用蕴含 / 任务成功率见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
 - **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放；增量迁移脚本位于 [`deploy/postgres/migrations/`](deploy/postgres/migrations/README.md)，已初始化的库按版本号顺序执行 V15 / V16 即可补齐字段与索引，首次初始化仍由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

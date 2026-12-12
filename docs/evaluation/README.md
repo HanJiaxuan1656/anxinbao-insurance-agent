@@ -1,6 +1,6 @@
-# 评测与架构选型记录
+# 评测记录
 
-本目录归档了项目在架构选型与检索调优阶段（2026-12-02）保留的评测集与实验报告，所有指标均附带口径边界与局限说明。
+本目录归档了项目在检索调优阶段（2026-12-02）保留的评测集与实验报告，所有指标均附带口径边界与局限说明。
 
 ## 文件清单
 
@@ -9,7 +9,6 @@
 | [`rag-30-4modes-report.md`](rag-30-4modes-report.md) | 30 题条款检索（`dense` / `bm25` / `hybrid` / `hybrid_rerank`） | `hybrid_rerank` 在 30 题上达到 `hit_rate@1 = 1.0`、`mrr@1 = 1.0`，`p50 / p95` 延迟 `493.71 / 882.74 ms`。 |
 | [`rag-review-30-decisions.md`](rag-review-30-decisions.md) | 30 题证据复核记录 | 10 份原 PDF 的 SHA-256、页码与原文定位机检通过，AI 辅助语义复核 30/30 `approved`（非人工金标准）。 |
 | [`rag-reviewed-30.jsonl`](rag-reviewed-30.jsonl) | 30 题 RAG 评测基准集 | 含题目、产品 ID、条款文件名、PDF SHA-256 与标准证据页码。 |
-| [`ablation-single-vs-multi-agent-report.md`](ablation-single-vs-multi-agent-report.md) | 12 题「三 Agent（研究员+复核员+顾问） vs 单 Agent」消融实验 | `deepseek-v4.1-flash` 实测：单推荐 Agent 引文可核验率 `0.96`（三 Agent 为 `0.80` 且出现 15 次编号幻觉），平均延迟与输入 token 均低于三 Agent 约一半。 |
 | [`agent-workflows-regression-report.md`](agent-workflows-regression-report.md) | Agent 工作流确定性离线回归（2026-12-02 基线） | 6 个核心工作流场景、10 项断言 100% 通过（内存替身隔离外部依赖）。 |
 | [`e2e-multiturn-30.jsonl`](e2e-multiturn-30.jsonl) | 30 轮分组多轮端到端回答评测基准集 | 按 `session_group` 编成 20 个会话组，同组共享 `thread_id`；判据为 `expect.expected_behavior`。 |
 | [`e2e-multiturn-report.md`](e2e-multiturn-report.md) | 真实模型对话分组多轮评测报告 | `deepseek-v4.1-flash` 最新一次采集：答案正确率 `1.0000`（30/30）、任务成功率 `1.0000`（30/30）、引用蕴含支持率 `1.0000`（12/12）、引用角标覆盖率 `1.0000`（12/12）、中断类型匹配率 `0.2500`（1/4），延迟 p50 / p95 `10983.12 / 16972.05 ms`；标注为 AI 辅助初判，非人工金标准。 |
@@ -53,6 +52,5 @@ python scripts/eval_e2e.py --score --write-report    # 额外写出 docs/evaluat
 ## 已知评测边界
 
 - RAG 评测衡量的是给定 `product_id` 下的父块证据命中与延迟，**不直接等价于端到端回答准确率或引用语义蕴含**。
-- 消融实验为 12 题小样本架构对照，用于验证单推荐子图与三角色拆分在引文一致性和成本上的取舍。
 - 分组多轮端到端评测为 30 轮小样本、20 个会话组，标注主体为 AI 辅助初判，非人工金标准；尚未建立自动化在线评估门禁。自动确认轮不计入指标分母，中断匹配率分母仅含声明 `expect.interrupt_type` 的轮次。
 - **两次运行配置不同，指标不可直接对比**：2026-12-02 归档运行使用 `ollama` / `qwen3-embedding8:latest`（4096 维）与 collection `insurance_qwen3_embedding_v1`；2026-12-12 重跑使用当前生产的 DashScope `qwen3.7-text-embedding-flash` 与 collection `insurance_collection`。归档运行中 `dense` hit@1 仅 `0.4667`、需重排才达 `1.0`；当前配置下 `dense` 已达 `0.9667`、`hybrid` 无需重排即 `1.0`，语义重排只增加延迟。这说明「是否需要重排」取决于 embedding 质量，不能把归档报告的相对优劣外推到当前配置。
