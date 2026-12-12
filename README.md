@@ -2,7 +2,7 @@
 
 一个基于 **FastAPI + LangGraph + RAG** 的保险咨询应用。用户可以用自然语言咨询保险产品、获取带条款引用的回答、让 AI 搭配保险方案，并在保存前人工确认或填写调整意见重新推荐。
 
-后端采用「父图分发 + 三个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
+后端采用「父图分发 + 四个子图执行」的多智能体编排，检索侧使用 Milvus 稠密 + 稀疏混合检索与语义重排，回答中的每一处引用都能回溯到原始 PDF 条款片段。前端为 React + TypeScript + Vite，通过 SSE 实时渲染流式回答、引用角标与方案确认卡片。
 
 > 本项目为学习与展示用途的完整工程实现，不是商业保险销售系统。产品与条款数据仅用于演示：id 1-12 的产品映射到 `data/kb/` 下的真实条款 PDF，id 13-48 为虚构公司、虚构产品与演示用简化 Markdown 条款，均不构成任何真实保险产品或正式合同条款。
 
@@ -502,9 +502,11 @@ custom 事件流过即走、不进 State，因此条款引用（`ref-xxx`）走�
   - `bm25`：`hit_rate@1 = 0.7333`、`mrr@1 = 0.7333`，p50 延迟 `60.69 ms`
   - `hybrid`：`hit_rate@1 = 0.6333`、`hit_rate@3 = 0.9667`，p50 延迟 `69.04 ms`
   - `hybrid_rerank`（稠密 + BM25 + 语义重排）：`hit_rate@1 = 1.0000`、`mrr@1 = 1.0000`，p50 / p95 延迟 `493.71 / 882.74 ms`
-- **三 Agent vs 单 Agent 架构消融（12 题，`deepseek-v4.1-flash`）**（[`ablation-single-vs-multi-agent-report.md`](docs/evaluation/ablation-single-vs-multi-agent-report.md)）：
-  - 三 Agent 拆分在跨角色转述过程中出现 15 次引用编号幻觉（引文可核验率 `0.80`），平均输入 token `47,211.67`、p50 延迟 `22,562.75 ms`；
-  - 单推荐子图直接消费工具返回编号，引文可核验率达 `0.96`（0 次编号幻觉），平均输入 token 降至 `21,958.67`、p50 延迟降至 `11,474.56 ms`，支撑了当前采用单推荐子图的工程选型。
+  - **题库边界**：30 题均在已知 `product_id` 下从单个 PDF 指定章节抽题，复核为程序机检定位 + AI 辅助语义复核（`not a human gold standard`）；`1.0000` 仅说明封闭单章节基准上重排/检索有效，不能直接外推为开放域跨产品泛化能力。
+- **三 Agent vs 单 Agent 架构消融与多子图取舍（12 题，`deepseek-v4.1-flash`）**（[`ablation-single-vs-multi-agent-report.md`](docs/evaluation/ablation-single-vs-multi-agent-report.md)）：
+  - 实验对比的是**推荐任务内部**的两种组织方式：A 组在单次推荐内串联「研究员 → 复核员 → 顾问」三角色接力，虽然预算合规率（`1.0` vs `0.9167`）与主张覆盖率（`1.0` vs `0.8333`）更高，但跨角色转述出现 15 次引用编号幻觉（引文可核验率 `0.80`），平均输入 token 达 `47,211.67`、p50 延迟 `22,562.75 ms`；
+  - B 组单执行体直接消费工具返回编号，引文可核验率达 `0.96`（0 次编号幻觉），平均输入 token 降至 `21,958.67`、p50 延迟降至 `11,474.56 ms`。
+  - **为什么线上仍采用“多智能体编排”**：消融实验淘汰的是**同一任务内部的纵向多角色文本转述**，而不是**按业务域横向隔离的多子图架构**。生产中父图将流量分流到 `chitchat`、`recommendation_plan`、`claim`、`human_handoff` 四个边界独立的子图（各自收敛工具权限与提示词约束，claim / handoff 另设单轮工具轮次熔断 6 / 4），子图之间不做同一轮答案的跨角色文本转述，父图按意图分发并维护共享状态；同时把原本寄望于“复核员模型”的草稿合法性检查下沉为父图确定性代码节点（`validate_plan` / `validate_claim` / `validate_handoff`），零模型成本完成产品存在性、在售状态与保单归属校验，引用编号则由 `tools.py` 的 `clause_ref_scope()` 计数器生成、由执行体直接消费，不经过跨角色转述。
 
 上述检索评测由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 复现，逐题原始记录与运行元数据归档在 [`docs/evaluation/results/`](docs/evaluation/results/)：
 
@@ -514,11 +516,12 @@ python scripts/eval_rag.py --offline   # 从 120 条归档记录重算，与归�
 python scripts/eval_rag.py --live      # 在当前知识库重跑四模式，按时间戳落盘新结果
 ```
 
-`--offline` 不需要 API Key 或外部服务；`--live` 需要 `DASHSCOPE_API_KEY`、Milvus 与 PostgreSQL。2026-12-12 在当前生产配置（DashScope embedding + `insurance_collection`）上的重跑结果为：`dense` hit@1 `0.9667`、`bm25` `0.8667`、`hybrid` `1.0000`、`hybrid_rerank` `1.0000`（120 条记录 0 错误），但 p50 延迟升至 `671.48 / 1074.97 ms`。归档运行使用 Ollama 4096 维 embedding 与另一 collection，**两次指标不可直接对比**，配置差异与口径边界见 [`docs/evaluation/README.md`](docs/evaluation/README.md)。
+`--offline` 不需要 API Key 或外部服务；`--live` 需要 `DASHSCOPE_API_KEY`、Milvus 与 PostgreSQL。2026-12-12 在当前生产配置（DashScope embedding + `insurance_collection`）上的重跑结果为：`dense` hit@1 `0.9667`、`bm25` `0.8667`、`hybrid` `1.0000`、`hybrid_rerank` `1.0000`（120 条记录 0 错误），但 p50 延迟升至 `671.48 / 1074.97 ms`（当前 DashScope Embedding 下 `hybrid` 已饱和达 `1.0`，语义重排在此配置下主要是延迟开销）。归档运行使用 Ollama 4096 维 embedding 与另一 collection，**两次指标不可直接对比**，配置差异与口径边界见 [`docs/evaluation/README.md`](docs/evaluation/README.md)。
 
 端到端回答评测由 [`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集与重算。基准集 30 个轮次按 `session_group` 编成 20 个会话组，同组共享 `thread_id`，依赖上文的问法具备真实上下文；检测到中断时自动发送一次 `approve` 确认轮，确认轮不计入指标分母。判据为 `expect.expected_behavior`，按提示词阶段与工具契约做出的信息追问、阶段停留、能力边界声明属于预期行为。
 
 - `deepseek-v4.1-flash` 最新一次采集 30 轮、0 错误；答案正确率 `1.0000`（30/30）、correct 或 partial `1.0000`（30/30）、引用蕴含支持率 `1.0000`（12/12）、任务成功率 `1.0000`（30/30）、引用角标覆盖率 `1.0000`（12/12）、中断类型匹配率 `0.2500`（1/4），延迟 p50 / p95 `10983.12 / 16972.05 ms`。
+- **延迟口径与优化路径**：上述延迟为单次 `POST /api/v1/chat` 从发起到 `done` 事件结束的整轮墙钟时间（包含 1 次结构化意图路由 LLM + 工具串行决策与查询 + 检索重排 + 完整回答生成），SSE 已做流式传输，但未做首字流式与检索并发优化，也未单独拆分首字流式延迟（TTFT）。当前已在配置层预留 `ROUTE_PROVIDER` 独立通道开关，后续可进一步通过轻量化路由模型、产品名称归一化索引常驻内存缓存、多产品检索并发执行以及按需开关重排来压低首字与整轮耗时。
 - 两次 `plan_confirm` 中断后的自动确认轮均返回「保险方案保存成功」，HITL 闭环在真实模型对话中发生。顾问子图的 `resolve_product_by_name` 把产品名称、简称与条款文件名解析为 `product_id`，修复了首轮 3 条条款问答未定位到产品的问题；转人工子图 SYSTEM_PROMPT 随后新增「服务能力边界」，如实声明异步工单回电、不转接真人坐席。基准集、判据与标注规则在三次采集中均未改动。三次归档按时间保留作对照：`190436`（工具前，答案正确率 `0.8667`、任务成功率 `0.9000`、引用角标 `9/12`、p50 `8828.98 ms`）→ `194306`（工具后 `0.9667 / 1.0000 / 12/12`、p50 `11543.06 ms`）→ `200521`（本次 `1.0000 / 1.0000 / 12/12`、p50 `10983.12 ms`）。本次唯一标注变化是 `mt-017` 由 `partial` 转 `correct`，因本轮响应形态与判据描述一致；该轮在 recommend 组，与 handoff 子图提示词改动无关。详见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md) 与运行目录下的 `notes.md`。
 - 标注主体为 AI 辅助初判（`ai_assisted`），非人工金标准；30 轮为小样本，结论不升级为生产质量承诺。
 
