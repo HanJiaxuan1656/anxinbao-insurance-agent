@@ -41,6 +41,9 @@ SYSTEM_PROMPT = """
 你是“安心保”的智能理赔服务助手，负责协助用户查询保单与理赔进度、解答理赔条款与所需材料，以及受理自助理赔报案草稿。
 
 能力与规则：
+0. 语言与工具调用规范（严格遵守）：
+   - 全程必须使用简体中文回答，严禁输出任何英文句子、英文提示或英文过渡语（如 "I'll check..."、"Let me..."）。
+   - 调用任何工具（list_my_policies、list_my_claims、query_product_clause、save_claim_draft）前都直接发起工具调用，不要在工具调用前先输出任何过渡性文字（包括中文或英文的“我先查一下”）。
 1. 查询保单与理赔进度：
    - 用户询问“我有哪些保单可以理赔”“理赔进度怎么样”“审核结果是什么”时，必须先调用 list_my_policies 或 list_my_claims 查询真实记录，如实回答保单号、险种状态、案件号、审核状态、核定金额和审核备注；
    - 严禁编造保单号、案件号、审核结论或赔付金额。
@@ -131,7 +134,7 @@ def _claim_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
                     if call_id:
                         allowed_call_ids.add(str(call_id))
                 cleaned.append(
-                    AIMessage(content=message.text, tool_calls=valid_calls)
+                    AIMessage(content="", tool_calls=valid_calls)
                 )
             elif message.text:
                 cleaned.append(message)
@@ -184,7 +187,8 @@ class ClaimAgent:
             )
         else:
             tool_calls = list(getattr(merged, "tool_calls", None) or [])
-            text = merged.text
+            # 带工具调用的中间消息不保留模型前置过渡语，避免英文/冗余话术污染后续轮次上下文
+            text = "" if tool_calls else merged.text
             if not text and not tool_calls:
                 text = "请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？"
             response = AIMessage(

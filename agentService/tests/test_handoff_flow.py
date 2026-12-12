@@ -483,6 +483,33 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["pending_handoff"]["contact_name"], "张三")
         self.assertEqual(output["pending_handoff"]["contact_phone"], "13800138000")
 
+    async def test_collect_handoff_strips_preamble_from_tool_call_message(self):
+        class PreambleModel:
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                yield AIMessageChunk(content="Let me check your profile")
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "find_personal_profile",
+                            "args": "{}",
+                            "id": "tc-profile",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        with patch.object(human_handoff, "build_chat_model", return_value=PreambleModel()):
+            agent = human_handoff.HumanHandoffAgent()
+
+        result = await agent.collect_handoff({"messages": [HumanMessage(content="转人工")]})
+        msg = result["messages"][0]
+        self.assertTrue(msg.tool_calls)
+        self.assertEqual(msg.content, "")
+
 
 if __name__ == "__main__":
     unittest.main()

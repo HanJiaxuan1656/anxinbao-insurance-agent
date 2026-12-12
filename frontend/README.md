@@ -40,7 +40,7 @@ npm run build  # TypeScript 类型检查 + Vite 生产构建
 
 ## 客服与理赔工作台
 
-`/agent/tickets` 与 `/agent/claims` 是独立后台工作台页面，直接输入 URL 进入，商城首页不放入口、不读取登录态。页面先要求输入 `AGENT_TICKET_KEY`（存 `sessionStorage`，关闭标签页失效），校验通过后可在顶部 Tab 切换「人工工单处理」与「理赔审核工作台」：工单端点返回完整手机号与保单号（用户侧仍脱敏）；理赔审核端点支持跨用户查看全部理赔案件、按状态筛选、核定金额、填写审核备注并推进状态（`submitted → reviewing → approved / rejected → paid`）。`api.ts` 为所有工作台请求附加 `X-Agent-Key` 头，`agentTicketState.ts` 与 `agentClaimState.ts` 分别提供工单与理赔的状态标签、流转约束、筛选与提交校验纯函数。
+`/agent/tickets` 与 `/agent/claims` 是独立后台工作台页面，商城首页顶栏与页脚均提供「客服工作台」直达入口，不依赖用户登录态。页面默认自动预填演示密钥 `hm-insurance-agent-key-change-me`（可通过 `VITE_AGENT_TICKET_KEY` 覆盖，存 `sessionStorage`，关闭标签页失效），校验通过后可在顶部 Tab 切换「人工工单处理」与「理赔审核工作台」：工单端点返回完整手机号与保单号（用户侧仍脱敏）；理赔审核端点支持跨用户查看全部理赔案件、按状态筛选、核定金额、填写审核备注并推进状态（`submitted → reviewing → approved / rejected → paid`）。`api.ts` 为所有工作台请求附加 `X-Agent-Key` 头，`agentTicketState.ts` 与 `agentClaimState.ts` 分别提供工单与理赔的状态标签、流转约束、筛选与提交校验纯函数。
 
 ## 后端地址配置
 

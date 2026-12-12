@@ -91,3 +91,16 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 | `RAG_PREFER_OPTIMIZED` | `false` | 是否默认优先复用 `data/optimized/` 中已优化的 Markdown（CLI 参数 `--prefer-optimized` / `--no-prefer-optimized` 优先级更高）。 |
 
 完整模型响应通过检查后，会同步保存 UTF-8 Markdown 文件至 `data/optimized/<条款文件名>.md`；`.md` 条款则直接保存其原文副本；不再保留 PDF 解析中间 JSON。保存采用临时文件替换，避免留下半写入文件。截断、空响应或模型调用失败时不会覆盖本地的成功结果。日志记录输入字符数、输出预算、模型 token 用量、完成原因和 Markdown 保存路径。
+
+---
+
+# 演示账号数据导出
+
+`export_demo_seed.py` 用于将指定演示账号（默认 `test`）在库内的完整业务记录与 LangGraph 对话检查点导出为幂等初始化脚本 [`deploy/postgres/init/03-seed-demo-data.sql`](../../deploy/postgres/init/03-seed-demo-data.sql)，供新环境 `docker compose up` 时开箱即用：
+
+```bash
+cd agentService
+python scripts/export_demo_seed.py --username test
+```
+
+导出内容按外键顺序覆盖 `checkpoint_migrations`、`users`、`insurance_plans`、`insurance_plan_items`、`premium_quotes`、`orders`、`policies`、`claims`、`human_handoff_tickets`、`chat_threads` 以及该用户名下会话的 `checkpoints`、`checkpoint_blobs`、`checkpoint_writes`，并附带 `AsyncPostgresSaver` 建表 DDL 与 `users.id` 序列重置语句（所有写入均带 `ON CONFLICT DO NOTHING`）。

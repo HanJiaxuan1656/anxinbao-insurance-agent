@@ -155,6 +155,88 @@ def _merge_sse_additional_info(
         collected[key] = value
 
 
+class _AsciiToolPreambleFilter:
+    """拦截单次模型调用在 tool_call 前吐出的纯 ASCII/英文过渡语（如 "I'll check..."）。
+
+    仅在同一次调用（同一 message.id）的开头全为 ASCII 且未超出长度上限时暂存；
+    一旦后续出现 tool_call_chunks，立即丢弃该过渡语。一旦出现中文/非 ASCII 字符、
+    调用结束或超出上限，立即原样放行，不影响正常中文流式体验。
+    """
+
+    _MAX_BUFFER_CHARS = 160
+
+    def __init__(self) -> None:
+        self._buffers: dict[str, str] = {}
+        self._flushed_runs: set[str] = set()
+        self._suppressed_runs: set[str] = set()
+
+    @staticmethod
+    def _run_key(message: AIMessageChunk) -> str | None:
+        run_id = getattr(message, "id", None)
+        return run_id.strip() if isinstance(run_id, str) and run_id.strip() else None
+
+    @staticmethod
+    def _is_ascii_only(text: str) -> bool:
+        return all(ord(ch) < 128 for ch in text)
+
+    @staticmethod
+    def _is_finished(message: AIMessageChunk) -> bool:
+        if getattr(message, "chunk_position", None) == "last":
+            return True
+        metadata = getattr(message, "response_metadata", None) or {}
+        return bool(metadata.get("finish_reason") or metadata.get("done_reason"))
+
+    def feed(self, message: AIMessageChunk) -> str:
+        run_id = self._run_key(message)
+        has_tool_call = bool(
+            getattr(message, "tool_call_chunks", None)
+            or getattr(message, "tool_calls", None)
+        )
+        if has_tool_call:
+            if run_id is not None:
+                self._buffers.pop(run_id, None)
+                self._flushed_runs.discard(run_id)
+                self._suppressed_runs.add(run_id)
+            else:
+                self._buffers.pop("__anon__", None)
+            return ""
+
+        if run_id is not None and run_id in self._suppressed_runs:
+            return ""
+
+        text = message.text
+        if run_id is not None and run_id in self._flushed_runs:
+            return text
+
+        key = run_id or "__anon__"
+        if not text:
+            if key in self._buffers and self._is_finished(message):
+                flushed = self._buffers.pop(key)
+                if run_id is not None:
+                    self._flushed_runs.add(run_id)
+                return flushed
+            return ""
+
+        combined = self._buffers.get(key, "") + text
+        if (
+            not self._is_ascii_only(combined)
+            or len(combined) > self._MAX_BUFFER_CHARS
+            or self._is_finished(message)
+        ):
+            self._buffers.pop(key, None)
+            if run_id is not None:
+                self._flushed_runs.add(run_id)
+            return combined
+
+        self._buffers[key] = combined
+        return ""
+
+    def drain(self) -> list[str]:
+        remaining = [item for item in self._buffers.values() if item]
+        self._buffers.clear()
+        return remaining
+
+
 class ChatService:
     """Own one request's run lock, but no session during model streaming."""
 
@@ -382,6 +464,7 @@ class ChatService:
                 subgraphs=True,
             )
             streamed_text = ""
+            preamble_filter = _AsciiToolPreambleFilter()
 
             async with aclosing(stream):
                 # subgraphs=True 时事件是 (namespace, mode, payload) 三元组
@@ -420,12 +503,14 @@ class ChatService:
                         continue
                     if not isinstance(message, AIMessageChunk):
                         continue
-                    if getattr(message, "tool_call_chunks", None):
-                        continue
-                    text = message.text
+                    text = preamble_filter.feed(message)
                     if text:
                         streamed_text += text
                         yield ServerSentEvent(data=text, event="message")
+
+            for leftover in preamble_filter.drain():
+                streamed_text += leftover
+                yield ServerSentEvent(data=leftover, event="message")
 
             # interrupt 时本轮没有新的可展示回答：先把中断交给前端，
             # 只在本轮确实生成过新 AIMessage 时才绑定引用，避免误绑到上一轮旧消息。

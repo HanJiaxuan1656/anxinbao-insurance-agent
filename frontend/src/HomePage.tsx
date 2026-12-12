@@ -1,4 +1,5 @@
 import {
+  AuditOutlined,
   CalculatorOutlined,
   CustomerServiceOutlined,
   LoginOutlined,
@@ -155,6 +156,14 @@ export function HomePage({
             <a href="#service">服务保障</a>
           </nav>
           <div className="site-actions">
+            <Button
+              className="site-workbench-btn"
+              type="text"
+              icon={<AuditOutlined />}
+              onClick={() => onNavigate?.('/agent/tickets')}
+            >
+              客服工作台
+            </Button>
             {session ? (
               <>
                 <span className="user-name">{session.user.displayName || session.user.username}</span>
@@ -259,7 +268,18 @@ export function HomePage({
         </section>
       </main>
 
-      <footer className="site-footer">保险产品信息仅供参考，具体保障责任以保险合同和实际投保页面为准。</footer>
+      <footer className="site-footer">
+        保险产品信息仅供参考，具体保障责任以保险合同和实际投保页面为准。
+        <a
+          href="/agent/tickets"
+          onClick={(event) => {
+            event.preventDefault();
+            onNavigate?.('/agent/tickets');
+          }}
+        >
+          进入客服与理赔工作台
+        </a>
+      </footer>
 
       <AuthModal
         open={authOpen}

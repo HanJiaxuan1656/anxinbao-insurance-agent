@@ -13,6 +13,7 @@ import {
 } from 'antd';
 import type { TableProps } from 'antd';
 import {
+  ArrowLeftOutlined,
   AuditOutlined,
   CustomerServiceOutlined,
   ReloadOutlined,
@@ -56,6 +57,9 @@ import type {
 
 const { Text } = Typography;
 
+const DEFAULT_AGENT_TICKET_KEY =
+  import.meta.env.VITE_AGENT_TICKET_KEY || 'hm-insurance-agent-key-change-me';
+
 type WorkbenchTab = 'tickets' | 'claims';
 type TicketStatusFilter = AgentTicketStatus | 'all';
 type ClaimStatusFilter = ClaimStatus | 'all';
@@ -78,11 +82,15 @@ function gateErrorMessage(reason: unknown, fallback: string): { isGate: boolean;
 
 interface AgentTicketPageProps {
   initialTab?: WorkbenchTab;
+  onBackHome?: () => void;
 }
 
-export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps) {
+export function AgentTicketPage({
+  initialTab = 'tickets',
+  onBackHome,
+}: AgentTicketPageProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(initialTab);
-  const [keyInput, setKeyInput] = useState('');
+  const [keyInput, setKeyInput] = useState(DEFAULT_AGENT_TICKET_KEY);
   const [agentKey, setAgentKey] = useState(() => readAgentKey());
   const [gateError, setGateError] = useState<string | null>(null);
 
@@ -313,7 +321,7 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
         setTicketPage(1);
         setTicketsLoaded(true);
       }
-      setKeyInput('');
+      setKeyInput(trimmed);
     } catch (reason) {
       if (
         (reason instanceof DOMException && reason.name === 'AbortError') ||
@@ -582,22 +590,29 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
             <h1>安心保 · 客服与理赔工作台</h1>
             <p>独立密钥访问 · 人工服务工单处理与理赔案件审核</p>
           </div>
-          {agentKey ? (
-            <Space>
-              <Button
-                icon={<ReloadOutlined />}
-                loading={currentLoading}
-                onClick={() =>
-                  void (activeTab === 'claims'
-                    ? refreshClaims(agentKey)
-                    : refreshTickets(agentKey))
-                }
-              >
-                刷新
+          <Space>
+            {onBackHome ? (
+              <Button icon={<ArrowLeftOutlined />} onClick={onBackHome}>
+                返回商城
               </Button>
-              <Button onClick={leaveWorkbench}>退出工作台</Button>
-            </Space>
-          ) : null}
+            ) : null}
+            {agentKey ? (
+              <>
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={currentLoading}
+                  onClick={() =>
+                    void (activeTab === 'claims'
+                      ? refreshClaims(agentKey)
+                      : refreshTickets(agentKey))
+                  }
+                >
+                  刷新
+                </Button>
+                <Button onClick={leaveWorkbench}>退出工作台</Button>
+              </>
+            ) : null}
+          </Space>
         </div>
 
         {!agentKey ? (
@@ -627,7 +642,7 @@ export function AgentTicketPage({ initialTab = 'tickets' }: AgentTicketPageProps
                 进入工作台
               </Button>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                密钥仅保存在当前标签页（sessionStorage），关闭标签页即失效。
+                已预填默认演示密钥（对应根目录 .env 默认值）；若服务端自定义了 AGENT_TICKET_KEY 请手动替换。密钥仅保存在当前标签页（sessionStorage），关闭标签页即失效。
               </Text>
             </div>
           </Card>

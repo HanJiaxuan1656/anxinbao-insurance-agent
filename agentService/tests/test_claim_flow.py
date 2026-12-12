@@ -493,6 +493,45 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["pending_claim"]["policy_id"], str(policy_id))
         self.assertEqual(output["pending_claim"]["description"], "门急诊意外受伤治疗")
 
+    async def test_handle_claim_strips_english_preamble_from_tool_call_message(self):
+        class PreambleModel:
+            def bind_tools(self, tools):
+                return self
+
+            async def astream(self, messages):
+                yield AIMessageChunk(content="I'll check your policies now")
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "list_my_policies",
+                            "args": "{}",
+                            "id": "tc-policies",
+                            "index": 0,
+                        }
+                    ],
+                )
+
+        with patch.object(claim_agent, "build_chat_model", return_value=PreambleModel()):
+            agent = claim_agent.ClaimAgent()
+
+        result = await agent.handle_claim({"messages": [HumanMessage(content="查我的保单")]})
+        msg = result["messages"][0]
+        self.assertTrue(msg.tool_calls)
+        self.assertEqual(msg.content, "")
+
+        cleaned = claim_agent._claim_dialogue_messages(
+            [
+                HumanMessage(content="查我的保单"),
+                AIMessage(
+                    content="I'll check your policies now",
+                    tool_calls=[{"name": "list_my_policies", "args": {}, "id": "tc-1"}],
+                ),
+                ToolMessage(content="[]", tool_call_id="tc-1", name="list_my_policies"),
+            ]
+        )
+        self.assertEqual(cleaned[1].content, "")
+
 
 class AgentClaimApiTests(unittest.TestCase):
     """独立理赔审核工作台接口与对话幂等落库的离线测试。"""

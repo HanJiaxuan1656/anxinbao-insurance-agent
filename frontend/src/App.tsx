@@ -102,11 +102,14 @@ export default function App() {
     </div>
   );
 
-  // 独立工作台：仅凭 URL 进入，商城页不放置任何入口，也不依赖登录态。
+  // 独立工作台：使用 X-Agent-Key 访问，首页提供直达入口，不依赖用户登录态。
   if (path === '/agent/tickets' || path === '/agent/claims') {
     return (
       <Suspense fallback={pageFallback}>
-        <AgentTicketPage initialTab={path === '/agent/claims' ? 'claims' : 'tickets'} />
+        <AgentTicketPage
+          initialTab={path === '/agent/claims' ? 'claims' : 'tickets'}
+          onBackHome={() => navigate('/')}
+        />
       </Suspense>
     );
   }

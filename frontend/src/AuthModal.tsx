@@ -1,9 +1,12 @@
 import { LockOutlined, MailOutlined, SmileOutlined, UserOutlined } from '@ant-design/icons';
 import { Alert, Form, Input, Modal, Segmented } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { login, register } from './api';
 import type { AuthSession } from './types';
+
+const DEMO_ACCOUNT = import.meta.env.VITE_DEMO_ACCOUNT || 'test';
+const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || 'test123';
 
 interface AuthModalProps {
   open: boolean;
@@ -33,6 +36,18 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
   const [loginForm] = Form.useForm<LoginFormValues>();
   const [registerForm] = Form.useForm<RegisterFormValues>();
 
+  useEffect(() => {
+    if (!open || mode !== 'login') return;
+    const currentAccount = loginForm.getFieldValue('account');
+    const currentPassword = loginForm.getFieldValue('password');
+    if (!currentAccount && !currentPassword) {
+      loginForm.setFieldsValue({
+        account: DEMO_ACCOUNT,
+        password: DEMO_PASSWORD,
+      });
+    }
+  }, [loginForm, mode, open]);
+
   function switchMode(nextMode: AuthMode) {
     setMode(nextMode);
     setError(null);
@@ -52,7 +67,7 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
         account: values.account.trim(),
         password: values.password,
       });
-      loginForm.resetFields(['password']);
+      loginForm.resetFields();
       onSuccess(session);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '登录失败，请稍后重试');
@@ -117,6 +132,7 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
         <Form<LoginFormValues>
           form={loginForm}
           layout="vertical"
+          initialValues={{ account: DEMO_ACCOUNT, password: DEMO_PASSWORD }}
           onFinish={(values) => void submitLogin(values)}
           requiredMark={false}
         >
@@ -147,6 +163,9 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
           <button className="auth-submit" type="submit" disabled={submitting}>
             {submitting ? '登录中...' : '登录'}
           </button>
+          <p className="auth-demo-hint">
+            已自动填入演示账号（<code>{DEMO_ACCOUNT}</code> / <code>{DEMO_PASSWORD}</code>），可直接登录查看完整聊天、保单、理赔与工单示例，也可切到「新用户注册」自建账号。
+          </p>
         </Form>
       ) : (
         <Form<RegisterFormValues>

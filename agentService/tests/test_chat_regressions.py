@@ -367,6 +367,65 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.event for event in result], ["message", "done"])
         self.assertEqual(result[0].data, "你好\n世界")
 
+    async def test_ascii_tool_preamble_is_dropped_while_normal_ascii_prefix_flushes(self):
+        async def stream_with_preamble(*args, **kwargs):
+            self.model.calls += 1
+            # 同一 run_id 在 tool_call_chunks 前先吐出英文过渡语，必须整段丢弃
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--tool", content="I'll check "), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--tool", content="your policies now"), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessageChunk(
+                        id="lc_run--tool",
+                        content="",
+                        tool_call_chunks=[{"name": "list_my_policies", "args": "{}", "id": "tc-1", "index": 0}],
+                    ),
+                    {"langgraph_node": "claim"},
+                ),
+            )
+            # 下一轮真正回复里以保单号等 ASCII 开头再接中文时，必须完整保留
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--ans", content="POL-2026"), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--ans", content=" 是您的有效保单"), {"langgraph_node": "claim"}),
+            )
+
+        self.model.astream = stream_with_preamble
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["message", "done"])
+        self.assertEqual(result[0].data, "POL-2026 是您的有效保单")
+
+    async def test_pure_ascii_reply_without_tool_call_flushes_at_end(self):
+        async def pure_ascii_stream(*args, **kwargs):
+            self.model.calls += 1
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--plain", content="OK"), {"langgraph_node": "chitchat"}),
+            )
+
+        self.model.astream = pure_ascii_stream
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["message", "done"])
+        self.assertEqual(result[0].data, "OK")
+
     async def test_disconnect_after_custom_event_persists_additional_info_in_finally(self):
         self.model.emit_custom = True
         events = await self.service.prepare_chat(7, self.request)
@@ -590,6 +649,31 @@ class _MultiClauseFakeChatModel(BaseChatModel):
 
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
         if messages and messages[-1].type == "human":
+            self._turn_index += 1
+            self._step_index = 0
+        steps = self._turns[self._turn_index]
+        reply = steps[self._step_index]
+        self._step_index += 1
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+class _TurnAwareFakeChatModel(_MultiClauseFakeChatModel):
+    """首轮带 profile 预加载 ToolMessage 时，仍按最新 HumanMessage 切换轮次。"""
+
+    _last_human_id: str | None = None
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        from langchain_core.messages import HumanMessage
+
+        latest_human = next(
+            (m for m in reversed(messages) if isinstance(m, HumanMessage)),
+            None,
+        )
+        human_key = getattr(latest_human, "id", None) or getattr(
+            latest_human, "content", None
+        )
+        if human_key != self._last_human_id:
+            self._last_human_id = human_key
             self._turn_index += 1
             self._step_index = 0
         steps = self._turns[self._turn_index]
@@ -917,30 +1001,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(dup_res.json()["code"], "NO_PENDING_INTERRUPT")
 
     def test_clause_query_plus_recommend_persists_sources_across_interrupt_reject_and_approve(self):
-        from langchain_core.messages import HumanMessage
         from app.agents import orchestrator
-
-        class _TurnAwareFakeChatModel(_MultiClauseFakeChatModel):
-            """首轮带 profile 预加载 ToolMessage 时，仍按最新 HumanMessage 切换轮次。"""
-
-            _last_human_id: str | None = None
-
-            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
-                latest_human = next(
-                    (m for m in reversed(messages) if isinstance(m, HumanMessage)),
-                    None,
-                )
-                human_key = getattr(latest_human, "id", None) or getattr(
-                    latest_human, "content", None
-                )
-                if human_key != self._last_human_id:
-                    self._last_human_id = human_key
-                    self._turn_index += 1
-                    self._step_index = 0
-                steps = self._turns[self._turn_index]
-                reply = steps[self._step_index]
-                self._step_index += 1
-                return ChatResult(generations=[ChatGeneration(message=reply)])
 
         turns = [
             [
@@ -1072,3 +1133,80 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             )
             self.assertEqual(after_res.status_code, 409)
             self.assertEqual(after_res.json()["code"], "NO_PENDING_INTERRUPT")
+
+    def test_retries_save_insurance_plan_when_model_claims_draft_without_tool_call(self):
+        from app.agents import orchestrator
+
+        turns = [
+            # 首轮：模型仅口头声称“并据此生成方案草稿提交确认...请在方案卡片确认”，漏调 save_insurance_plan
+            [
+                AIMessage(
+                    content="已按您的条件完成保费试算，并据此生成方案草稿提交确认。请在方案卡片确认，确认后保存。"
+                )
+            ],
+            # 图自动补推内部指令后：模型补调 save_insurance_plan 并产出有效中断
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "save_insurance_plan",
+                            "args": {
+                                "plan": {
+                                    "plan_name": "学生医疗意外组合",
+                                    "items": [
+                                        {
+                                            "product_id": 1,
+                                            "product_name": "产品A",
+                                            "category": "medical",
+                                        }
+                                    ],
+                                }
+                            },
+                            "id": "tc-retry-save",
+                        }
+                    ],
+                ),
+                AIMessage(content="已补齐方案草稿并提交确认，请在下方方案卡片中操作。"),
+            ],
+        ]
+        client = self._build_client(turns, model_cls=_TurnAwareFakeChatModel)
+
+        saved_plan_id = uuid4()
+        plan_service = SimpleNamespace(
+            find_personal_profile=AsyncMock(
+                return_value=SimpleNamespace(profiles=[], has_profile=False)
+            ),
+            validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
+            create_plan=AsyncMock(return_value=saved_plan_id),
+        )
+
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield SimpleNamespace()
+
+        with (
+            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
+            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+        ):
+            rec_res = client.post(
+                "/api/v1/chat",
+                json={"thread_id": str(self.thread_id), "message": "需要"},
+            )
+            self.assertEqual(rec_res.status_code, 200)
+            interrupt_payload = self._parse_sse_interrupt(rec_res.text)
+            draft_id = interrupt_payload["draft_id"]
+            self.assertEqual(interrupt_payload["plan"]["plan_name"], "学生医疗意外组合")
+
+            approve_res = client.post(
+                "/api/v1/chat",
+                json={
+                    "thread_id": str(self.thread_id),
+                    "decision": {"action": "approve", "draft_id": draft_id},
+                },
+            )
+            self.assertEqual(approve_res.status_code, 200)
+            self.assertIn(str(saved_plan_id), approve_res.text)
+            plan_service.create_plan.assert_awaited_once()

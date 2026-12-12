@@ -30,7 +30,15 @@ import {
   Tag,
   Tooltip,
 } from 'antd';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from 'react';
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
@@ -133,6 +141,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
   const [plansError, setPlansError] = useState<string | null>(null);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<ComponentRef<typeof Input.TextArea> | null>(null);
   const instantScrollRef = useRef(false);
   const activeThreadIdRef = useRef<string | null>(null);
   const loadingMessagesRef = useRef(false);
@@ -153,10 +162,20 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
 
+  const focusComposer = useCallback(() => {
+    composerRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const stopGeneration = useCallback(() => {
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
   }, []);
+
+  const handleStopGeneration = useCallback(() => {
+    stopGeneration();
+    setSending(false);
+    focusComposer();
+  }, [focusComposer, stopGeneration]);
 
   const abortAllRequests = useCallback(() => {
     stopGeneration();
@@ -338,6 +357,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
 
   const openThread = useCallback(async (threadId: string) => {
     if (activeThreadIdRef.current === threadId && !loadingMessagesRef.current) {
+      focusComposer();
       return;
     }
     stopGeneration();
@@ -350,8 +370,9 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     activeThreadIdRef.current = threadId;
     setActiveThreadId(threadId);
     setMessages([]);
+    focusComposer();
     await loadMessages(threadId);
-  }, [loadMessages, stopGeneration]);
+  }, [focusComposer, loadMessages, stopGeneration]);
 
   const createThread = useCallback(async () => {
     const thread = await createChatThread(accessToken);
@@ -375,6 +396,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     setRejectReasonOpen(false);
     setRejectReason('');
     setSelectedSource(null);
+    focusComposer();
     try {
       await createThread();
     } catch (reason) {
@@ -536,6 +558,9 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
   }, [onSessionExpired, planIdsKey, accessToken]);
 
   async function sendMessage(overrideContent?: string) {
+    if (overrideContent === undefined) {
+      focusComposer();
+    }
     const content = (overrideContent ?? input).trim();
     if (!content || sending || loadingMessagesRef.current) return;
     historyAbortRef.current?.abort();
@@ -649,6 +674,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     setPendingInterrupt(null);
     setSending(true);
     setError(null);
+    focusComposer();
     const controller = new AbortController();
     chatAbortRef.current = controller;
     setMessages((current) => [
@@ -879,11 +905,13 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
             <div ref={bottomRef} />
           </div>
           <div className="chat-composer">
+            {/* 不在发送或加载时禁用输入框，避免浏览器强制失焦导致用户无法连续提问 */}
             <Input.TextArea
+              ref={composerRef}
               value={input}
+              autoFocus
               autoSize={{ minRows: 1, maxRows: 4 }}
               placeholder="描述你的保险需求，例如：30岁，有医保，预算每年3000元，想配置医疗险和重疾险"
-              disabled={sending || loadingMessages}
               onChange={(event) => setInput(event.target.value)}
               onPressEnter={(event) => {
                 if (!event.shiftKey) {
@@ -893,7 +921,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
               }}
             />
             {sending ? (
-              <Button danger icon={<StopOutlined />} onClick={stopGeneration}>
+              <Button danger icon={<StopOutlined />} onClick={handleStopGeneration}>
                 停止
               </Button>
             ) : (

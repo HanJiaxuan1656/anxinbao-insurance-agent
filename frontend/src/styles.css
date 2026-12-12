@@ -472,6 +472,16 @@ a {
   text-align: center;
 }
 
+.site-footer a {
+  color: #087f73;
+  margin-left: 12px;
+  text-decoration: none;
+}
+
+.site-footer a:hover {
+  text-decoration: underline;
+}
+
 .auth-modal__header {
   margin: 6px 0 20px;
   text-align: center;
@@ -517,6 +527,22 @@ a {
 .auth-submit:disabled {
   cursor: wait;
   opacity: 0.65;
+}
+
+.auth-demo-hint {
+  color: #6b7c7f;
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 12px 0 0;
+  text-align: center;
+}
+
+.auth-demo-hint code {
+  background: #edf5f4;
+  border-radius: 4px;
+  color: #087f73;
+  font-size: 12px;
+  padding: 1px 5px;
 }
 
 .product-detail p {

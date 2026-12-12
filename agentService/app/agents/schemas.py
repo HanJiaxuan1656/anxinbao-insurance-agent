@@ -67,6 +67,8 @@ class InsuranceAgentState(MessagesState):
     # 拒绝方案后的重做计数：None 表示普通轮次；整数表示已重试次数。
     # 仅用于兜底"模型只说要重做却不调用工具"的情况，由 route 节点清零。
     retry_after_reject: NotRequired[int | None]
+    # 普通推荐轮次里模型声称已出方案草稿/卡片却未调用 save_insurance_plan 时的补调计数。
+    retry_unissued_plan_count: NotRequired[int | None]
     # 转人工工单草稿：由转人工子图收集、父图校验签发 draft_id 后交由确认节点消费。
     pending_handoff: NotRequired[dict[str, Any] | None]
     pending_handoff_draft_id: NotRequired[str | None]

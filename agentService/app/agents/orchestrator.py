@@ -1,4 +1,5 @@
 from contextlib import AsyncExitStack
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -46,6 +47,65 @@ from app.modules.policy.service import PolicyNotFoundError
 # 拒绝方案后，模型可能只回一句"我要重新推荐"却不调用工具；
 # 最多补推两次明确指令，超过上限就结束，避免无限循环。
 MAX_REJECT_RETRY = 2
+# 普通推荐轮次中，模型嘴上声称"已生成方案草稿/请在方案卡片确认"却漏调 save_insurance_plan 时，
+# 补推一次工具调用，避免前端无卡片可点。
+MAX_UNISSUED_PLAN_RETRY = 1
+
+_UNISSUED_PLAN_CLAUSE_SPLIT_RE = re.compile(r"[。\n！？?!；;]+")
+_UNISSUED_PLAN_EXCLUSION_PATTERNS = (
+    re.compile(
+        r"(?:暂不|未|没有|取消)[^\n。！？?!]{0,10}(?:生成|提交|保存)?[^\n。！？?!]{0,8}方案草稿"
+    ),
+    re.compile(r"(?:是否|能否|需要我|要我|要不要)[^\n。！？?!]*?(?:生成|整理)[^\n。！？?!]*?方案"),
+    re.compile(r"(?:保存方案失败|方案草稿核对失败|校验未通过)"),
+)
+_UNISSUED_PLAN_CLAIM_PATTERNS = (
+    re.compile(
+        r"(?:已(?:经|为您|按)?|现已|并据此|据此)[^\n。！？?!]*?(?:生成|提交)[^\n。！？?!]*?方案草稿"
+    ),
+    re.compile(r"方案草稿(?:已|已经)(?:生成|提交|发送)"),
+    re.compile(
+        r"(?:请在|请于|在下方)[^\n。！？?!]*?(?:方案卡片|确认卡片|确认卡)[^\n。！？?!]*?确认"
+    ),
+    re.compile(
+        r"(?:已|已经|现已)[^\n。！？?!]*?(?:弹出|展示|提交)[^\n。！？?!]*?(?:方案卡片|确认卡片|确认卡|草稿提交确认)"
+    ),
+)
+
+
+def _latest_turn_ai_text(state: InsuranceAgentState) -> str:
+    """提取本轮最后一条可展示 AI 文本，仅在最新真实用户消息之后查找。"""
+    messages = state.get("messages") or []
+    start_idx = 0
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(
+            "internal_instruction"
+        ):
+            start_idx = idx + 1
+            break
+
+    for msg in reversed(messages[start_idx:]):
+        if isinstance(msg, AIMessage) and not msg.tool_calls and msg.text:
+            return msg.text
+    return ""
+
+
+def _claims_unissued_plan_draft(state: InsuranceAgentState) -> bool:
+    """判断助手是否声称已生成方案草稿或请用户在方案卡片确认，但状态里并无草稿。"""
+    text = _latest_turn_ai_text(state).strip()
+    if not text:
+        return False
+
+    for raw_clause in _UNISSUED_PLAN_CLAUSE_SPLIT_RE.split(text):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        if any(pattern.search(clause) for pattern in _UNISSUED_PLAN_EXCLUSION_PATTERNS):
+            continue
+        if any(pattern.search(clause) for pattern in _UNISSUED_PLAN_CLAIM_PATTERNS):
+            return True
+    return False
 
 
 def _internal_instruction_message(content: str) -> HumanMessage:
@@ -85,6 +145,7 @@ async def route_node(
                 "pending_plan": None,
                 "pending_draft_id": None,
                 "retry_after_reject": None,
+                "retry_unissued_plan_count": None,
                 "pending_handoff": None,
                 "pending_handoff_draft_id": None,
                 "retry_handoff_count": None,
@@ -103,6 +164,7 @@ async def route_node(
             "pending_plan": None,
             "pending_draft_id": None,
             "retry_after_reject": None,
+            "retry_unissued_plan_count": None,
             "pending_handoff": None,
             "pending_handoff_draft_id": None,
             "retry_handoff_count": None,
@@ -153,6 +215,7 @@ async def validate_plan_node(
                 update={
                     **cleared,
                     "retry_after_reject": count + 1,
+                    "retry_unissued_plan_count": None,
                     "messages": [
                         _internal_instruction_message(
                             f"刚才生成的方案草稿校验未通过（{error}）。"
@@ -167,6 +230,7 @@ async def validate_plan_node(
             update={
                 **cleared,
                 "retry_after_reject": None,
+                "retry_unissued_plan_count": None,
                 "messages": [
                     AIMessage(
                         f"方案草稿核对失败：{error}。请告诉我您的需求，我为您重新推荐。"
@@ -179,6 +243,7 @@ async def validate_plan_node(
     return {
         "pending_plan": validated_plan.model_dump(mode="json"),
         "pending_draft_id": str(uuid4()),
+        "retry_unissued_plan_count": None,
     }
 
 
@@ -219,6 +284,7 @@ async def confirm_plan_node(
         return {
             **cleared,
             "retry_after_reject": None,
+            "retry_unissued_plan_count": None,
             "messages": [AIMessage("已取消本次方案草稿，未保存。")],
         }
 
@@ -229,7 +295,11 @@ async def confirm_plan_node(
         # 顺势用一句话复述计划而不发起工具调用，ReAct 随即结束，方案丢失。
         # resume 时 ChatService 已把带原因的 HumanMessage 写入历史，足够驱动重做。
         return Command(
-            update={**cleared, "retry_after_reject": 0},
+            update={
+                **cleared,
+                "retry_after_reject": 0,
+                "retry_unissued_plan_count": None,
+            },
             goto="recommendation_plan",
         )
 
@@ -248,6 +318,7 @@ async def confirm_plan_node(
                 update={
                     **cleared,
                     "retry_after_reject": count + 1,
+                    "retry_unissued_plan_count": None,
                     "messages": [
                         _internal_instruction_message(
                             f"刚才确认的方案校验未通过（{error}）。"
@@ -261,6 +332,7 @@ async def confirm_plan_node(
         return {
             **cleared,
             "retry_after_reject": None,
+            "retry_unissued_plan_count": None,
             "messages": [
                 AIMessage(f"保存方案失败：{error}。请告诉我您的需求，我为您重新推荐。")
             ],
@@ -269,22 +341,41 @@ async def confirm_plan_node(
     return {
         **cleared,
         "retry_after_reject": None,
+        "retry_unissued_plan_count": None,
         "messages": [AIMessage(f"保险方案保存成功，方案编号：{plan_id}")],
     }
 
 
-# 2.1 重做兜底节点：拒绝后模型若只说不做，补一条明确指令逼其调用工具。
+# 2.1 推荐草稿缺失兜底：拒绝重做，或模型口头声称已出方案草稿/卡片却未调用工具时补推调用。
 async def retry_recommendation_node(state: InsuranceAgentState) -> Command:
-    """拒绝方案后的重做轮次里，模型没生成新草稿时再次驱动它调用工具。"""
-    count = state.get("retry_after_reject", 0) or 0
+    """推荐草稿缺失时驱动模型补调 save_insurance_plan，避免只有文字没有确认卡。"""
+    if state.get("retry_after_reject") is not None:
+        count = state.get("retry_after_reject", 0) or 0
+        return Command(
+            update={
+                "retry_after_reject": count + 1,
+                "messages": [
+                    _internal_instruction_message(
+                        "请实际调用 query_candidate_products 查询候选产品，"
+                        "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
+                        "不要只用文字说明你准备怎么做。"
+                    )
+                ],
+            },
+            goto="recommendation_plan",
+        )
+
+    unissued_count = state.get("retry_unissued_plan_count", 0) or 0
     return Command(
         update={
-            "retry_after_reject": count + 1,
+            "retry_unissued_plan_count": unissued_count + 1,
             "messages": [
                 _internal_instruction_message(
-                    "请实际调用 query_candidate_products 查询候选产品，"
-                    "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
-                    "不要只用文字说明你准备怎么做。"
+                    "你刚才在回复中声称已生成方案草稿或请用户在方案卡片确认，"
+                    "但尚未实际调用 save_insurance_plan，前端没有收到确认卡片。"
+                    "请立即使用本轮已查询并试算的真实 product_id、product_name、category 和试算保费，"
+                    "调用 save_insurance_plan 提交方案草稿（若尚缺候选产品信息则先调用 query_candidate_products）；"
+                    "若用户尚在咨询而非确认生成方案，请直接向用户追问确认，不要再写“已生成方案草稿”或“请在方案卡片确认”。"
                 )
             ],
         },
@@ -293,13 +384,16 @@ async def retry_recommendation_node(state: InsuranceAgentState) -> Command:
 
 
 def route_after_recommendation(state: InsuranceAgentState) -> str:
-    """推荐子图跑完后的去向：有草稿先核验再去确认，重做轮次补推，否则结束。"""
+    """推荐子图跑完后的去向：有草稿先核验再去确认，重做或漏调工具时补推，否则结束。"""
     if state.get("pending_plan"):
         return "validate_plan"
     if state.get("retry_after_reject") is not None:
         count = state.get("retry_after_reject", 0) or 0
         if count < MAX_REJECT_RETRY:
             return "retry_recommendation"
+    unissued_count = state.get("retry_unissued_plan_count", 0) or 0
+    if unissued_count < MAX_UNISSUED_PLAN_RETRY and _claims_unissued_plan_draft(state):
+        return "retry_recommendation"
     return END
 
 

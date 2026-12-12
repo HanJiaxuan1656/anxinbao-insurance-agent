@@ -206,6 +206,98 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         retry_cmd = await orchestrator.retry_recommendation_node({"retry_after_reject": 0})
         self.assertTrue(retry_cmd.update["messages"][0].additional_kwargs.get("internal_instruction"))
+        self.assertEqual(retry_cmd.update["retry_after_reject"], 1)
+
+    async def test_unissued_plan_draft_detection_and_retry_routing(self):
+        from langgraph.graph import END
+
+        # 误报“已生成方案草稿/请在方案卡片确认”但没有 pending_plan 时触发补调
+        false_claim = (
+            "已按您的条件（23岁、有社保、1-4类职业）完成保费试算，并据此生成方案草稿提交确认。\n"
+            "合计约 281.67元/年。请在方案卡片确认，确认后保存。"
+        )
+        self.assertEqual(
+            orchestrator.route_after_recommendation(
+                {
+                    "pending_plan": None,
+                    "retry_after_reject": None,
+                    "retry_unissued_plan_count": None,
+                    "messages": [
+                        HumanMessage(content="需要"),
+                        AIMessage(content=false_claim),
+                    ],
+                }
+            ),
+            "retry_recommendation",
+        )
+
+        # 超过 MAX_UNISSUED_PLAN_RETRY 后停止重试，避免死循环
+        self.assertEqual(
+            orchestrator.route_after_recommendation(
+                {
+                    "pending_plan": None,
+                    "retry_after_reject": None,
+                    "retry_unissued_plan_count": orchestrator.MAX_UNISSUED_PLAN_RETRY,
+                    "messages": [
+                        HumanMessage(content="需要"),
+                        AIMessage(content=false_claim),
+                    ],
+                }
+            ),
+            END,
+        )
+
+        # 正常追问、提供方案建议、或明确暂不生成/报错时不误触发
+        for normal_text in (
+            "需要我把这款产品和其他搭配整理成一份方案供你确认保存吗？",
+            "如果您确定这几款，我可以为您生成方案草稿，是否需要？",
+            "已取消本次方案草稿，未保存。",
+            "方案草稿核对失败：产品已下架。",
+        ):
+            self.assertEqual(
+                orchestrator.route_after_recommendation(
+                    {
+                        "pending_plan": None,
+                        "retry_after_reject": None,
+                        "retry_unissued_plan_count": None,
+                        "messages": [
+                            HumanMessage(content="看看医疗险"),
+                            AIMessage(content=normal_text),
+                        ],
+                    }
+                ),
+                END,
+                msg=f"不应误触发重试: {normal_text}",
+            )
+
+        # 仅查看当前轮次（最新真实用户消息之后）的 AI 回复，不被旧轮次误导
+        self.assertEqual(
+            orchestrator.route_after_recommendation(
+                {
+                    "pending_plan": None,
+                    "retry_after_reject": None,
+                    "retry_unissued_plan_count": None,
+                    "messages": [
+                        HumanMessage(content="生成方案"),
+                        AIMessage(content=false_claim),
+                        HumanMessage(content="还是先再聊聊"),
+                        AIMessage(content="好的，您还有哪些疑问？"),
+                    ],
+                }
+            ),
+            END,
+        )
+
+        unissued_cmd = await orchestrator.retry_recommendation_node(
+            {"retry_after_reject": None, "retry_unissued_plan_count": None}
+        )
+        self.assertEqual(unissued_cmd.goto, "recommendation_plan")
+        self.assertEqual(unissued_cmd.update["retry_unissued_plan_count"], 1)
+        self.assertNotIn("retry_after_reject", unissued_cmd.update)
+        self.assertIn("save_insurance_plan", unissued_cmd.update["messages"][0].content)
+        self.assertTrue(
+            unissued_cmd.update["messages"][0].additional_kwargs.get("internal_instruction")
+        )
 
 
 if __name__ == "__main__":

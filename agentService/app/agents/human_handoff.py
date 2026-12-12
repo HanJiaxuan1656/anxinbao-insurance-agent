@@ -40,6 +40,7 @@ SYSTEM_PROMPT = f"""
 - preferred_time：方便回电时间。
 
 工作要求：
+0. 全程必须使用简体中文回复，严禁输出英文句子或英文过渡语；调用任意工具（如 find_personal_profile、save_handoff_draft）前直接发起调用，不要先输出任何过渡性文字。
 1. 充分结合之前的对话内容自动归纳 category，并以用户第一人称口吻转述 reason，不要让用户重复复述前面已经聊过的问题；禁止写成「用户反映…」「该客户…」「咨询者表示…」这类第三人称归纳，用户原话本身是第一人称时直接摘录即可。
 2. 如需参考用户已有画像里的姓名信息，可调用 find_personal_profile，但电话与问题仍须来自用户真实表达。
 3. 严禁编造、猜测或使用占位值（如“未知”“先生/女士”“13800000000”“暂无”）填充姓名或电话。
@@ -110,7 +111,7 @@ def _handoff_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]
                     if call_id:
                         allowed_call_ids.add(str(call_id))
                 cleaned.append(
-                    AIMessage(content=message.text, tool_calls=valid_calls)
+                    AIMessage(content="", tool_calls=valid_calls)
                 )
             elif message.text:
                 cleaned.append(message)
@@ -158,7 +159,7 @@ class HumanHandoffAgent:
             )
         else:
             tool_calls = list(getattr(merged, "tool_calls", None) or [])
-            text = merged.text
+            text = "" if tool_calls else merged.text
             if not text and not tool_calls:
                 text = "请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。"
             response = AIMessage(
