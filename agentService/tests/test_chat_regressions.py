@@ -426,6 +426,80 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.event for event in result], ["message", "done"])
         self.assertEqual(result[0].data, "OK")
 
+    async def test_chinese_tool_preamble_before_tool_call_is_dropped_while_normal_reply_streams(self):
+        async def stream_with_zh_preamble(*args, **kwargs):
+            self.model.calls += 1
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--zh-tool", content="我先"), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--zh-tool", content="查询一下您名下可用于理赔的保单"), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessageChunk(
+                        id="lc_run--zh-tool",
+                        content="",
+                        tool_call_chunks=[{"name": "list_my_policies", "args": "{}", "id": "tc-1", "index": 0}],
+                    ),
+                    {"langgraph_node": "claim"},
+                ),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--zh-ans", content="您可以"), {"langgraph_node": "claim"}),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--zh-ans", content="为该保单报案。"), {"langgraph_node": "claim"}),
+            )
+
+        self.model.astream = stream_with_zh_preamble
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([event.event for event in result], ["message", "message", "done"])
+        self.assertEqual("".join(e.data for e in result if e.event == "message"), "您可以为该保单报案。")
+
+    async def test_flushed_text_before_tool_call_gets_paragraph_break_after_tool(self):
+        async def stream_with_mid_tool_call(*args, **kwargs):
+            self.model.calls += 1
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--part1", content="可以。当前保费已在您的预算范围内。"), {"langgraph_node": "recommendation_plan"}),
+            )
+            yield (
+                (),
+                "messages",
+                (
+                    AIMessageChunk(
+                        id="lc_run--part1",
+                        content="",
+                        tool_call_chunks=[{"name": "query_candidate_products", "args": "{}", "id": "tc-cand", "index": 0}],
+                    ),
+                    {"langgraph_node": "recommendation_plan"},
+                ),
+            )
+            yield (
+                (),
+                "messages",
+                (AIMessageChunk(id="lc_run--part2", content="以下是匹配的候选产品。"), {"langgraph_node": "recommendation_plan"}),
+            )
+
+        self.model.astream = stream_with_mid_tool_call
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        text = "".join(e.data for e in result if e.event == "message")
+        self.assertEqual(text, "可以。当前保费已在您的预算范围内。\n\n以下是匹配的候选产品。")
+
     async def test_disconnect_after_custom_event_persists_additional_info_in_finally(self):
         self.model.emit_custom = True
         events = await self.service.prepare_chat(7, self.request)

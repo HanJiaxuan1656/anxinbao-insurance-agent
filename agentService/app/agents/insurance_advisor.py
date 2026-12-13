@@ -67,5 +67,5 @@ def init_insurance_advisor(
         checkpointer=True,
         context_schema=InsuranceAgentContext,  # Context约束
     )
-    logger.info("保险顾问Agent初始化成功~✅️")
+    logger.info("保险顾问Agent初始化成功")
     return agent

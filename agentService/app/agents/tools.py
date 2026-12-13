@@ -1,8 +1,10 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import json
 import re
+import time
 import unicodedata
 from typing import Annotated, Any
 from langgraph.config import get_config, get_stream_writer
@@ -44,6 +46,64 @@ ProductName = Annotated[str, Field(min_length=1, max_length=200)]
 _PRODUCT_NAME_PUNCTUATION = re.compile(
     r"[\s()\[\]{}<>“”\"'·、,，.。:：;；!！?？\-_/\\|]+"
 )
+_PRODUCT_NAME_CACHE_TTL_SECONDS = 60.0
+_DEFAULT_SESSION_FACTORY = AsyncSessionFactory
+_DEFAULT_PRODUCT_SERVICE = ProductService
+
+
+@dataclass(frozen=True)
+class _ProductNameEntry:
+    """名称解析缓存条目，脱离 ORM Session 生命周期保存轻量字段。"""
+
+    id: int
+    name: str
+    clause_name: str
+    insurer: str
+    category: str
+    status: str
+
+
+_product_name_cache: tuple[float, tuple[_ProductNameEntry, ...]] | None = None
+
+
+def clear_product_name_cache() -> None:
+    """清空产品名称解析的进程内缓存，便于产品变更或测试隔离。"""
+    global _product_name_cache
+    _product_name_cache = None
+
+
+async def _load_active_products_for_resolution() -> list[Any]:
+    """读取在售产品用于名称解析；未替换依赖时复用短 TTL 内存缓存。"""
+    global _product_name_cache
+    use_cache = (
+        AsyncSessionFactory is _DEFAULT_SESSION_FACTORY
+        and ProductService is _DEFAULT_PRODUCT_SERVICE
+    )
+    now = time.monotonic()
+    if use_cache and _product_name_cache is not None:
+        cached_at, cached_entries = _product_name_cache
+        if now - cached_at < _PRODUCT_NAME_CACHE_TTL_SECONDS:
+            return list(cached_entries)
+
+    async with AsyncSessionFactory() as session:
+        products = await ProductService(session).list_products()
+
+    if not use_cache:
+        return list(products)
+
+    entries = tuple(
+        _ProductNameEntry(
+            id=int(product.id),
+            name=str(product.name),
+            clause_name=str(product.clause_name),
+            insurer=str(product.insurer),
+            category=str(product.category),
+            status=str(product.status),
+        )
+        for product in products
+    )
+    _product_name_cache = (now, entries)
+    return list(entries)
 
 
 def normalize_product_name(value: str) -> str:
@@ -134,8 +194,7 @@ async def resolve_product_by_name(
     if not needle:
         return {"matched": 0, "products": [], "message": "产品名称为空，无法解析。"}
 
-    async with AsyncSessionFactory() as session:
-        products = await ProductService(session).list_products()
+    products = await _load_active_products_for_resolution()
 
     scored: list[tuple[int, int, Any, str]] = []
     for product in products:
@@ -145,15 +204,19 @@ async def resolve_product_by_name(
             scored.append((match_rank, product.id, product, match_type))
     scored.sort(key=lambda item: (item[0], item[1]))
 
-    if not scored:
+    # 存在精确子串命中时，不再被有序子序列的模糊候选稀释成“多候选”
+    exact_hits = [item for item in scored if item[3] == "exact"]
+    effective_hits = exact_hits if exact_hits else scored
+
+    if not effective_hits:
         message = "未匹配到在售产品，请核对名称或向用户确认保险公司与产品全称。"
-    elif len(scored) == 1 and scored[0][3] == "exact":
+    elif len(effective_hits) == 1 and effective_hits[0][3] == "exact":
         message = "已唯一匹配到产品，请用返回的 product_id 调用 query_product_clause。"
     else:
         message = "匹配到多个或非精确候选，请先与用户确认具体产品再调用 query_product_clause。"
 
     return {
-        "matched": len(scored),
+        "matched": len(effective_hits),
         "products": [
             {
                 "product_id": product.id,
@@ -164,7 +227,7 @@ async def resolve_product_by_name(
                 "status": product.status,
                 "match_type": match_type,
             }
-            for _, _, product, match_type in scored[:limit]
+            for _, _, product, match_type in effective_hits[:limit]
         ],
         "message": message,
     }
@@ -519,7 +582,8 @@ def _validation_error_message(error: ValidationError) -> str:
 for _tool in (
     query_candidate_products, resolve_product_by_name,
     get_product_pricing_schema, calculate_premium_quote,
-    save_insurance_plan, save_handoff_draft,
+    save_insurance_plan, save_handoff_draft, save_claim_draft,
+    list_my_policies, list_my_claims,
     find_insurance_plan, find_personal_profile,
     delete_insurance_plan, query_product_clause,
 ):
@@ -527,3 +591,4 @@ for _tool in (
 
 save_insurance_plan.handle_tool_error = True
 save_handoff_draft.handle_tool_error = True
+save_claim_draft.handle_tool_error = True

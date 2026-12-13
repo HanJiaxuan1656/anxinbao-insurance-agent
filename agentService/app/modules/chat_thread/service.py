@@ -5,10 +5,10 @@ from app.modules.chat_thread.schemas import ChatThreadResponse
 
 from .repository import ChatThreadRepository
 from .models import ChatThread
-from uuid import UUID
 from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
-from langgraph.graph.state import CompiledStateGraph
 from uuid import UUID
+
+from langgraph.graph.state import CompiledStateGraph
 from langchain_core.messages import AIMessage, HumanMessage
 from app.infra.checkpointer import (
     delete_thread_atomically,
@@ -27,7 +27,7 @@ class ChatThreadService:
         self.repository = ChatThreadRepository(session)
         self.agent = agent
 
-    async def add(self, user_id: int , title: str):
+    async def add(self, user_id: int, title: str):
         # 用上下文管理，开启事务，运行完成，自动commit，出现异常，自动rollback
         async with self.session.begin():
             # 创建对象，对象 映射 到数据库 一条数据

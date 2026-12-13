@@ -34,7 +34,7 @@ async def init_checkpointer() -> AsyncPostgresSaver:
     # 2.创建checkpointer
     checkpointer = AsyncPostgresSaver(checkpoint_pool)
     await checkpointer.setup()
-    logger.info("Checkpointer初始化成功~✅️")
+    logger.info("Checkpointer初始化成功")
     return checkpointer
 
 

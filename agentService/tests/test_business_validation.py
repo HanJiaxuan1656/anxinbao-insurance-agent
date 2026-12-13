@@ -551,6 +551,69 @@ class ProductNameResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("修正", result.content)
         factory.assert_not_called()
 
+    async def test_exact_match_is_not_diluted_by_fuzzy_subsequence_candidates(self):
+        self.products.extend([
+            Product(
+                id=1, name="达尔文宝贝计划12号",
+                clause_name="信美相互星辰守护B款少儿重疾险条款.pdf",
+                category="critical_illness", insurer="信美人寿相互保险社", image_url=None,
+                description=None, highlights=None,
+                min_premium=None, max_premium=None, target_group=None, status="active",
+            ),
+            Product(
+                id=2, name="达尔文12号重大疾病保险",
+                clause_name="复星联合优选K重疾险(达尔文12号)条款.pdf",
+                category="critical_illness", insurer="复星联合健康保险", image_url=None,
+                description=None, highlights=None,
+                min_premium=None, max_premium=None, target_group=None, status="active",
+            ),
+        ])
+        payload = self._payload(await self._resolve("达尔文12号"))
+        self.assertEqual(payload["matched"], 1)
+        self.assertEqual(len(payload["products"]), 1)
+        self.assertEqual(payload["products"][0]["product_id"], 2)
+        self.assertEqual(payload["products"][0]["match_type"], "exact")
+        self.assertIn("唯一匹配", payload["message"])
+
+    async def test_product_name_cache_reuses_snapshot_until_cleared(self):
+        from app.agents import tools
+
+        tools.clear_product_name_cache()
+        self.addCleanup(tools.clear_product_name_cache)
+
+        list_mock = AsyncMock(return_value=self.products)
+        product_service = SimpleNamespace(list_products=list_mock)
+        fake_service_cls = lambda _session: product_service
+
+        @asynccontextmanager
+        async def session_factory():
+            yield FakeSession([])
+
+        with (
+            patch.object(tools, "AsyncSessionFactory", session_factory),
+            patch.object(tools, "_DEFAULT_SESSION_FACTORY", session_factory),
+            patch.object(tools, "ProductService", fake_service_cls),
+            patch.object(tools, "_DEFAULT_PRODUCT_SERVICE", fake_service_cls),
+        ):
+            first = self._payload(await resolve_product_by_name.ainvoke({
+                "type": "tool_call", "name": resolve_product_by_name.name,
+                "id": "cache-1", "args": {"name": "福满佳C款悦享版"},
+            }))
+            second = self._payload(await resolve_product_by_name.ainvoke({
+                "type": "tool_call", "name": resolve_product_by_name.name,
+                "id": "cache-2", "args": {"name": "尊享e生2026"},
+            }))
+            self.assertEqual(first["products"][0]["product_id"], 7)
+            self.assertEqual(second["products"][0]["product_id"], 6)
+            self.assertEqual(list_mock.await_count, 1)
+
+            tools.clear_product_name_cache()
+            await resolve_product_by_name.ainvoke({
+                "type": "tool_call", "name": resolve_product_by_name.name,
+                "id": "cache-3", "args": {"name": "福满佳C款悦享版"},
+            })
+            self.assertEqual(list_mock.await_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,7 +98,7 @@ class RAGPipeline:
             keep_separator="end",
         )
         logger.info(
-            "RAG Pipeline 初始化完成✅️",
+            "RAG Pipeline 初始化完成",
             prefer_optimized=self.prefer_optimized,
         )
 

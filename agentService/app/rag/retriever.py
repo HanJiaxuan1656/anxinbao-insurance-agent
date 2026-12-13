@@ -33,7 +33,7 @@ class ParentChunkRetriever:
         self.vector_store = vector_store
         self._schema_ready = bool(vector_store.fields and vector_store.search_params)
         self._schema_lock = asyncio.Lock()
-        logger.info("RAG Retriever 初始化完成✅️")
+        logger.info("RAG Retriever 初始化完成")
 
     async def _ensure_schema(self) -> bool:
         """Refresh an initially absent collection after the ingestion CLI creates it."""

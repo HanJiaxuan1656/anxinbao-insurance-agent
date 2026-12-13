@@ -124,7 +124,7 @@ async def route_node(
     *,
     router: IntentRouter | None = None,
 ) -> Command[Intent]:
-    """意图识别节点，后续再完善"""
+    """父图入口意图识别节点：先匹配规则寒暄，再路由至对应业务子图。"""
     active_router = router or IntentRouter()
     # 1.获取active_workflow，也就是上一轮会话的工作流
     previous_workflow = state.get("active_workflow", "")

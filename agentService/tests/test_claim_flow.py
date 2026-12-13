@@ -411,12 +411,40 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filtered[2].content, "我要办理住院理赔")
 
     def test_claim_prompt_and_tool_enforce_fresh_retrieval_and_uuid_policy_id(self):
-        from app.agents.tools import save_claim_draft
+        from app.agents.tools import (
+            list_my_claims,
+            list_my_policies,
+            save_claim_draft,
+        )
 
         self.assertIn("重新调用 query_product_clause", claim_agent.SYSTEM_PROMPT)
         self.assertIn("严禁输出任何 [ref-xxx] 标记", claim_agent.SYSTEM_PROMPT)
         self.assertIn("UUID 格式 id", claim_agent.SYSTEM_PROMPT)
         self.assertIn("UUID 格式 id", save_claim_draft.description or "")
+        self.assertTrue(callable(save_claim_draft.handle_validation_error))
+        self.assertTrue(save_claim_draft.handle_tool_error)
+        self.assertTrue(callable(list_my_policies.handle_validation_error))
+        self.assertTrue(callable(list_my_claims.handle_validation_error))
+
+    async def test_save_claim_draft_returns_friendly_validation_error_on_non_uuid(self):
+        from app.agents.tools import save_claim_draft
+
+        result = await save_claim_draft.ainvoke(
+            {
+                "type": "tool_call",
+                "name": save_claim_draft.name,
+                "id": "bad-claim-id",
+                "args": {
+                    "claim": {
+                        "policy_id": "POL-2026-0001",
+                        "description": "住院治疗",
+                    }
+                },
+            }
+        )
+        self.assertEqual(result.status, "error")
+        self.assertIn("工具参数无效，请修正后重试", result.content)
+        self.assertIn("policy_id", result.content)
 
     async def test_handle_claim_stops_after_max_tool_rounds(self):
         class FakeModel:
