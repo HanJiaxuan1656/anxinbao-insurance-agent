@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.agents.schemas import AdditionalInfo, InsuranceAgentContext
 from app.agents.tools import ClauseRefCounter
+from app.agents.workflows.plan_guardrails import draft_claim_prefix, pending_plan_clause
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
 from app.infra.checkpointer import extract_interrupts, resolve_pending_interrupts
@@ -476,6 +477,7 @@ class ChatService:
                 pre_snapshot = await self.agent.aget_state(config)
             baseline_count = len(pre_snapshot.values.get("messages", []))
 
+            wait_for_plan = False
             if request.decision is not None:
                 # 恢复中断：按中断类型写回对应的确认历史，保证刷新后与前端一致。
                 active_interrupts = pre_interrupts or extract_interrupts(pre_snapshot)
@@ -485,6 +487,8 @@ class ChatService:
                     else None
                 )
                 interrupt_type = _extract_interrupt_type(interrupt_value)
+                # 方案重做时模型可能多次回复，只有最终结果可以展示。
+                wait_for_plan = interrupt_type == "plan_confirm" and request.decision.get("action") == "reject"
                 decision_text = _decision_message_text(
                     interrupt_type, request.decision
                 )
@@ -513,11 +517,11 @@ class ChatService:
             )
             streamed_text = ""
             preamble_filter = _ToolPreambleFilter()
-            wait_for_plan = False
+            pending_clause = ""
 
             async with aclosing(stream):
                 # subgraphs=True 时事件是 (namespace, mode, payload) 三元组
-                async for _, mode, payload in stream:
+                async for namespace, mode, payload in stream:
                     if mode == "custom":
                         if isinstance(payload, dict) and payload.get("type") == "plan_draft_pending":
                             wait_for_plan = True
@@ -559,11 +563,27 @@ class ChatService:
                     if not isinstance(message, AIMessageChunk):
                         continue
                     text = preamble_filter.feed(message)
+                    is_advisor = (metadata or {}).get("langgraph_node") == "recommendation_plan" or (
+                        namespace and namespace[0].split(":", 1)[0] == "recommendation_plan"
+                    )
+                    if is_advisor and text:
+                        # 模型漏调工具时没有 plan_draft_pending 事件。先挡住未经核验的成功提示。
+                        text = pending_clause + text
+                        if draft_claim_prefix(text) is not None:
+                            wait_for_plan = True
+                            continue
+                        if pending_plan_clause(text):
+                            pending_clause = text
+                            continue
+                        pending_clause = ""
                     if text:
                         streamed_text += text
                         yield ServerSentEvent(data=text, event="message")
 
             if not wait_for_plan:
+                if pending_clause:
+                    streamed_text += pending_clause
+                    yield ServerSentEvent(data=pending_clause, event="message")
                 for leftover in preamble_filter.drain():
                     streamed_text += leftover
                     yield ServerSentEvent(data=leftover, event="message")
@@ -573,7 +593,9 @@ class ChatService:
             interrupts = extract_interrupts(snapshot)
             final_message = self._final_message(snapshot, baseline_count=baseline_count)
             if final_message and (wait_for_plan or (not interrupts and not streamed_text)):
-                yield ServerSentEvent(data=final_message.text, event="message")
+                remaining = final_message.text.removeprefix(streamed_text)
+                if remaining:
+                    yield ServerSentEvent(data=remaining, event="message")
             for item in interrupts:
                 yield ServerSentEvent(data=item.value, event="interrupt")
 

@@ -21,8 +21,10 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.agents import claim_agent, intent_router, orchestrator
+from app.agents import claim_agent, intent_router
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.workflows import claim as claim_workflow
+from app.agents.workflows import routing
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
@@ -144,14 +146,14 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
     def test_route_after_claim_only_enters_validation_with_draft(self):
         self.assertEqual(
-            orchestrator.route_after_claim({"pending_claim": valid_claim_payload()}),
+            claim_workflow.route_after_claim({"pending_claim": valid_claim_payload()}),
             "validate_claim",
         )
-        self.assertEqual(orchestrator.route_after_claim({"pending_claim": None}), END)
-        self.assertEqual(orchestrator.route_after_claim({}), END)
+        self.assertEqual(claim_workflow.route_after_claim({"pending_claim": None}), END)
+        self.assertEqual(claim_workflow.route_after_claim({}), END)
 
     async def test_validate_claim_without_draft_clears_fields(self):
-        result = await orchestrator.validate_claim_node(
+        result = await claim_workflow.validate_claim_node(
             {"pending_claim": None}, runtime()
         )
         self.assertIsInstance(result, Command)
@@ -174,10 +176,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             validate_claim_draft=AsyncMock(return_value=enriched)
         )
         with (
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
         ):
-            result = await orchestrator.validate_claim_node(
+            result = await claim_workflow.validate_claim_node(
                 claim_state(policy_id), runtime(user_id=7)
             )
 
@@ -195,10 +197,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             validate_claim_draft=AsyncMock(side_effect=PolicyNotClaimableError())
         )
         with (
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
         ):
-            result = await orchestrator.validate_claim_node(
+            result = await claim_workflow.validate_claim_node(
                 claim_state(retry_claim_count=0), runtime(user_id=7)
             )
 
@@ -214,11 +216,11 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             validate_claim_draft=AsyncMock(side_effect=PolicyNotFoundError())
         )
         with (
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
         ):
-            result = await orchestrator.validate_claim_node(
-                claim_state(retry_claim_count=orchestrator.MAX_REJECT_RETRY),
+            result = await claim_workflow.validate_claim_node(
+                claim_state(retry_claim_count=claim_workflow.MAX_CLAIM_RETRIES),
                 runtime(user_id=7),
             )
 
@@ -229,10 +231,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm_claim_discard_skips_persistence(self):
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "discard"}),
-            patch.object(orchestrator, "ClaimService") as service_cls,
+            patch.object(claim_workflow, "interrupt", return_value={"action": "discard"}),
+            patch.object(claim_workflow, "ClaimService") as service_cls,
         ):
-            result = await orchestrator.confirm_claim_node(
+            result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
             )
         service_cls.assert_not_called()
@@ -258,11 +260,11 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             },
         }
         with (
-            patch.object(orchestrator, "interrupt", return_value=decision) as mock_int,
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "interrupt", return_value=decision) as mock_int,
+            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
         ):
-            result = await orchestrator.confirm_claim_node(
+            result = await claim_workflow.confirm_claim_node(
                 claim_state(policy_id, pending_claim_draft_id=str(draft_id)),
                 runtime(thread_id=thread_id, user_id=9),
             )
@@ -283,11 +285,11 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             create_or_get_claim_from_draft=AsyncMock(side_effect=ClaimConflictError())
         )
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "interrupt", return_value={"action": "approve"}),
+            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
         ):
-            result = await orchestrator.confirm_claim_node(
+            result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
             )
         self.assertIn("关联其他会话记录", result["messages"][0].text)
@@ -296,7 +298,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         router = SimpleNamespace(
             route=AsyncMock(return_value="您好，请问需要什么帮助？")
         )
-        command = await orchestrator.route_node(
+        command = await routing.route_node(
             {
                 "messages": [HumanMessage(content="你好")],
                 "active_workflow": "claim",

@@ -16,8 +16,8 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.agents import orchestrator
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.workflows import plan as plan_workflow
 from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.insurance_plan.exceptions import (
@@ -254,8 +254,8 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_replaying_approval_checkpoint_returns_original_plan_and_items(self):
         builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
-        builder.add_node("validate_plan", orchestrator.validate_plan_node)
-        builder.add_node("confirm_plan", orchestrator.confirm_plan_node)
+        builder.add_node("validate_plan", plan_workflow.validate_plan_node)
+        builder.add_node("confirm_plan", plan_workflow.confirm_plan_node)
         builder.add_node("recommendation_plan", lambda state: self.fail("不应重新生成草稿"))
         builder.add_edge(START, "validate_plan")
         builder.add_edge("confirm_plan", END)
@@ -264,7 +264,7 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())
         config = {"configurable": {"thread_id": str(context.thread_id)}}
         draft = self.draft.model_dump(mode="json")
-        with patch.object(orchestrator, "AsyncSessionFactory", self.plan_session):
+        with patch.object(plan_workflow, "AsyncSessionFactory", self.plan_session):
             await graph.ainvoke({"pending_plan": draft}, config, context=context)
             pending = await graph.aget_state(config)
             draft_id = pending.interrupts[0].value["draft_id"]

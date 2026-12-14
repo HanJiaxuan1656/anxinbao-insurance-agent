@@ -64,8 +64,8 @@ class InsuranceAgentState(MessagesState):
     # 与当前待确认草稿绑定的唯一标识，用于校验决策归属，防止跨会话或重复提交。
     pending_draft_id: NotRequired[str | None]
     # 当前用户 id 属于调用级元数据，由 Runtime Context 提供，不进 State。
-    # 拒绝方案后的重做计数：None 表示普通轮次；整数表示已重试次数。
-    # 仅用于兜底"模型只说要重做却不调用工具"的情况，由 route 节点清零。
+    # 拒绝后重做与产品核验失败共用计数。None 表示普通推荐，0 表示刚进入重做。
+    # 进入重做后不再使用普通推荐的漏调工具次数。
     retry_after_reject: NotRequired[int | None]
     # 普通推荐轮次里模型声称已出方案草稿/卡片却未调用 save_insurance_plan 时的补调计数。
     retry_unissued_plan_count: NotRequired[int | None]

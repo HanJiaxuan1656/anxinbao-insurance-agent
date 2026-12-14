@@ -6,9 +6,12 @@ from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
-from app.agents import orchestrator
+from app.agents.orchestrator import init_insurance_orchestrator
 from app.agents.schemas import InsuranceAgentContext, RouteResult
+from app.agents.workflows import chitchat, claim, handoff, plan, routing
+from app.infra.checkpointer import resolve_pending_interrupts
 
 
 class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +27,7 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
         }),
     )
 
-    async def run_workflow(self, intent, kind, drafts):
+    def build_graph(self, intent, kind, drafts, saver):
         remaining = iter(drafts)
 
         def generate_draft(state):
@@ -33,22 +36,31 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
             return {f"pending_{kind}": draft}
 
         with (
-            patch.object(orchestrator, "IntentRouter") as router,
-            patch.object(orchestrator, "init_chitchat_agent", return_value=lambda state: {}),
-            patch.object(orchestrator, "init_insurance_advisor", return_value=generate_draft),
-            patch.object(orchestrator, "init_claim_agent", return_value=generate_draft),
-            patch.object(orchestrator, "init_human_handoff_agent", return_value=generate_draft),
-            patch.object(orchestrator, "AsyncSessionFactory"),
-            patch.object(
-                orchestrator.InsurancePlanService, "validate_plan_products", side_effect=lambda plan: plan
-            ),
-            patch.object(
-                orchestrator.ClaimService, "validate_claim_draft", side_effect=lambda user_id, data: data
-            ),
+            patch.object(routing, "IntentRouter") as router,
+            patch.object(chitchat, "init_chitchat_agent", return_value=lambda state: {}),
+            patch.object(plan, "init_insurance_advisor", return_value=generate_draft),
+            patch.object(claim, "init_claim_agent", return_value=generate_draft),
+            patch.object(handoff, "init_human_handoff_agent", return_value=generate_draft),
         ):
             router.return_value.route = AsyncMock(return_value=RouteResult(intent=intent, reason="测试"))
-            graph = orchestrator.init_insurance_orchestrator(InMemorySaver())
-            config = {"configurable": {"thread_id": str(uuid4())}}
+            return init_insurance_orchestrator(saver)
+
+    async def run_workflow(self, intent, kind, drafts):
+        graph = self.build_graph(intent, kind, drafts, InMemorySaver())
+        config = {"configurable": {"thread_id": str(uuid4())}}
+        return await self.generate(graph, config)
+
+    async def generate(self, graph, config):
+        with (
+            patch.object(plan, "AsyncSessionFactory"),
+            patch.object(claim, "AsyncSessionFactory"),
+            patch.object(
+                plan.InsurancePlanService, "validate_plan_products", side_effect=lambda data: data
+            ),
+            patch.object(
+                claim.ClaimService, "validate_claim_draft", side_effect=lambda user_id, data: data
+            ),
+        ):
             steps = []
             async for update in graph.astream(
                 {"messages": [HumanMessage("生成草稿")]},
@@ -60,13 +72,24 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
             return steps, await graph.aget_state(config)
 
     async def test_invalid_drafts_retry_then_stop_without_confirmation(self):
-        attempts = orchestrator.MAX_REJECT_RETRY + 1
+        attempts = 3  # 首次尝试 + 两次重试
         for intent, kind, _ in self.workflows:
             with self.subTest(intent=intent):
                 steps, state = await self.run_workflow(intent, kind, [{"invalid": True}] * attempts)
                 self.assertEqual(steps, ["route"] + [intent, f"validate_{kind}"] * attempts)
                 self.assertFalse(state.next)
                 self.assertFalse(state.interrupts)
+
+    async def test_retry_limits_are_independent_across_workflows(self):
+        expected_attempts = {"plan": 1, "claim": 2, "handoff": 3}
+        with patch.object(plan, "MAX_PLAN_RETRIES", 0), patch.object(claim, "MAX_CLAIM_RETRIES", 1):
+            for intent, kind, _ in self.workflows:
+                attempts = expected_attempts[kind]
+                with self.subTest(intent=intent):
+                    steps, state = await self.run_workflow(intent, kind, [{"invalid": True}] * attempts)
+                    self.assertEqual(steps, ["route"] + [intent, f"validate_{kind}"] * attempts)
+                    self.assertFalse(state.next)
+                    self.assertFalse(state.interrupts)
 
     async def test_only_corrected_draft_reaches_confirmation(self):
         for intent, kind, valid in self.workflows:
@@ -77,3 +100,69 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(state.interrupts), 1)
                 self.assertEqual(state.interrupts[0].value["interrupt_type"], f"{kind}_confirm")
                 self.assertTrue(state.interrupts[0].value["draft_id"])
+
+    async def test_rebuilt_graph_resumes_only_confirmation_and_clears_cancelled_draft(self):
+        for intent, kind, valid in self.workflows:
+            with self.subTest(intent=intent):
+                saver = InMemorySaver()
+                original = self.build_graph(intent, kind, [valid], saver)
+                config = {"configurable": {"thread_id": str(uuid4())}}
+                _, pending = await self.generate(original, config)
+                card = pending.interrupts[0].value
+                draft_id = card["draft_id"]
+                # 流结束时 ChatService 还会写入引用，产生一个指向同一确认节点的新检查点。
+                sources = {"message-id": {"ref-001": {"content": "条款原文"}}}
+                await original.aupdate_state(
+                    config, Command(update={"additional_info": sources}, goto=pending.next)
+                )
+
+                # 模拟重启。新图没有可用草稿，误跑任何一次生成节点都会失败。
+                graph = self.build_graph(intent, kind, [], saver)
+                _, interrupts = await resolve_pending_interrupts(graph, config)
+                self.assertEqual([item.value for item in interrupts], [card])
+                steps = []
+                async for update in graph.astream(
+                    Command(resume={"action": "discard", "draft_id": draft_id}),
+                    config,
+                    context=InsuranceAgentContext(user_id=7),
+                    stream_mode="updates",
+                ):
+                    steps.extend(update)
+                self.assertEqual(steps, [f"confirm_{kind}"])
+                finished = await graph.aget_state(config)
+                self.assertFalse(finished.next)
+                self.assertFalse(finished.interrupts)
+                self.assertEqual(finished.values["additional_info"], sources)
+                self.assertIsNone(finished.values[f"pending_{kind}"])
+                id_field = "pending_draft_id" if kind == "plan" else f"pending_{kind}_draft_id"
+                self.assertIsNone(finished.values[id_field])
+
+    async def test_direct_purchase_clears_all_draft_state_but_preserves_conversation(self):
+        graph = self.build_graph("claim", "claim", [], InMemorySaver())
+        stale = {
+            "pending_plan": {"old": True},
+            "pending_draft_id": "p",
+            "retry_after_reject": 1,
+            "retry_unissued_plan_count": 1,
+            "pending_claim": {"old": True},
+            "pending_claim_draft_id": "c",
+            "retry_claim_count": 1,
+            "pending_handoff": {"old": True},
+            "pending_handoff_draft_id": "h",
+            "retry_handoff_count": 1,
+        }
+        result = await graph.ainvoke(
+            {
+                **stale,
+                "messages": [HumanMessage("帮我下单并支付")],
+                "active_workflow": "claim",
+                "additional_info": {"older-message": {"source": "条款"}},
+            },
+            {"configurable": {"thread_id": str(uuid4())}},
+            context=InsuranceAgentContext(user_id=7),
+        )
+        for key in stale:
+            self.assertIsNone(result[key], key)
+        self.assertEqual(result["previous_workflow"], "claim")
+        self.assertEqual(result["active_workflow"], "recommendation_plan")
+        self.assertEqual(result["additional_info"]["older-message"], {"source": "条款"})

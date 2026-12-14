@@ -77,7 +77,7 @@
 
 ## 核心特性
 
-- **多智能体编排**：LangGraph 父图 13 节点（路由 / 闲聊 / 方案推荐 / 重做补推 / 方案草稿核验 / 方案确认 / 智能理赔 / 理赔草稿核验 / 理赔确认 / 转人工受理 / 工单草稿核验 / 工单确认 / 兜底），其中闲聊、方案推荐、智能理赔与转人工受理为子图；两级意图识别（正则匹配寒暄省 token + LLM 结构化输出意图）。
+- **多智能体编排**采用一张包含 14 个节点的 LangGraph 父图。闲聊、方案推荐、理赔和转人工各有一个 Agent 子图。各工作流独立注册节点和连线，方案、理赔和工单分别管理草稿、校验、确认和重试。
 - **Human-in-the-loop 与方案管理**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。顾问页「我的方案」抽屉与「个人中心」统一展示方案及明细投保状态、跳转 `/apply` 完成投保并支持删除未投保方案；前端、接口与 AI 工具统一对已投保（`insured`）和投保中（`applying`）方案实施不可删除保护。投保支付时同事务幂等生成订单与有效保单，并在查询订单/保单时兼容自愈补齐存量已投保方案项。
 - **动态保费试算与完整投保闭环**：`pricing` 模块内置三层试算策略（`table` 费率表精确查表 → `mock_adapter` 适配器规则试算 → `demo_formula` 按险种公式估算），覆盖全部 48 款产品并为推荐子图提供实时算价工具；投保页（`/apply`）串联动态试算、客户告知、健康告知（异常项引导带上下文转人工核保复议）、投保人/被保人/受益人填单与服务端年龄一致性核保、基于 `quote_id` 的幂等建单与模拟支付签发保单（脱敏证件存储），支持单产品直投与方案项联动投保，个人中心支持对 `pending_payment` 订单直接支付或取消。核保年龄由 18 位身份证出生日期与被保人自填出生日期交叉核对后按实际周岁计算，非居民身份证必须填写出生日期，防止以非标准证件号绕过试算年龄校验；费率表职业类别按区间双向重叠匹配。建单、支付与取消各自执行幂等键指纹、状态白名单与归属校验，健康告知异常返回 `UNDERWRITING_MANUAL_REVIEW_REQUIRED` 并由前端引导转人工，不生成待支付订单。
 - **智能理赔与审核闭环**：`claim` 子图支持在对话中查询名下保单与理赔进度、按保单产品检索条款并带 `[ref-xxx]` 引用回答理赔材料与责任、以及收集保障中（`active`）保单与出险说明生成草稿（带单轮工具轮次熔断保护）；父图 `validate_claim` 核验保单归属与保障状态并签发草稿 ID，`confirm_claim` 中断展示可编辑理赔确认卡（支持切换保障中保单、填写或修改金额与出险说明）；确认后按 `thread_id + draft_id` 幂等落库创建 `submitted` 案件，并在「个人中心 → 理赔记录」同步展示后续审核结论、审核意见与最近审核时间。
@@ -114,7 +114,10 @@ flowchart TB
     ROUTE --> ADV[recommendation_plan<br/>子图]
     ROUTE --> CLAIM[claim<br/>智能理赔子图]
     ROUTE --> HAND[human_handoff<br/>转人工子图]
-    ROUTE --> OTHER[fallback<br/>兜底占位]
+    ROUTE --> GUIDE[purchase_guidance<br/>投保与支付操作说明]
+    ROUTE --> OTHER[fallback<br/>兜底回复]
+    ADV -->|需补调工具| RETRY[retry_recommendation<br/>提示重新生成草稿]
+    RETRY --> ADV
     ADV --> VAL[validate_plan<br/>方案草稿核验]
     VAL --> CONF[confirm_plan<br/>中断确认]
     CONF -->|approve| DB
@@ -140,19 +143,23 @@ flowchart TB
     AGENT -->|GET / PATCH 理赔| CLAIMS
 ```
 
-主图节点流转：
+`orchestrator.py` 创建共享的 `StateGraph`，依次注册路由和四个业务工作流，设置入口并注入检查点存储。各工作流在 `workflows/` 中定义节点和连线。新消息从 `route` 进入，确认操作从已暂停的 `confirm_*` 节点恢复。
 
-```
-START → route →┬→ chitchat ────────────────────────────────→ END
+```text
+START → route ─┬→ END（寒暄直接回复）
+               ├→ purchase_guidance → END（明确请求代办交易）
+               ├→ chitchat → END
                ├→ recommendation_plan ─┬→ validate_plan → confirm_plan → END
-               │                       └→ END（无草稿）
+               │                       ├→ retry_recommendation → recommendation_plan
+               │                       └→ END（无草稿且无需重试）
                ├→ claim ───────────────┬→ validate_claim → confirm_claim → END
-               │                       └→ END（咨询/查询或无草稿）
+               │                       └→ END（咨询、查询或无草稿）
                ├→ human_handoff ───────┬→ validate_handoff → confirm_handoff → END
                │                       └→ END（未收集齐信息）
-               ├→ fallback → END（兜底占位文案）
-               └→ retry_recommendation → recommendation_plan（拒绝后模型未调用工具时补推）
+               └→ fallback → END
 ```
+
+三个 `validate_*` 节点通过 `Command` 选择进入确认、退回本业务重新收集信息或结束本轮。校验失败时不会展示确认卡。各业务独立设置重试上限，`route` 在新一轮开始时调用相应的 `clear_*_state()` 清理草稿和计数，保留聊天记录及引用。
 
 ## 目录结构
 
@@ -161,7 +168,15 @@ hm-insurance/
 ├── agentService/                 # 后端
 │   ├── app/
 │   │   ├── agents/               # LangGraph 编排核心
-│   │   │   ├── orchestrator.py   # 父图：节点、条件边、中断确认、重做兜底
+│   │   │   ├── orchestrator.py   # 组装父图，设置入口和检查点
+│   │   │   ├── workflows/        # 向父图注册各业务的节点和连线
+│   │   │   │   ├── routing.py     # 全局分发、交易请求识别、兜底回复
+│   │   │   │   ├── chitchat.py    # 注册闲聊子图
+│   │   │   │   ├── plan.py        # 方案核验、确认、重试和保存
+│   │   │   │   ├── plan_guardrails.py # 识别缺失的草稿，纠正误导性话术
+│   │   │   │   ├── claim.py       # 理赔校验、确认和提交
+│   │   │   │   ├── handoff.py     # 人工工单校验、确认和提交
+│   │   │   │   └── common.py      # 内部提示、会话和草稿标识处理
 │   │   │   ├── intent_router.py  # 两级意图识别
 │   │   │   ├── insurance_advisor.py # 推荐子图 + 系统提示词
 │   │   │   ├── chitchat.py       # 闲聊子图（连续计数 + 阈值引导）
@@ -177,7 +192,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / eval_e2e.py 多轮评测 / export_demo_seed.py 演示数据导出）
 │   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
-│   ├── tests/                    # unittest 离线回归测试（329 项）
+│   ├── tests/                    # unittest 离线回归测试（340 项）
 │   ├── Dockerfile                # 后端服务容器镜像
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
@@ -431,9 +446,9 @@ VITE_BACKEND_PORT=8001
 
 ### 意图路由
 
-`route_node` 先拼接上一轮工作流与最近一条可展示的 AI 回复作为上下文，再做两级识别：
+`route_node` 优先处理明确要求代为投保、下单、支付或出单的指令，由 `purchase_guidance` 给出固定说明。其余消息结合上一轮工作流与最近一条可展示的 AI 回复，按以下顺序识别。
 
-1. 正则完整匹配"你好 / 谢谢 / 再见"等寒暄 → 直接返回固定文案并跳到 END，不调用模型、不进入闲聊子图、不计入闲聊次数；
+1. 正则完整匹配"你好 / 谢谢 / 再见"等寒暄 → 直接返回固定文案并跳到 END，不调用模型、不进入闲聊子图、不计入闲聊次数。
 2. 其余消息调用 LLM 并通过 `with_structured_output(RouteResult)` 输出 `intent + reason`，再用 `Command(goto=intent)` 分发。
 
 ### 方案确认与重做
@@ -443,7 +458,8 @@ VITE_BACKEND_PORT=8001
 - **approve**：以 `(thread_id, draft_id)` 为主键写入 `insurance_plan_confirmations`。首次确认时复核产品，在同一事务中提交回执、方案和明细。产品无效或已下架时回滚并引导重新推荐。
 - **reject**：清空草稿，把原因作为修改诉求跳回推荐子图，重新查询候选产品并生成新草稿；
 - **discard**：清空草稿并直接结束本轮，不再重跑推荐或弹出确认卡片；
-- 若模型只回复"我将重新查询"而未实际调用工具，`retry_recommendation` 节点会补推明确指令（最多两次），避免会话无成果地结束。
+- 用户拒绝后重新推荐和产品核验失败共用 `retry_after_reject`，最多重试 2 次。普通推荐中，模型声称已生成草稿却漏调工具时，`retry_unissued_plan_count` 允许补试 1 次。两种上限互斥，恢复已排队的重试时也会检查次数。
+- 最后一次尝试生成的草稿仍会进入校验。若重做后仍没有草稿，或普通推荐补试后仍提示不存在的确认卡，系统会说明本次未生成草稿、未保存新方案，并清空本轮草稿和计数。普通补试后如需追问预算等信息，用户会看到追问。
 
 正常完成后重复提交会因没有待确认的中断而返回 `409`。如果业务事务已提交、检查点仍停在确认前，再次执行 `approve` 会核对回执归属并返回原方案编号。删除未投保方案后，回执中的 `plan_id` 置空，重放旧确认不会重建方案。调整后重新签发的草稿有新的 `draft_id`，可以独立保存。
 
@@ -532,7 +548,7 @@ python scripts/eval_e2e.py --collect               # 仅限测试环境，会调
 
 ## 测试与构建
 
-后端离线回归测试（329 项）：
+后端离线回归测试（340 项）：
 
 ```bash
 cd agentService
@@ -552,7 +568,7 @@ npm run build
 
 前端单元测试 44 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射与画像预填校验、投保客户/健康告知与投保人/被保人/受益人校验、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 329 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 340 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
 
 ## 已知限制
 
@@ -561,7 +577,7 @@ npm run build
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 329 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 340 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
 - **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V17 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化仍由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

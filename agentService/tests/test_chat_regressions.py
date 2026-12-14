@@ -12,14 +12,17 @@ from fastapi.testclient import TestClient
 from langchain.agents import create_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from starlette.requests import ClientDisconnect
 
-from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.orchestrator import init_insurance_orchestrator
+from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState, RouteResult
 from app.agents.tools import query_product_clause
+from app.agents.workflows import chitchat, claim, handoff, routing
+from app.agents.workflows import plan as plan_workflow
 from app.core.exceptions import ApplicationError
 from app.infra.thread_coordination import ThreadBusyError
 from app.modules.auth.dependencies import get_current_user_id
@@ -337,6 +340,22 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         result = [event async for event in events]
         self.assertEqual([event.event for event in result], ["message", "done"])
         self.assertEqual(result[0].data, "固定兜底回复")
+
+    async def test_advisor_streams_normal_text_but_withholds_a_split_card_claim(self):
+        async def plan_chunks(*args, **kwargs):
+            self.model.calls += 1
+            for text in ("保障期", "为一年。", "请", "在方", "案卡片", "确认。"):
+                yield ("recommendation_plan",), "messages", (
+                    AIMessageChunk(id="draft", content=text), {"langgraph_node": "model"}
+                )
+
+        self.model.astream = plan_chunks
+        self.model.final_message = AIMessage(content="本次未能生成方案草稿，未保存新方案。")
+        events = await self.service.prepare_chat(7, self.request)
+        self.assertEqual((await anext(events)).data, "保障期")
+        rest = [e.data async for e in events if e.event == "message"]
+        self.assertNotIn("方案卡片", "".join(rest))
+        self.assertIn("未能生成", "".join(rest))
 
     async def test_draft_tokens_wait_for_the_validated_message_before_the_card(self):
         async def stream_draft(*args, **kwargs):
@@ -787,6 +806,18 @@ class _TurnAwareFakeChatModel(_MultiClauseFakeChatModel):
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
 
+class _StreamingPlanModel(_TurnAwareFakeChatModel):
+    """按片段输出回复，使过早发送的草稿提示也能被测试捕获。"""
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        reply = (await self._agenerate(messages)).generations[0].message
+        if reply.tool_calls:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_calls=reply.tool_calls))
+            return
+        for start in range(0, len(reply.text), 2):
+            yield ChatGenerationChunk(message=AIMessageChunk(content=reply.text[start:start + 2]))
+
+
 class MultiProductClauseCitationTests(unittest.TestCase):
     def setUp(self):
         self.sessions = Sessions()
@@ -962,9 +993,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         *,
         model_cls: type[_MultiClauseFakeChatModel] = _MultiClauseFakeChatModel,
     ):
-        from app.agents import orchestrator
         from app.agents.middleware import load_profile_on_first_turn
-        from app.agents.schemas import RouteResult
         from app.agents.tools import (
             query_candidate_products,
             query_product_clause,
@@ -982,27 +1011,14 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             route=AsyncMock(return_value=RouteResult(intent="recommendation_plan", reason="推荐方案"))
         )
 
-        async def bound_route(state):
-            return await orchestrator.route_node(state, router=fake_router)
-
-        builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
-        builder.add_node("route", bound_route)
-        builder.add_node("recommendation_plan", advisor)
-        builder.add_node("retry_recommendation", orchestrator.retry_recommendation_node)
-        builder.add_node("validate_plan", orchestrator.validate_plan_node)
-        builder.add_node("confirm_plan", orchestrator.confirm_plan_node)
-        builder.add_edge(START, "route")
-        builder.add_conditional_edges(
-            "recommendation_plan",
-            orchestrator.route_after_recommendation,
-            {
-                "validate_plan": "validate_plan",
-                "retry_recommendation": "retry_recommendation",
-                END: END,
-            },
-        )
-        builder.add_edge("confirm_plan", END)
-        self.agent = builder.compile(checkpointer=InMemorySaver())
+        with (
+            patch.object(routing, "IntentRouter", return_value=fake_router),
+            patch.object(chitchat, "init_chitchat_agent", return_value=lambda state: {}),
+            patch.object(plan_workflow, "init_insurance_advisor", return_value=advisor),
+            patch.object(claim, "init_claim_agent", return_value=lambda state: {}),
+            patch.object(handoff, "init_human_handoff_agent", return_value=lambda state: {}),
+        ):
+            self.agent = init_insurance_orchestrator(InMemorySaver())
 
         app = FastAPI()
         app.include_router(router)
@@ -1037,20 +1053,10 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         raise AssertionError("SSE stream did not emit interrupt event")
 
     def test_direct_purchase_returns_same_explanation_in_stream_and_history(self):
-        from app.agents import orchestrator
-
-        with (
-            patch.object(orchestrator, "IntentRouter"),
-            patch.object(orchestrator, "init_chitchat_agent", return_value=lambda state: {}),
-            patch.object(orchestrator, "init_insurance_advisor", return_value=lambda state: {}),
-            patch.object(orchestrator, "init_claim_agent", return_value=lambda state: {}),
-            patch.object(orchestrator, "init_human_handoff_agent", return_value=lambda state: {}),
-        ):
-            self.agent = orchestrator.init_insurance_orchestrator(InMemorySaver())
-            response = self.client.post(
-                "/api/v1/chat",
-                json={"thread_id": str(self.thread_id), "message": "我要投保刚才这个方案"},
-            )
+        response = self.client.post(
+            "/api/v1/chat",
+            json={"thread_id": str(self.thread_id), "message": "我要投保刚才这个方案"},
+        )
         self.assertNotIn("event: interrupt", response.text)
         self.assertIn("event: done", response.text)
         history_service = ChatThreadService(self.sessions(), self.agent)
@@ -1063,8 +1069,6 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         self.assertEqual(response.text.count(json.dumps(reply, ensure_ascii=False)), 1)
 
     def test_recommend_persists_candidates_keeps_interrupt_and_approves(self):
-        from app.agents import orchestrator
-
         saved_plan_id = uuid4()
         plan_service = SimpleNamespace(
             find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
@@ -1085,8 +1089,8 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch("app.agents.tools.ProductService", return_value=product_service),
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
         ):
             rec_res = self.client.post(
                 "/api/v1/chat",
@@ -1139,8 +1143,6 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(dup_res.json()["code"], "NO_PENDING_INTERRUPT")
 
     def test_clause_query_plus_recommend_persists_sources_across_interrupt_reject_and_approve(self):
-        from app.agents import orchestrator
-
         turns = [
             [
                 AIMessage(
@@ -1213,8 +1215,8 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)),
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
         ):
             rec_res = client.post(
                 "/api/v1/chat",
@@ -1274,9 +1276,127 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(after_res.status_code, 409)
             self.assertEqual(after_res.json()["code"], "NO_PENDING_INTERRUPT")
 
-    def test_retries_save_insurance_plan_when_model_claims_draft_without_tool_call(self):
-        from app.agents import orchestrator
+    @staticmethod
+    def _draft_reply(name):
+        return [
+            AIMessage(content="", tool_calls=[{
+                "name": "save_insurance_plan",
+                "args": {"plan": {
+                    "plan_name": name,
+                    "items": [{"product_id": 1, "product_name": "产品A", "category": "medical"}],
+                }},
+                "id": str(uuid4()),
+            }]),
+            AIMessage("请核对这份方案。"),
+        ]
 
+    def _run_plan_retries(self, replies, *, reject, follow_up=None):
+        turns = ([self._draft_reply("原方案")] if reject else []) + replies
+        client = self._build_client(turns + (follow_up or []), model_cls=_StreamingPlanModel)
+        self.retry_client = client
+        service = SimpleNamespace(
+            find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
+            validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
+            create_or_get_plan_from_draft=AsyncMock(),
+        )
+        thread = {"thread_id": str(self.thread_id)}
+        with (
+            patch("app.agents.middleware.AsyncSessionFactory"),
+            patch("app.agents.middleware.InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "AsyncSessionFactory"),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
+        ):
+            response = client.post("/api/v1/chat", json={**thread, "message": "请生成方案"})
+            if reject:
+                old_id = self._parse_sse_interrupt(response.text)["draft_id"]
+                response = client.post("/api/v1/chat", json={**thread, "decision": {
+                    "action": "reject", "reject_reason": "降低预算", "draft_id": old_id,
+                }})
+                self.assertNotIn(old_id, response.text)
+        self.assertIn("event: done", response.text)
+        self.assertNotIn("event: error", response.text)
+        service.create_or_get_plan_from_draft.assert_not_awaited()
+        history_service = ChatThreadService(self.sessions(), self.agent)
+        history_service.repository = SimpleNamespace(find_owned=AsyncMock(return_value=object()))
+        history = asyncio.run(history_service.get_history(self.thread_id, 7))
+        streamed = "".join(
+            json.loads(line[6:])
+            for event in response.text.split("\n\n") if "event: message" in event
+            for line in event.splitlines() if line.startswith("data: ")
+        )
+        self.assertEqual(streamed, history.messages[-1].content)
+        self.assertEqual([msg.role for msg in history.messages], ["user", "assistant"] * (2 if reject else 1))
+        return response.text, history
+
+    def test_missing_plan_stops_with_one_truthful_reply_in_stream_and_history(self):
+        for reject, attempts in ((False, 2), (True, 3)):
+            with self.subTest(reject=reject):
+                replies = [[AIMessage("已生成方案草稿，请在方案卡片确认。")] for _ in range(attempts)]
+                body, history = self._run_plan_retries(replies, reject=reject)
+                self.assertIsNone(history.interrupt)
+                self.assertNotIn("event: interrupt", body)
+                self.assertNotIn("已生成方案草稿", body)
+                self.assertIn("未能生成", history.messages[-1].content)
+                self.assertIn("未保存", history.messages[-1].content)
+                state = asyncio.run(self.agent.aget_state({"configurable": {"thread_id": str(self.thread_id)}}))
+                self.assertFalse(state.next)
+                for field in ("pending_plan", "pending_draft_id", "retry_after_reject", "retry_unissued_plan_count"):
+                    self.assertIsNone(state.values[field])
+
+    def test_failed_draft_omits_intro_before_a_false_claim(self):
+        for text in ("我已为您生成方案草稿。", "好的，已经生成方案草稿。", "我已经为您生成了方案草稿。"):
+            with self.subTest(text=text):
+                _, history = self._run_plan_retries([
+                    [AIMessage(text)], [AIMessage("请在方案卡片确认。")],
+                ], reject=False)
+                self.assertTrue(history.messages[-1].content.startswith("抱歉"))
+
+    def test_failed_draft_keeps_prior_explanation_and_allows_a_fresh_request(self):
+        prefix = "保障期为一年[ref-001]。"
+        lookup = AIMessage(content="", tool_calls=[{
+            "name": "query_product_clause", "args": {"query": "保障期", "product_id": 1}, "id": "tc-term",
+        }])
+        clause = SimpleNamespace(product_id=1, clause_name="保障条款", section_path=["期间"], content="保障期为一年")
+        with patch("app.rag.retriever", SimpleNamespace(retrieve=AsyncMock(return_value=[clause]))):
+            _, history = self._run_plan_retries([
+                [lookup, AIMessage(prefix + "请在方案卡片确认。")],
+                [AIMessage("方案草稿已生成。")],
+            ], reject=False, follow_up=[self._draft_reply("新方案")])
+        self.assertEqual(history.messages[-1].additional_info["ref-001"]["content"], clause.content)
+        self.assertTrue(history.messages[-1].content.startswith(prefix))
+        self.assertIn("未能生成", history.messages[-1].content)
+        self.assertNotIn("卡片确认", history.messages[-1].content)
+        with (
+            patch.object(plan_workflow, "AsyncSessionFactory"),
+            patch.object(plan_workflow.InsurancePlanService, "validate_plan_products", side_effect=lambda data: data),
+        ):
+            follow_up = self.retry_client.post(
+                "/api/v1/chat", json={"thread_id": str(self.thread_id), "message": "再试一次"},
+            )
+        self.assertEqual(self._parse_sse_interrupt(follow_up.text)["plan"]["plan_name"], "新方案")
+        self.assertNotIn("未能生成", follow_up.text)
+        self.assertNotIn(prefix, follow_up.text)
+
+    def test_last_rework_attempt_can_still_open_a_single_new_card(self):
+        body, history = self._run_plan_retries([
+            [AIMessage("我会重新推荐。")],
+            [AIMessage("请在方案卡片确认。")],
+            self._draft_reply("低预算方案"),
+        ], reject=True)
+        self.assertEqual(body.count("event: interrupt"), 1)
+        self.assertEqual(history.interrupt["plan"]["plan_name"], "低预算方案")
+        self.assertEqual(history.interrupt["draft_id"], self._parse_sse_interrupt(body)["draft_id"])
+        self.assertEqual(history.messages[-1].content, "请核对这份方案。")
+
+    def test_ordinary_retry_can_ask_for_more_information(self):
+        body, history = self._run_plan_retries([
+            [AIMessage("请在方案卡片确认。")],
+            [AIMessage("请问您的预算是多少？")],
+        ], reject=False)
+        self.assertNotIn("event: interrupt", body)
+        self.assertEqual(history.messages[-1].content, "请问您的预算是多少？")
+
+    def test_retries_save_insurance_plan_when_model_claims_draft_without_tool_call(self):
         turns = [
             # 首轮：模型仅口头声称“并据此生成方案草稿提交确认...请在方案卡片确认”，漏调 save_insurance_plan
             [
@@ -1328,8 +1448,8 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         with (
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
         ):
             rec_res = client.post(
                 "/api/v1/chat",

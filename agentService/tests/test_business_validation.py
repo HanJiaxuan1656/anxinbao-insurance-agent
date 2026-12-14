@@ -17,7 +17,6 @@ from langgraph.types import Command
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
-from app.agents import orchestrator
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.tools import (
     clause_ref_scope,
@@ -27,6 +26,7 @@ from app.agents.tools import (
     resolve_product_by_name,
     save_insurance_plan,
 )
+from app.agents.workflows import plan as plan_workflow
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
@@ -222,10 +222,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield FakeSession([real_product])
 
         with (
-            patch("app.agents.orchestrator.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.orchestrator.interrupt") as interrupt_mock,
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "interrupt") as interrupt_mock,
         ):
-            pre_result = await orchestrator.validate_plan_node(
+            pre_result = await plan_workflow.validate_plan_node(
                 {"pending_plan": mismatched.model_dump(mode="json"), "retry_after_reject": 0}
             )
         interrupt_mock.assert_not_called()
@@ -238,7 +238,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("信息不一致", pre_result.update["messages"][0].content)
 
     async def test_validate_plan_without_draft_clears_fields_and_stops(self):
-        result = await orchestrator.validate_plan_node({"pending_plan": None})
+        result = await plan_workflow.validate_plan_node({"pending_plan": None})
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
         self.assertIsNone(result.update["pending_plan"])
@@ -261,8 +261,8 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             "product_name": " 达尔文12号重大疾病保险 ",
             "category": "critical_illness",
         })
-        with patch("app.agents.orchestrator.AsyncSessionFactory", fake_session_factory):
-            result = await orchestrator.validate_plan_node({"pending_plan": draft})
+        with patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory):
+            result = await plan_workflow.validate_plan_node({"pending_plan": draft})
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "confirm_plan")
@@ -302,10 +302,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield session
 
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
         ):
-            decision_result = await orchestrator.confirm_plan_node(
+            decision_result = await plan_workflow.confirm_plan_node(
                 {
                     "pending_plan": command.update["pending_plan"],
                     "pending_draft_id": str(uuid4()),

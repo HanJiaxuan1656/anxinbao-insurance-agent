@@ -12,7 +12,9 @@ from langgraph.graph import END
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from app.agents import human_handoff, orchestrator
+from app.agents import human_handoff
+from app.agents.workflows import handoff, routing
+from app.agents.workflows.common import resolve_thread_uuid
 from app.modules.chat import service as chat_service
 from app.modules.human_ticket.schemas import (
     format_handoff_validation_error,
@@ -71,14 +73,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     def test_route_after_handoff_only_enters_validation_with_draft(self):
         self.assertEqual(
-            orchestrator.route_after_handoff({"pending_handoff": valid_ticket()}),
+            handoff.route_after_handoff({"pending_handoff": valid_ticket()}),
             "validate_handoff",
         )
-        self.assertEqual(orchestrator.route_after_handoff({"pending_handoff": None}), END)
-        self.assertEqual(orchestrator.route_after_handoff({}), END)
+        self.assertEqual(handoff.route_after_handoff({"pending_handoff": None}), END)
+        self.assertEqual(handoff.route_after_handoff({}), END)
 
     async def test_validate_handoff_without_draft_clears_fields(self):
-        result = await orchestrator.validate_handoff_node({"pending_handoff": None})
+        result = await handoff.validate_handoff_node({"pending_handoff": None})
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
         self.assertIsNone(result.update["pending_handoff"])
@@ -88,7 +90,7 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         state = handoff_state(
             pending_handoff={**valid_ticket(), "category": "  理赔咨询  "}
         )
-        result = await orchestrator.validate_handoff_node(state)
+        result = await handoff.validate_handoff_node(state)
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "confirm_handoff")
@@ -98,7 +100,7 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_validate_handoff_retries_with_hidden_instruction(self):
         broken = {key: value for key, value in valid_ticket().items() if key != "contact_phone"}
-        result = await orchestrator.validate_handoff_node(
+        result = await handoff.validate_handoff_node(
             handoff_state(pending_handoff=broken, retry_handoff_count=0)
         )
 
@@ -111,10 +113,10 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_validate_handoff_stops_after_retry_limit(self):
         broken = {key: value for key, value in valid_ticket().items() if key != "contact_phone"}
-        result = await orchestrator.validate_handoff_node(
+        result = await handoff.validate_handoff_node(
             handoff_state(
                 pending_handoff=broken,
-                retry_handoff_count=orchestrator.MAX_REJECT_RETRY,
+                retry_handoff_count=handoff.MAX_HANDOFF_RETRIES,
             )
         )
 
@@ -124,8 +126,8 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.update["retry_handoff_count"])
 
     async def test_confirm_handoff_discard_does_not_create_ticket(self):
-        with patch.object(orchestrator, "interrupt", return_value={"action": "discard"}):
-            result = await orchestrator.confirm_handoff_node(handoff_state(), runtime())
+        with patch.object(handoff, "interrupt", return_value={"action": "discard"}):
+            result = await handoff.confirm_handoff_node(handoff_state(), runtime())
 
         self.assertIsInstance(result, dict)
         self.assertIsNone(result["pending_handoff"])
@@ -133,11 +135,11 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm_handoff_reject_returns_to_collection(self):
         with patch.object(
-            orchestrator,
+            handoff,
             "interrupt",
             return_value={"action": "reject", "reject_reason": "换个电话"},
         ):
-            result = await orchestrator.confirm_handoff_node(handoff_state(), runtime())
+            result = await handoff.confirm_handoff_node(handoff_state(), runtime())
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "human_handoff")
@@ -149,11 +151,11 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         ticket = fake_ticket()
         service = SimpleNamespace(create_or_get_ticket=AsyncMock(return_value=ticket))
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "HumanTicketService", return_value=service),
+            patch.object(handoff, "interrupt", return_value={"action": "approve"}),
+            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
+            patch.object(handoff, "HumanTicketService", return_value=service),
         ):
-            result = await orchestrator.confirm_handoff_node(state, runtime(thread_id))
+            result = await handoff.confirm_handoff_node(state, runtime(thread_id))
 
         self.assertIsInstance(result, dict)
         self.assertIsNone(result["pending_handoff"])
@@ -171,7 +173,7 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(create_or_get_ticket=AsyncMock(return_value=ticket))
         with (
             patch.object(
-                orchestrator,
+                handoff,
                 "interrupt",
                 return_value={
                     "action": "approve",
@@ -181,10 +183,10 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
                     },
                 },
             ),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "HumanTicketService", return_value=service),
+            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
+            patch.object(handoff, "HumanTicketService", return_value=service),
         ):
-            result = await orchestrator.confirm_handoff_node(
+            result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
             )
 
@@ -197,14 +199,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(create_or_get_ticket=AsyncMock())
         with (
             patch.object(
-                orchestrator,
+                handoff,
                 "interrupt",
                 return_value={"action": "approve", "payload": {"contact_phone": "abc"}},
             ),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "HumanTicketService", return_value=service),
+            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
+            patch.object(handoff, "HumanTicketService", return_value=service),
         ):
-            result = await orchestrator.confirm_handoff_node(
+            result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
             )
 
@@ -214,8 +216,8 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm_handoff_rejects_unresolvable_draft_id(self):
         state = handoff_state(pending_handoff_draft_id="not-a-uuid")
-        with patch.object(orchestrator, "interrupt", return_value={"action": "approve"}):
-            result = await orchestrator.confirm_handoff_node(state, runtime(uuid4()))
+        with patch.object(handoff, "interrupt", return_value={"action": "approve"}):
+            result = await handoff.confirm_handoff_node(state, runtime(uuid4()))
 
         self.assertIsInstance(result, dict)
         self.assertIn("草稿标识异常", result["messages"][0].text)
@@ -225,11 +227,11 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
             create_or_get_ticket=AsyncMock(side_effect=HumanTicketConflictError())
         )
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "HumanTicketService", return_value=service),
+            patch.object(handoff, "interrupt", return_value={"action": "approve"}),
+            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
+            patch.object(handoff, "HumanTicketService", return_value=service),
         ):
-            result = await orchestrator.confirm_handoff_node(
+            result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
             )
 
@@ -239,24 +241,24 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
     def test_resolve_thread_uuid_prefers_context_then_config(self):
         thread_id = uuid4()
         self.assertEqual(
-            orchestrator._resolve_thread_uuid(runtime(thread_id), None), thread_id
+            resolve_thread_uuid(runtime(thread_id), None), thread_id
         )
         self.assertEqual(
-            orchestrator._resolve_thread_uuid(runtime(str(thread_id)), None), thread_id
+            resolve_thread_uuid(runtime(str(thread_id)), None), thread_id
         )
         self.assertEqual(
-            orchestrator._resolve_thread_uuid(
+            resolve_thread_uuid(
                 runtime(None), {"configurable": {"thread_id": str(thread_id)}}
             ),
             thread_id,
         )
-        self.assertIsNone(orchestrator._resolve_thread_uuid(runtime(None), None))
+        self.assertIsNone(resolve_thread_uuid(runtime(None), None))
 
     async def test_route_node_clears_stale_handoff_draft(self):
         router = SimpleNamespace(
             route=AsyncMock(return_value="您好，请问需要什么帮助？")
         )
-        command = await orchestrator.route_node(
+        command = await routing.route_node(
             {
                 "messages": [HumanMessage(content="你好")],
                 "active_workflow": "human_handoff",

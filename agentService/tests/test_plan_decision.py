@@ -14,8 +14,10 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from app.agents import chitchat, orchestrator
+from app.agents import chitchat
 from app.agents.schemas import RouteResult
+from app.agents.workflows import plan as plan_workflow
+from app.agents.workflows import routing
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 
 
@@ -39,11 +41,11 @@ def runtime() -> SimpleNamespace:
 class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_reject_returns_command_back_to_recommendation(self):
         state = {"pending_plan": pending_plan(), "retry_after_reject": None}
-        with patch.object(orchestrator, "interrupt", return_value={
+        with patch.object(plan_workflow, "interrupt", return_value={
             "action": "reject",
             "reject_reason": "预算太高",
         }):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+            result = await plan_workflow.confirm_plan_node(state, runtime())
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "recommendation_plan")
@@ -52,8 +54,8 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discard_ends_without_recommendation_or_new_draft(self):
         state = {"pending_plan": pending_plan(), "retry_after_reject": None}
-        with patch.object(orchestrator, "interrupt", return_value={"action": "discard"}):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+        with patch.object(plan_workflow, "interrupt", return_value={"action": "discard"}):
+            result = await plan_workflow.confirm_plan_node(state, runtime())
 
         self.assertIsInstance(result, dict)
         self.assertNotIsInstance(result, Command)
@@ -73,11 +75,11 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value="plan-1"))
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
         ):
-            result = await orchestrator.confirm_plan_node(
+            result = await plan_workflow.confirm_plan_node(
                 state, SimpleNamespace(context=SimpleNamespace(user_id=7)),
                 config={"configurable": {"thread_id": str(thread_id)}},
             )
@@ -99,13 +101,13 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
                 state = {"pending_plan": pending_plan(), "pending_draft_id": draft_id}
                 with (
                     patch.object(
-                        orchestrator, "interrupt", return_value={"action": "approve", "draft_id": str(uuid4())}
+                        plan_workflow, "interrupt", return_value={"action": "approve", "draft_id": str(uuid4())}
                     ),
                     patch.object(
-                        orchestrator, "AsyncSessionFactory", side_effect=AssertionError("标识异常不能写库")
+                        plan_workflow, "AsyncSessionFactory", side_effect=AssertionError("标识异常不能写库")
                     ),
                 ):
-                    result = await orchestrator.confirm_plan_node(state, ctx)
+                    result = await plan_workflow.confirm_plan_node(state, ctx)
                 self.assertIsNone(result["pending_plan"])
                 self.assertIsNone(result["pending_draft_id"])
                 self.assertIn("重新", result["messages"][0].text)
@@ -120,11 +122,11 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value=plan_id))
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
         ):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+            result = await plan_workflow.confirm_plan_node(state, runtime())
 
         self.assertIn(str(plan_id), result["messages"][0].text)
         service.create_or_get_plan_from_draft.assert_awaited_once()
@@ -135,7 +137,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         state = {
             "pending_plan": pending_plan(),
             "pending_draft_id": str(uuid4()),
-            "retry_after_reject": orchestrator.MAX_REJECT_RETRY,
+            "retry_after_reject": plan_workflow.MAX_PLAN_RETRIES,
         }
 
         @asynccontextmanager
@@ -146,11 +148,11 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             create_or_get_plan_from_draft=AsyncMock(side_effect=InvalidPlanProductsError("产品已下架"))
         )
         with (
-            patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
         ):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+            result = await plan_workflow.confirm_plan_node(state, runtime())
 
         self.assertIsInstance(result, dict)
         self.assertIsNone(result["pending_plan"])
@@ -159,7 +161,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_route_node_clears_stale_pending_plan_for_both_rule_and_llm_routes(self):
         rule_router = SimpleNamespace(route=AsyncMock(return_value="您好，请问需要什么帮助？"))
-        rule_cmd = await orchestrator.route_node(
+        rule_cmd = await routing.route_node(
             {
                 "messages": [HumanMessage(content="你好")],
                 "active_workflow": "recommendation_plan",
@@ -173,7 +175,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         llm_router = SimpleNamespace(
             route=AsyncMock(return_value=RouteResult(intent="recommendation_plan", reason="条款咨询"))
         )
-        llm_cmd = await orchestrator.route_node(
+        llm_cmd = await routing.route_node(
             {
                 "messages": [HumanMessage(content="达尔文12号等待期多久")],
                 "active_workflow": "recommendation_plan",
@@ -186,7 +188,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_purchase_request_routes_to_guidance_without_plan_card(self):
         router = SimpleNamespace(route=AsyncMock())
-        command = await orchestrator.route_node(
+        command = await routing.route_node(
             {
                 "messages": [
                     AIMessage(content="方案已保存，当前状态为未投保。"),
@@ -203,11 +205,11 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         router.route.assert_not_awaited()
 
     async def test_purchase_wording_is_not_treated_as_plan_generation(self):
-        self.assertTrue(orchestrator._is_direct_purchase_request("我要投保刚才这个方案"))
-        self.assertTrue(orchestrator._is_direct_purchase_request("帮我下单并支付"))
-        self.assertFalse(orchestrator._is_direct_purchase_request("给我出一份可以直接投保的方案"))
-        self.assertFalse(orchestrator._is_direct_purchase_request("确认保存方案"))
-        self.assertFalse(orchestrator._is_direct_purchase_request("投保年龄范围是多少"))
+        self.assertTrue(routing._is_direct_purchase_request("我要投保刚才这个方案"))
+        self.assertTrue(routing._is_direct_purchase_request("帮我下单并支付"))
+        self.assertFalse(routing._is_direct_purchase_request("给我出一份可以直接投保的方案"))
+        self.assertFalse(routing._is_direct_purchase_request("确认保存方案"))
+        self.assertFalse(routing._is_direct_purchase_request("投保年龄范围是多少"))
 
     async def test_purchase_filter_keeps_questions_and_negations_in_the_advisor(self):
         for text in (
@@ -217,13 +219,13 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             "帮我确认支付成功了吗？", "请帮我出一份可以直接投保的方案", "我想投保额高的产品",
         ):
             with self.subTest(text=text):
-                self.assertFalse(orchestrator._is_direct_purchase_request(text))
+                self.assertFalse(routing._is_direct_purchase_request(text))
         for text in ("我要投保", "请帮我下单并支付。", "确认支付，帮我出单", "我想直接投保这个方案！", "帮我付款", "请立即投保"):
             with self.subTest(text=text):
-                self.assertTrue(orchestrator._is_direct_purchase_request(text))
+                self.assertTrue(routing._is_direct_purchase_request(text))
 
     async def test_purchase_guidance_does_not_claim_saved_plan_is_purchased(self):
-        result = await orchestrator.purchase_guidance_node({})
+        result = await routing.purchase_guidance_node({})
         answer = result["messages"][0].text
         self.assertIn("不能代你投保", answer)
         self.assertIn("保存方案不等于投保", answer)
@@ -236,15 +238,15 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         service = SimpleNamespace(validate_plan_products=AsyncMock(side_effect=lambda plan: plan))
         with (
-            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
-            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
         ):
             for text in ("方案草稿已生成，请在方案卡片中**确认投保**。", "已为您完成支付。", "请点击立即付款", "保单已生效。"):
                 with self.subTest(text=text):
                     state = {"pending_plan": pending_plan(), "messages": [
                         HumanMessage("保存方案"), AIMessage(id="current", content=text),
                     ]}
-                    result = await orchestrator.validate_plan_node(state)
+                    result = await plan_workflow.validate_plan_node(state)
                     message = result.update["messages"][0]
                     self.assertEqual(message.id, "current")
                     self.assertIn("确认保存方案", message.text)
@@ -255,7 +257,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
                 state = {"pending_plan": pending_plan(), "messages": [
                     AIMessage(id="stale", content="请确认投保"), HumanMessage("生成方案"), AIMessage(id="ok", content=text),
                 ]}
-                result = await orchestrator.validate_plan_node(state)
+                result = await plan_workflow.validate_plan_node(state)
                 self.assertNotIn("messages", result.update)
 
     async def test_chitchat_filters_out_tool_calls_and_tool_messages(self):
@@ -294,8 +296,8 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             seen_interrupt_payload.update(payload)
             return {"action": "discard"}
 
-        with patch.object(orchestrator, "interrupt", side_effect=fake_interrupt):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+        with patch.object(plan_workflow, "interrupt", side_effect=fake_interrupt):
+            result = await plan_workflow.confirm_plan_node(state, runtime())
 
         self.assertEqual(seen_interrupt_payload["draft_id"], "draft-xyz")
         self.assertIsNone(result["pending_draft_id"])
@@ -307,9 +309,48 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual([m.content for m in filtered], ["用户真实问题", "助手回答"])
 
-        retry_cmd = await orchestrator.retry_recommendation_node({"retry_after_reject": 0})
+        retry_cmd = await plan_workflow.retry_recommendation_node({"retry_after_reject": 0})
         self.assertTrue(retry_cmd.update["messages"][0].additional_kwargs.get("internal_instruction"))
         self.assertEqual(retry_cmd.update["retry_after_reject"], 1)
+
+    def test_rework_never_uses_the_ordinary_missing_draft_budget(self):
+        from langgraph.graph import END
+
+        for attempts in (2, 5):
+            with self.subTest(attempts=attempts):
+                state = {
+                    "messages": [HumanMessage("换个方案"), AIMessage("已生成方案草稿。")],
+                    "retry_after_reject": attempts,
+                    "retry_unissued_plan_count": None,
+                }
+                self.assertEqual(plan_workflow.route_after_recommendation(state), END)
+                state["pending_plan"] = pending_plan()
+                self.assertEqual(plan_workflow.route_after_recommendation(state), "validate_plan")
+
+    async def test_resuming_queued_retry_checks_the_budget_before_invoking_the_advisor(self):
+        from langgraph.graph import END
+
+        for counters in (
+            {"retry_after_reject": 2},
+            {"retry_after_reject": 5},
+            {"retry_unissued_plan_count": 1},
+        ):
+            with self.subTest(counters=counters):
+                state = {
+                    **counters,
+                    "messages": [HumanMessage("生成方案"), AIMessage("已生成方案草稿。", id="old-reply")],
+                }
+                result = await plan_workflow.retry_recommendation_node(state)
+                self.assertEqual(result.goto, END)
+                self.assertIsNone(result.update["retry_after_reject"])
+                self.assertIsNone(result.update["retry_unissued_plan_count"])
+                self.assertEqual(result.update["messages"][-1].id, "old-reply")
+                self.assertIn("未保存", result.update["messages"][-1].text)
+
+                # 正好在最后一次生成了草稿，仍应先核验，不能把它当作失败清掉。
+                state["pending_plan"] = pending_plan()
+                result = await plan_workflow.retry_recommendation_node(state)
+                self.assertEqual(result.goto, "validate_plan")
 
     async def test_unissued_plan_draft_detection_and_retry_routing(self):
         from langgraph.graph import END
@@ -320,7 +361,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             "合计约 281.67元/年。请在方案卡片确认，确认后保存。"
         )
         self.assertEqual(
-            orchestrator.route_after_recommendation(
+            plan_workflow.route_after_recommendation(
                 {
                     "pending_plan": None,
                     "retry_after_reject": None,
@@ -334,13 +375,13 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             "retry_recommendation",
         )
 
-        # 超过 MAX_UNISSUED_PLAN_RETRY 后停止重试，避免死循环
+        # 超过 MAX_UNISSUED_PLAN_RETRIES 后停止重试，避免死循环
         self.assertEqual(
-            orchestrator.route_after_recommendation(
+            plan_workflow.route_after_recommendation(
                 {
                     "pending_plan": None,
                     "retry_after_reject": None,
-                    "retry_unissued_plan_count": orchestrator.MAX_UNISSUED_PLAN_RETRY,
+                    "retry_unissued_plan_count": plan_workflow.MAX_UNISSUED_PLAN_RETRIES,
                     "messages": [
                         HumanMessage(content="需要"),
                         AIMessage(content=false_claim),
@@ -358,7 +399,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             "方案草稿核对失败：产品已下架。",
         ):
             self.assertEqual(
-                orchestrator.route_after_recommendation(
+                plan_workflow.route_after_recommendation(
                     {
                         "pending_plan": None,
                         "retry_after_reject": None,
@@ -375,7 +416,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         # 仅查看当前轮次（最新真实用户消息之后）的 AI 回复，不被旧轮次误导
         self.assertEqual(
-            orchestrator.route_after_recommendation(
+            plan_workflow.route_after_recommendation(
                 {
                     "pending_plan": None,
                     "retry_after_reject": None,
@@ -391,7 +432,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             END,
         )
 
-        unissued_cmd = await orchestrator.retry_recommendation_node(
+        unissued_cmd = await plan_workflow.retry_recommendation_node(
             {"retry_after_reject": None, "retry_unissued_plan_count": None}
         )
         self.assertEqual(unissued_cmd.goto, "recommendation_plan")

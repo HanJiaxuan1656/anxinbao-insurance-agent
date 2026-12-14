@@ -9,7 +9,7 @@
 | [`rag-30-4modes-report.md`](rag-30-4modes-report.md) | 30 题条款检索（`dense` / `bm25` / `hybrid` / `hybrid_rerank`） | `hybrid_rerank` 在 30 题上达到 `hit_rate@1 = 1.0`、`mrr@1 = 1.0`，`p50 / p95` 延迟 `493.71 / 882.74 ms`。 |
 | [`rag-review-30-decisions.md`](rag-review-30-decisions.md) | 30 题证据复核记录 | 10 份原 PDF 的 SHA-256、页码与原文定位机检通过，AI 辅助语义复核 30/30 `approved`（非人工金标准）。 |
 | [`rag-reviewed-30.jsonl`](rag-reviewed-30.jsonl) | 30 题 RAG 评测基准集 | 含题目、产品 ID、条款文件名、PDF SHA-256 与标准证据页码。 |
-| [`agent-workflows-regression-report.md`](agent-workflows-regression-report.md) | Agent 工作流确定性离线回归 | 覆盖推荐/确认/转人工/理赔/审核/鉴权 7 类核心场景（329 项后端离线回归，含 47 项评测脚本测试，内存替身隔离外部依赖）。 |
+| [`agent-workflows-regression-report.md`](agent-workflows-regression-report.md) | Agent 工作流确定性离线回归 | 覆盖推荐/确认/转人工/理赔/审核/鉴权 7 类核心场景（340 项后端离线回归，含 47 项评测脚本测试，内存替身隔离外部依赖）。 |
 | [`e2e-multiturn-30.jsonl`](e2e-multiturn-30.jsonl) | 30 轮分组多轮端到端回答评测基准集 | 按 `session_group` 编成 20 个会话组，同组共享 `thread_id`；判据为 `expect.expected_behavior`。 |
 | [`e2e-multiturn-report.md`](e2e-multiturn-report.md) | 多轮对话复核报告 | 最近一次归档中 29/30 轮通过复核，12/12 道条款题的引用可定位，3/3 轮合理追问。三类业务中仅保存方案测到办理回执。 |
 | [`results/`](results/) | 逐题/逐轮原始记录与运行元数据 | 2026-12-02 归档 RAG 运行（120 条记录 + `report.json` + `run.json`）、2026-12-12 当前配置 RAG 重跑，以及 2026-12-12 三次分组多轮端到端采集（各 30 基准轮 + 2 确认轮，工具前后与提示词边界对照）；指标分别由 `scripts/eval_rag.py` 与 `scripts/eval_e2e.py` 重算生成。 |
