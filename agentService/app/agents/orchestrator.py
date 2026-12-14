@@ -1,6 +1,6 @@
 from contextlib import AsyncExitStack
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -118,62 +118,70 @@ def _internal_instruction_message(content: str) -> HumanMessage:
 
 # 一、定义节点
 
-# 1.路由节点
+# 只处理一句话中明确要求执行交易的指令。带条件、咨询或否定的表达交给原工作流。
+_DIRECT_PURCHASE = re.compile(
+    r"(?:请)?(?:我(?:现在)?(?:要|想)|帮我|替我|为我|给我|确认)?(?:立即|直接|现在就)?"
+    r"(?:投保|下单|支付|付款|出单)"
+    r"(?:(?:刚才|上面|前面|刚刚)?(?:的)?(?:这|那)?(?:个|份|款)?(?:方案|产品|保险|订单))?"
+    r"(?:[，,、]?(?:并|再|然后)?(?:帮我|替我)?(?:下单|支付|付款|出单))*[。！!]*"
+)
+
+
+def _is_direct_purchase_request(message: str) -> bool:
+    return _DIRECT_PURCHASE.fullmatch(re.sub(r"\s+", "", message)) is not None
+
+
+async def purchase_guidance_node(state: InsuranceAgentState) -> dict[str, Any]:
+    """用固定回复解释能力边界，不推断当前用户已保存、购买或支付。"""
+    return {"messages": [AIMessage(
+        "我不能代你投保、下单、支付或出单。保存方案不等于投保，确认保存不会扣款或让保单生效。\n\n"
+        "如果已经保存了方案，可以在「我的方案」里选择产品，点击「去投保」体验模拟流程。"
+        "实际投保请通过保险公司官方渠道办理。"
+    )]}
+
+
+# 固定说明是父图内部路由，不加入模型能选择的 Intent 枚举。
+RouteTarget = Literal[Intent, "purchase_guidance"]
+
+
 async def route_node(
     state: InsuranceAgentState,
     *,
     router: IntentRouter | None = None,
-) -> Command[Intent]:
-    """父图入口意图识别节点：先匹配规则寒暄，再路由至对应业务子图。"""
-    active_router = router or IntentRouter()
-    # 1.获取active_workflow，也就是上一轮会话的工作流
-    previous_workflow = state.get("active_workflow", "")
-    # 2.获取上轮AI消息
-    previous_ai_message = find_previous_ai_message(state['messages'])
-    # 3.拼接上下文
-    context = f"上轮对话工作流:{previous_workflow}\n上轮对话AI回复:{previous_ai_message}"
-    # 4.意图识别
-    result = await active_router.route(state['messages'][-1].content, context)
-
-    # 4.1.返回str，说明是寒暄，直接返回固定回复，跳至END
-    if isinstance(result, str):
+) -> Command[RouteTarget]:
+    """用户发来新消息时清除上一轮草稿，再路由至对应工作流。"""
+    previous = state.get("active_workflow", "")
+    reset = {
+        "previous_workflow": previous,
+        "pending_plan": None,
+        "pending_draft_id": None,
+        "retry_after_reject": None,
+        "retry_unissued_plan_count": None,
+        "pending_handoff": None,
+        "pending_handoff_draft_id": None,
+        "retry_handoff_count": None,
+        "pending_claim": None,
+        "pending_claim_draft_id": None,
+        "retry_claim_count": None,
+    }
+    messages = state["messages"]
+    current = messages[-1]
+    if isinstance(current, HumanMessage) and _is_direct_purchase_request(current.text):
         return Command(
-            update={
-                "messages": [AIMessage(content=result)],
-                "previous_workflow": previous_workflow,
-                "active_workflow": "chitchat",
-                "pending_plan": None,
-                "pending_draft_id": None,
-                "retry_after_reject": None,
-                "retry_unissued_plan_count": None,
-                "pending_handoff": None,
-                "pending_handoff_draft_id": None,
-                "retry_handoff_count": None,
-                "pending_claim": None,
-                "pending_claim_draft_id": None,
-                "retry_claim_count": None,
-            },
-            goto=END,
+            update={**reset, "active_workflow": "recommendation_plan"},
+            goto="purchase_guidance",
         )
 
-    # 4.2.返回RouteResult，记录上轮工作流、本轮工作流，并清理上一轮未确认的旧草稿
-    return Command(
-        update={
-            "previous_workflow": previous_workflow,
-            "active_workflow": result.intent,
-            "pending_plan": None,
-            "pending_draft_id": None,
-            "retry_after_reject": None,
-            "retry_unissued_plan_count": None,
-            "pending_handoff": None,
-            "pending_handoff_draft_id": None,
-            "retry_handoff_count": None,
-            "pending_claim": None,
-            "pending_claim_draft_id": None,
-            "retry_claim_count": None,
-        },
-        goto=result.intent,
-    )
+    previous_reply = find_previous_ai_message(messages)
+    context = f"上轮对话工作流:{previous}\n上轮对话AI回复:{previous_reply}"
+    result = await (router or IntentRouter()).route(current.content, context)
+    if isinstance(result, str):
+        return Command(
+            update={**reset, "active_workflow": "chitchat", "messages": [AIMessage(content=result)]},
+            goto=END,
+        )
+    return Command(update={**reset, "active_workflow": result.intent}, goto=result.intent)
+
 
 def find_previous_ai_message(messages: list[BaseMessage]) -> str:
     """查找本轮用户消息之前最近一条可展示的AI回复"""
@@ -190,6 +198,43 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
             return message.text
     # 如果是空消息
     return ""
+
+
+# 草稿处于未投保状态。交易动作及成功声明不能用作方案卡的按钮或操作提示。
+_PLAN_TRANSACTION = re.compile(
+    r"(?:确认投保(?!人|信息|资料|条件|资格|意向)|提交投保|立即投保|确认支付|立即支付|立即付款|确认付款)"
+    r"|(?:投保|支付|付款|扣款|下单|出单)已?成功|保单已生效|(?:已|成功)(?:为您|为你)?(?:完成)?(?:投保|支付|付款|扣款|下单|出单)"
+)
+
+
+_PLAN_NEGATION = re.compile(r"(?:不能|不等于|不代表|不可|不是|并非|不会|无需|不要|请勿|无法|不应|没有)(?:点击|选择|代你|代您)?$")
+
+
+def _misleading_plan_action(text: str) -> bool:
+    compact = re.sub(r"[\s*`“”‘’「」]+", "", text)
+    for match in _PLAN_TRANSACTION.finditer(compact):
+        prefix = compact[:match.start()]
+        if _PLAN_NEGATION.search(prefix):
+            continue
+        if re.search(r"(?:保险公司|官方)(?:的)?(?:页面|渠道|网站|官网)(?:上)?(?:点击|选择)?$", prefix):
+            continue
+        return True
+    return False
+
+
+def _plan_message_update(messages: list[BaseMessage]) -> dict[str, Any]:
+    """只修正本轮草稿说明，保留正常的条款回答和引用，不改旧消息。"""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, AIMessage) and not message.tool_calls and message.text:
+            if not _misleading_plan_action(message.text):
+                return {}
+            return {"messages": [AIMessage(
+                id=message.id,
+                content="请核对方案卡片里的产品和预算。点击「确认保存方案」只会保存这份推荐方案，不会投保、扣款或出单。",
+            )]}
+    return {"messages": [AIMessage(content="请核对草稿，点击「确认保存方案」仅保存方案，不会投保或扣款。")]}
 
 
 # 2.0 方案草稿入卡前校验：核对产品编号、名称、险种与在售状态，并签发草稿标识
@@ -241,6 +286,7 @@ async def validate_plan_node(
         )
 
     return {
+        **_plan_message_update(state.get("messages", [])),
         "pending_plan": validated_plan.model_dump(mode="json"),
         "pending_draft_id": str(uuid4()),
         "retry_unissued_plan_count": None,
@@ -268,7 +314,7 @@ async def confirm_plan_node(
             "interrupt_type": "plan_confirm",
             "draft_id": draft_id,
             "plan": pending_plan,
-            "confirm_info": "是否确认保存这份保险推荐方案？",
+            "confirm_info": "是否确认保存这份推荐方案？保存后仍为未投保状态，不会扣款或出单。",
             "action": ["approve", "reject", "discard"],
         }
     )
@@ -342,7 +388,7 @@ async def confirm_plan_node(
         **cleared,
         "retry_after_reject": None,
         "retry_unissued_plan_count": None,
-        "messages": [AIMessage(f"保险方案保存成功，方案编号：{plan_id}")],
+        "messages": [AIMessage(f"保险方案保存成功，方案编号：{plan_id}\n当前状态为未投保，本次保存没有下单或扣款。")],
     }
 
 
@@ -838,13 +884,14 @@ def init_insurance_orchestrator(
     """初始化保险顾问主Graph"""
     router = IntentRouter(resources=resources)
 
-    async def bound_route_node(state: InsuranceAgentState) -> Command[Intent]:
+    async def bound_route_node(state: InsuranceAgentState) -> Command[RouteTarget]:
         return await route_node(state, router=router)
 
     builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
     builder.add_node("route", bound_route_node)
     builder.add_node("chitchat", init_chitchat_agent(resources=resources))
     builder.add_node("recommendation_plan", init_insurance_advisor(resources=resources))
+    builder.add_node("purchase_guidance", purchase_guidance_node)
     builder.add_node("retry_recommendation", retry_recommendation_node)
     builder.add_node("validate_plan", validate_plan_node)
     builder.add_node("confirm_plan", confirm_plan_node)
@@ -858,6 +905,7 @@ def init_insurance_orchestrator(
 
     builder.add_edge(START, "route")
     builder.add_edge("chitchat", END)
+    builder.add_edge("purchase_guidance", END)
     # 有草稿先经 validate_plan 核对产品一致性后再进入确认；重做轮次没生成草稿则补推工具调用。
     builder.add_conditional_edges(
         "recommendation_plan",

@@ -1,0 +1,123 @@
+{
+  "recommend": {
+    "batch": "plan-retest-01",
+    "db": {
+      "plan_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "uninsured",
+            "receipt_matches": true
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 4,
+          "total_premium": "185.00",
+          "pricing_mode": "demo_formula"
+        },
+        {
+          "product_id": 30,
+          "total_premium": "110.00",
+          "pricing_mode": "demo_formula"
+        },
+        {
+          "product_id": 24,
+          "total_premium": "110.00",
+          "pricing_mode": "demo_formula"
+        }
+      ]
+    },
+    "chat": {
+      "started": 15,
+      "finished": 15,
+      "reported_usage": 15,
+      "input_tokens": 97393,
+      "output_tokens": 2178,
+      "total_tokens": 99571
+    },
+    "tools": {
+      "query_candidate_products": 2,
+      "get_product_pricing_schema": 3,
+      "calculate_premium_quote": 3,
+      "save_insurance_plan": 1
+    }
+  },
+  "ext-plan": {
+    "batch": "plan-retest-01",
+    "db": {
+      "plan_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "uninsured",
+            "receipt_matches": true
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        }
+      ]
+    },
+    "chat": {
+      "started": 11,
+      "finished": 11,
+      "reported_usage": 11,
+      "input_tokens": 51535,
+      "output_tokens": 1896,
+      "total_tokens": 53431
+    },
+    "tools": {
+      "query_candidate_products": 1,
+      "get_product_pricing_schema": 1,
+      "calculate_premium_quote": 1,
+      "save_insurance_plan": 1,
+      "resolve_product_by_name": 3
+    }
+  },
+  "ext-keep-only": {
+    "batch": "plan-retest-01",
+    "db": {
+      "plan_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "uninsured",
+            "receipt_matches": true
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        }
+      ]
+    },
+    "chat": {
+      "started": 16,
+      "finished": 16,
+      "reported_usage": 16,
+      "input_tokens": 91530,
+      "output_tokens": 2128,
+      "total_tokens": 93658
+    },
+    "tools": {
+      "query_candidate_products": 1,
+      "get_product_pricing_schema": 1,
+      "calculate_premium_quote": 1,
+      "save_insurance_plan": 1,
+      "resolve_product_by_name": 1,
+      "find_insurance_plan": 2
+    }
+  }
+}

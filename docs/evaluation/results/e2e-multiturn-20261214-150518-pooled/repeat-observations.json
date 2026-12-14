@@ -1,0 +1,19 @@
+{
+  "recommend": {
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 5,
+      "finished": 5,
+      "reported_usage": 5,
+      "input_tokens": 16031,
+      "output_tokens": 791,
+      "total_tokens": 16822
+    },
+    "tools": {
+      "query_candidate_products": 1
+    }
+  }
+}

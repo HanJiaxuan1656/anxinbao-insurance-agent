@@ -1,0 +1,3000 @@
+{
+  "schema_version": 1,
+  "benchmark_type": "retrieval_only",
+  "label_status": "reviewed",
+  "case_count": 30,
+  "cutoffs": [
+    1,
+    3,
+    5
+  ],
+  "modes": {
+    "dense": {
+      "case_count": 30,
+      "success_count": 30,
+      "error_count": 0,
+      "missing_count": 0,
+      "error_rate": 0.0,
+      "scope_violation_count": 0,
+      "latency_ms": {
+        "sample_count": 30,
+        "p50": 833.9152500266209,
+        "p95": 1693.0062000174073
+      },
+      "metrics": {
+        "hit_rate@1": 0.9666666666666667,
+        "evidence_recall@1": 0.9666666666666667,
+        "mrr@1": 0.9666666666666667,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.9777777777777777,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.9777777777777777
+      }
+    },
+    "bm25": {
+      "case_count": 30,
+      "success_count": 30,
+      "error_count": 0,
+      "missing_count": 0,
+      "error_rate": 0.0,
+      "scope_violation_count": 0,
+      "latency_ms": {
+        "sample_count": 30,
+        "p50": 62.55394988693297,
+        "p95": 79.06128999311477
+      },
+      "metrics": {
+        "hit_rate@1": 0.8666666666666667,
+        "evidence_recall@1": 0.8666666666666667,
+        "mrr@1": 0.8666666666666667,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.9277777777777777,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.9277777777777777
+      }
+    },
+    "hybrid": {
+      "case_count": 30,
+      "success_count": 30,
+      "error_count": 0,
+      "missing_count": 0,
+      "error_rate": 0.0,
+      "scope_violation_count": 0,
+      "latency_ms": {
+        "sample_count": 30,
+        "p50": 745.267599937506,
+        "p95": 1244.142605050001
+      },
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    "hybrid_rerank": {
+      "case_count": 30,
+      "success_count": 30,
+      "error_count": 0,
+      "missing_count": 0,
+      "error_rate": 0.0,
+      "scope_violation_count": 0,
+      "latency_ms": {
+        "sample_count": 30,
+        "p50": 1151.2256499845535,
+        "p95": 2286.1849750508545
+      },
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    }
+  },
+  "cases": [
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-004",
+      "category": "benefit_limit",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 5289.2294998746365,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-007",
+      "category": "grace_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 699.5234000496566,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-008",
+      "category": "policy_loan",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 696.2872000876814,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-010",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1723.6844999715686,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-011",
+      "category": "eligibility_end",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 667.6972999703139,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-012",
+      "category": "beneficiary",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1141.8790000025183,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-019",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 889.0668000094593,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-021",
+      "category": "coverage_selection",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 727.0987001247704,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-022",
+      "category": "coverage_extension",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 730.6991999503225,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-028",
+      "category": "waiting_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 727.0750000607222,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-033",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 684.324000030756,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-034",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 726.9201001618057,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-037",
+      "category": "contract_effective",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 680.2731999196112,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-040",
+      "category": "benefit_calculation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1178.1207001768053,
+      "retrieved_count": 3,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-042",
+      "category": "disease_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1655.510500073433,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 0.0,
+        "evidence_recall@1": 0.0,
+        "mrr@1": 0.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.3333333333333333,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.3333333333333333
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-048",
+      "category": "renewal",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 716.1665998864919,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-049",
+      "category": "deductible",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 735.5229998938739,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-054",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1022.3775999620557,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-058",
+      "category": "health_service",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 695.9679999854416,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-062",
+      "category": "compensation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 758.808699902147,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-063",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 852.1944000385702,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-064",
+      "category": "eligibility",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 839.5944000221789,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-066",
+      "category": "occupation_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 818.1339001748711,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-070",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1305.964499944821,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-074",
+      "category": "cooling_off",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1326.2940000277013,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-079",
+      "category": "premium_payment",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 856.7252999637276,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-081",
+      "category": "annuity_conversion",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 828.236100031063,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-083",
+      "category": "coverage_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 848.1682001147419,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-087",
+      "category": "debt_deduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 860.9917999710888,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "dense",
+      "case_id": "ins-rag-088",
+      "category": "policy_reduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1134.9484000820667,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-004",
+      "category": "benefit_limit",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 108.8029001839459,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-007",
+      "category": "grace_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 78.68300005793571,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-008",
+      "category": "policy_loan",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 76.21699990704656,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-010",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 77.09189993329346,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-011",
+      "category": "eligibility_end",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 76.23749994672835,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-012",
+      "category": "beneficiary",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 65.12339995242655,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-019",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 65.50160003826022,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 0.0,
+        "evidence_recall@1": 0.0,
+        "mrr@1": 0.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.5,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.5
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-021",
+      "category": "coverage_selection",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 62.96969996765256,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-022",
+      "category": "coverage_extension",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 79.37079994007945,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-028",
+      "category": "waiting_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 74.4892000220716,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-033",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.66940019465983,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-034",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 63.542099902406335,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-037",
+      "category": "contract_effective",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 60.596599942073226,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-040",
+      "category": "benefit_calculation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.906800139695406,
+      "retrieved_count": 2,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-042",
+      "category": "disease_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 56.26390012912452,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-048",
+      "category": "renewal",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 62.405999982729554,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 0.0,
+        "evidence_recall@1": 0.0,
+        "mrr@1": 0.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.5,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.5
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-049",
+      "category": "deductible",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 60.113499872386456,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-054",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 60.81750011071563,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-058",
+      "category": "health_service",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 60.96889986656606,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-062",
+      "category": "compensation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.59269995987415,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-063",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 62.0985000859946,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-064",
+      "category": "eligibility",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 62.67869984731078,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-066",
+      "category": "occupation_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 63.00049996934831,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-070",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.68990000151098,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-074",
+      "category": "cooling_off",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.967800138518214,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-079",
+      "category": "premium_payment",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 60.46109995804727,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 0.0,
+        "evidence_recall@1": 0.0,
+        "mrr@1": 0.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.5,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.5
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-081",
+      "category": "annuity_conversion",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 63.524500001221895,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-083",
+      "category": "coverage_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 62.42919992655516,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 0.0,
+        "evidence_recall@1": 0.0,
+        "mrr@1": 0.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 0.3333333333333333,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 0.3333333333333333
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-087",
+      "category": "debt_deduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 66.16350007243454,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "bm25",
+      "case_id": "ins-rag-088",
+      "category": "policy_reduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 61.90690002404153,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-004",
+      "category": "benefit_limit",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 757.3047999758273,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-007",
+      "category": "grace_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1095.8322999067605,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-008",
+      "category": "policy_loan",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 702.398199820891,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-010",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 690.7051000744104,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-011",
+      "category": "eligibility_end",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 683.53829998523,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-012",
+      "category": "beneficiary",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 727.7449001558125,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-019",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1165.504400152713,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-021",
+      "category": "coverage_selection",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 712.4431999400258,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-022",
+      "category": "coverage_extension",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 694.9644999112934,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-028",
+      "category": "waiting_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 696.4519999455661,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-033",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 665.0117000099272,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-034",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 682.2415001224726,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-037",
+      "category": "contract_effective",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 688.4698998183012,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-040",
+      "category": "benefit_calculation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 724.2523999884725,
+      "retrieved_count": 2,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-042",
+      "category": "disease_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 993.5596000868827,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-048",
+      "category": "renewal",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1182.7509999275208,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-049",
+      "category": "deductible",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 709.1085000429302,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-054",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 722.9524001013488,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-058",
+      "category": "health_service",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 725.6064999382943,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-062",
+      "category": "compensation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 733.2303998991847,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-063",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1099.4741001632065,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-064",
+      "category": "eligibility",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1294.3721001502126,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-066",
+      "category": "occupation_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 839.3117000814527,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-070",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 859.1525999363512,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-074",
+      "category": "cooling_off",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1304.0761000011116,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-079",
+      "category": "premium_payment",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 880.0848999526352,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-081",
+      "category": "annuity_conversion",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 850.5278998054564,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-083",
+      "category": "coverage_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 809.3648001085967,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-087",
+      "category": "debt_deduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 855.5379998870194,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid",
+      "case_id": "ins-rag-088",
+      "category": "policy_reduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1122.2616001032293,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-004",
+      "category": "benefit_limit",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 2404.21750000678,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-007",
+      "category": "grace_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1041.4936000015587,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-008",
+      "category": "policy_loan",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 972.9136000387371,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-010",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1611.6465001832694,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-011",
+      "category": "eligibility_end",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1037.1530998963863,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-012",
+      "category": "beneficiary",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1050.2808999735862,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-019",
+      "category": "age_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1102.3818000685424,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-021",
+      "category": "coverage_selection",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1169.2077999468893,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-022",
+      "category": "coverage_extension",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1555.0653000827879,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-028",
+      "category": "waiting_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1119.6556000504643,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-033",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 990.5197999905795,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-034",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1006.2855998985469,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-037",
+      "category": "contract_effective",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1338.3386000059545,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-040",
+      "category": "benefit_calculation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 984.126899857074,
+      "retrieved_count": 2,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-042",
+      "category": "disease_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1068.5727000236511,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-048",
+      "category": "renewal",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1087.533000158146,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-049",
+      "category": "deductible",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1450.8958000224084,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-054",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 984.2532998882234,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-058",
+      "category": "health_service",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1127.9433001764119,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-062",
+      "category": "compensation",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1006.7967001814395,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-063",
+      "category": "claim_notice",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1196.2776998989284,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-064",
+      "category": "eligibility",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1382.8950999304652,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-066",
+      "category": "occupation_scope",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1992.9469998460263,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-070",
+      "category": "benefit_condition",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1163.1702000740916,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-074",
+      "category": "cooling_off",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 2141.9230001047254,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-079",
+      "category": "premium_payment",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1216.5979000274092,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-081",
+      "category": "annuity_conversion",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1241.9083998538554,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-083",
+      "category": "coverage_period",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1139.2810998950154,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-087",
+      "category": "debt_deduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 3278.9597001392394,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    },
+    {
+      "mode": "hybrid_rerank",
+      "case_id": "ins-rag-088",
+      "category": "policy_reduction",
+      "status": "ok",
+      "error": null,
+      "latency_ms": 1412.2794000431895,
+      "retrieved_count": 5,
+      "scope_violation_count": 0,
+      "matched_evidence": [
+        "e1"
+      ],
+      "metrics": {
+        "hit_rate@1": 1.0,
+        "evidence_recall@1": 1.0,
+        "mrr@1": 1.0,
+        "hit_rate@3": 1.0,
+        "evidence_recall@3": 1.0,
+        "mrr@3": 1.0,
+        "hit_rate@5": 1.0,
+        "evidence_recall@5": 1.0,
+        "mrr@5": 1.0
+      }
+    }
+  ],
+  "answer_accuracy": null,
+  "task_success_rate": null,
+  "token_cost": null,
+  "provenance": {
+    "created_at": "2026-12-14T06:57:50.067768+00:00",
+    "dataset_sha256": "6f759012dda32abd96c1a5923fe91050d1d88a776749f3ce80165d46275282cb",
+    "git_commit": "4f6356d",
+    "command": "scripts/eval_rag.py --live"
+  }
+}

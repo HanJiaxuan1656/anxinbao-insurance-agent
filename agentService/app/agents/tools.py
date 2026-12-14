@@ -284,6 +284,9 @@ async def save_insurance_plan(
     本工具不会立即写库，父图会暂停并向用户展示确认卡片。
     """
 
+    # 后续模型输出先由父图核对，再一次性发给前端，避免错误操作指令被逐字推送。
+    if runtime.stream_writer:
+        runtime.stream_writer({"type": "plan_draft_pending"})
     # 产品合法性由父图确认节点在展示确认卡前和落库时统一校验；此处生成新草稿并清空旧草稿标识。
     return Command(
         update={
@@ -291,7 +294,7 @@ async def save_insurance_plan(
             "pending_draft_id": None,
             "messages": [
                 ToolMessage(
-                    content="方案草稿已生成，已提交用户确认，等待确认结果。",
+                    content="已生成待核对的方案草稿。按钮为“确认保存方案”，仅保存未投保方案，不下单、不扣款。",
                     tool_call_id=runtime.tool_call_id,
                 )
             ],

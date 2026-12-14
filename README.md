@@ -177,7 +177,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / eval_e2e.py 多轮评测 / export_demo_seed.py 演示数据导出）
 │   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
-│   ├── tests/                    # unittest 离线回归测试（265 项）
+│   ├── tests/                    # unittest 离线回归测试（319 项）
 │   ├── Dockerfile                # 后端服务容器镜像
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
@@ -514,23 +514,23 @@ python scripts/eval_rag.py --live      # 在当前知识库重跑四模式，按
 
 `--offline` 不需要 API Key 或外部服务；`--live` 需要 `DASHSCOPE_API_KEY`、Milvus 与 PostgreSQL。2026-12-12 在当前生产配置（DashScope embedding + `insurance_collection`）上的重跑结果为：`dense` hit@1 `0.9667`、`bm25` `0.8667`、`hybrid` `1.0000`、`hybrid_rerank` `1.0000`（120 条记录 0 错误），但 p50 延迟升至 `671.48 / 1074.97 ms`（当前 DashScope Embedding 下 `hybrid` 已饱和达 `1.0`，语义重排在此配置下主要是延迟开销）。归档运行使用 Ollama 4096 维 embedding 与另一 collection，**两次指标不可直接对比**，配置差异与口径边界见 [`docs/evaluation/README.md`](docs/evaluation/README.md)。
 
-端到端回答评测由 [`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集与重算。基准集 30 个轮次按 `session_group` 编成 20 个会话组，同组共享 `thread_id`，依赖上文的问法具备真实上下文；检测到中断时自动发送一次 `approve` 确认轮，确认轮不计入指标分母。判据为 `expect.expected_behavior`，按提示词阶段与工具契约做出的信息追问、阶段停留、能力边界声明属于预期行为。
+**端到端对话评测**覆盖 20 个会话组、30 个基准轮。2026-12-14 使用新版规则离线复核了 12 月 12 日的三次采集，未重新调用模型。查看[评测报告](docs/evaluation/e2e-multiturn-report.md)和[各次结果及评分口径](docs/evaluation/README.md#分组多轮端到端回答评测)。
 
-- `deepseek-v4.1-flash` 最新一次采集 30 轮、0 错误；答案正确率 `1.0000`（30/30）、correct 或 partial `1.0000`（30/30）、引用蕴含支持率 `1.0000`（12/12）、任务成功率 `1.0000`（30/30）、引用角标覆盖率 `1.0000`（12/12）、中断类型匹配率 `0.2500`（1/4），延迟 p50 / p95 `10983.12 / 16972.05 ms`。
-- **延迟口径与优化路径**：上述延迟为单次 `POST /api/v1/chat` 从发起到 `done` 事件结束的整轮墙钟时间（包含 1 次结构化意图路由 LLM + 工具串行决策与查询 + 检索重排 + 完整回答生成），SSE 已做流式传输，但未做首字流式与检索并发优化，也未单独拆分首字流式延迟（TTFT）。当前已在配置层预留 `ROUTE_PROVIDER` 独立通道开关，后续可进一步通过轻量化路由模型、产品名称归一化索引常驻内存缓存、多产品检索并发执行以及按需开关重排来压低首字与整轮耗时。
-- 两次 `plan_confirm` 中断后的自动确认轮均返回「保险方案保存成功」，HITL 闭环在真实模型对话中发生。顾问子图的 `resolve_product_by_name` 把产品名称、简称与条款文件名解析为 `product_id`，修复了首轮 3 条条款问答未定位到产品的问题；转人工子图 SYSTEM_PROMPT 随后新增「服务能力边界」，如实声明异步工单回电、不转接真人坐席。基准集、判据与标注规则在三次采集中均未改动。三次归档按时间保留作对照：`190436`（工具前，答案正确率 `0.8667`、任务成功率 `0.9000`、引用角标 `9/12`、p50 `8828.98 ms`）→ `194306`（工具后 `0.9667 / 1.0000 / 12/12`、p50 `11543.06 ms`）→ `200521`（本次 `1.0000 / 1.0000 / 12/12`、p50 `10983.12 ms`）。本次唯一标注变化是 `mt-017` 由 `partial` 转 `correct`，因本轮响应形态与判据描述一致；该轮在 recommend 组，与 handoff 子图提示词改动无关。详见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md) 与运行目录下的 `notes.md`。
-- 标注主体为 AI 辅助初判（`ai_assisted`），非人工金标准；30 轮为小样本，结论不升级为生产质量承诺。
+- 最新归档的 AI 辅助标注将 30 轮全部判为正确。复核后 **29/30** 轮通过。`mt-016` 把保存推荐方案说成了确认投保，实际回执只显示方案已保存。
+- 12 道条款题的正文角标全部可追溯到指定产品和条款。这 12 道题来自已有检索题库，只覆盖 4 款产品。引用是否支持结论仍需语义复核。
+- 三类业务中，只有保存方案要求实际确认并取得回执。两次方案确认都收到成功回执，其中一次属于额外触发。理赔和转人工的 3 次追问符合当轮要求，未验证建单结果。
+- 整轮耗时 P50 / P95 为 10.98 / 16.97 秒，包含模型推理、工具调用与流式传输。历史记录没有单独统计首字耗时。
 
 ```bash
 cd agentService
 python scripts/eval_e2e.py --score                  # 从归档记录重算，无网可跑
 python scripts/eval_e2e.py --score --write-report  # 重建 docs/evaluation/e2e-multiturn-report.md
-python scripts/eval_e2e.py --collect               # 重新采集，需要模型凭据与 API 成本
+python scripts/eval_e2e.py --collect               # 仅限测试环境，会调用模型并自动确认可办理的草稿
 ```
 
 ## 测试与构建
 
-后端离线回归测试（265 项）：
+后端离线回归测试（319 项）：
 
 ```bash
 cd agentService
@@ -550,7 +550,7 @@ npm run build
 
 前端单元测试 44 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射与画像预填校验、投保客户/健康告知与投保人/被保人/受益人校验、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 265 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 319 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
 
 ## 已知限制
 
@@ -559,7 +559,7 @@ npm run build
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 265 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，答案正确率 / 引用蕴含 / 任务成功率见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 319 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
 - **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放；增量迁移脚本位于 [`deploy/postgres/migrations/`](deploy/postgres/migrations/README.md)，已初始化的库按版本号顺序执行 V15 / V16 即可补齐字段与索引，首次初始化仍由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 

@@ -336,6 +336,21 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.event for event in result], ["message", "done"])
         self.assertEqual(result[0].data, "固定兜底回复")
 
+    async def test_draft_tokens_wait_for_the_validated_message_before_the_card(self):
+        async def stream_draft(*args, **kwargs):
+            self.model.calls += 1
+            yield (), "custom", {"type": "plan_draft_pending"}
+            for value in ("已生成方案草稿，请在确认卡片核对后点击确认", "投保"):
+                yield (), "messages", (AIMessageChunk(id="draft", content=value), {"langgraph_node": "model"})
+
+        self.model.astream = stream_draft
+        self.model.interrupt_value = {"interrupt_type": "plan_confirm", "plan": {}, "draft_id": "d"}
+        self.model.final_message = AIMessage(content="请核对并确认保存方案。")
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([e.event for e in result], ["message", "interrupt", "done"])
+        self.assertEqual(result[0].data, self.model.final_message.text)
+
     async def test_interrupt_emits_interrupt_and_persists_custom_info(self):
         self.model.emit_custom = True
         self.model.interrupt_value = {"confirm_info": "是否确认保存？", "plan": {"items": []}}
@@ -919,7 +934,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
                         },
                     ],
                 ),
-                AIMessage(content="已为您生成方案草稿，请确认。"),
+                AIMessage(content="已生成方案草稿，请在确认卡片核对后点击确认投保：\n产品A"),
             ],
         ]
         self.client = self._build_client(turns)
@@ -1006,6 +1021,32 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             return json.loads(data)
         raise AssertionError("SSE stream did not emit interrupt event")
 
+    def test_direct_purchase_returns_same_explanation_in_stream_and_history(self):
+        from app.agents import orchestrator
+
+        with (
+            patch.object(orchestrator, "IntentRouter"),
+            patch.object(orchestrator, "init_chitchat_agent", return_value=lambda state: {}),
+            patch.object(orchestrator, "init_insurance_advisor", return_value=lambda state: {}),
+            patch.object(orchestrator, "init_claim_agent", return_value=lambda state: {}),
+            patch.object(orchestrator, "init_human_handoff_agent", return_value=lambda state: {}),
+        ):
+            self.agent = orchestrator.init_insurance_orchestrator(InMemorySaver())
+            response = self.client.post(
+                "/api/v1/chat",
+                json={"thread_id": str(self.thread_id), "message": "我要投保刚才这个方案"},
+            )
+        self.assertNotIn("event: interrupt", response.text)
+        self.assertIn("event: done", response.text)
+        history_service = ChatThreadService(self.sessions(), self.agent)
+        history_service.repository = SimpleNamespace(find_owned=AsyncMock(return_value=object()))
+        history = asyncio.run(history_service.get_history(self.thread_id, 7))
+        self.assertIsNone(history.interrupt)
+        self.assertEqual([m.role for m in history.messages], ["user", "assistant"])
+        reply = history.messages[-1].content
+        self.assertIn("保存方案不等于投保", reply)
+        self.assertEqual(response.text.count(json.dumps(reply, ensure_ascii=False)), 1)
+
     def test_recommend_persists_candidates_keeps_interrupt_and_approves(self):
         from app.agents import orchestrator
 
@@ -1050,6 +1091,13 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertIsNotNone(history.interrupt)
             self.assertEqual(history.interrupt["draft_id"], draft_id)
             self.assertNotIn("candidate_products", history.messages[-1].additional_info or {})
+            self.assertNotIn("确认投保", rec_res.text)
+            self.assertIn("确认保存方案", history.messages[-1].content)
+            self.assertNotIn("确认投保", history.messages[-1].content)
+            self.assertEqual(rec_res.text.count(json.dumps(history.messages[-1].content, ensure_ascii=False)), 1)
+            self.assertIn("不会扣款", interrupt_payload["confirm_info"])
+            self.assertEqual(interrupt_payload["plan"]["status"], "uninsured")
+            plan_service.create_plan.assert_not_awaited()
 
             # 点击确认保存能够正常恢复并入库
             approve_res = self.client.post(
@@ -1061,6 +1109,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             )
             self.assertEqual(approve_res.status_code, 200)
             self.assertIn(str(saved_plan_id), approve_res.text)
+            self.assertIn("未投保", approve_res.text)
             plan_service.create_plan.assert_awaited_once()
 
             # 重复提交同一个 draft_id 返回 409 拦截
@@ -1168,6 +1217,8 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertIsNotNone(hist1.interrupt)
             self.assertEqual(hist1.interrupt["draft_id"], draft1)
             self.assertEqual(hist1.messages[-1].additional_info["ref-001"]["content"], "等待期90天")
+            self.assertIn("等待期为90天[ref-001]", hist1.messages[-1].content)
+            self.assertIn("等待期为90天[ref-001]", rec_res.text)
 
             # 提交 reject 带着调整意见重做，产生第二轮引用与新草稿
             rej_res = client.post(

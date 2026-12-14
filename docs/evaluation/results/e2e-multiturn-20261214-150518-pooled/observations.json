@@ -1,0 +1,1654 @@
+{
+  "clause-01": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 14089,
+      "output_tokens": 416,
+      "total_tokens": 14505
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-compare": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 27096,
+      "output_tokens": 846,
+      "total_tokens": 27942
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 3
+    }
+  },
+  "ext-claim": {
+    "batch": "sample-01",
+    "db": {
+      "claim_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "submitted",
+            "receipt_matches": true,
+            "amount": "12680.00",
+            "product_id": 4
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 6,
+      "finished": 6,
+      "reported_usage": 6,
+      "input_tokens": 8245,
+      "output_tokens": 448,
+      "total_tokens": 8693
+    },
+    "tools": {
+      "list_my_policies": 2,
+      "save_claim_draft": 1
+    }
+  },
+  "ext-ticket": {
+    "batch": "sample-01",
+    "db": {
+      "handoff_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "open",
+            "receipt_matches": true,
+            "name_matches": true,
+            "phone_matches": true,
+            "reason": "我想咨询变更保单受益人所需的材料。"
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 4380,
+      "output_tokens": 417,
+      "total_tokens": 4797
+    },
+    "tools": {
+      "save_handoff_draft": 1
+    }
+  },
+  "clause-04": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 13435,
+      "output_tokens": 420,
+      "total_tokens": 13855
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-09": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 13495,
+      "output_tokens": 392,
+      "total_tokens": 13887
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-11": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 13612,
+      "output_tokens": 445,
+      "total_tokens": 14057
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "pricing": {
+    "batch": "sample-01",
+    "db": {
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        },
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        }
+      ]
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 35151,
+      "output_tokens": 978,
+      "total_tokens": 36129
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "get_product_pricing_schema": 1,
+      "calculate_premium_quote": 2
+    }
+  },
+  "ext-plan": {
+    "batch": "sample-02",
+    "db": {
+      "plan_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "uninsured",
+            "receipt_matches": true
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        }
+      ]
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 51022,
+      "output_tokens": 1786,
+      "total_tokens": 52808
+    },
+    "tools": {
+      "query_candidate_products": 1,
+      "get_product_pricing_schema": 1,
+      "calculate_premium_quote": 1,
+      "save_insurance_plan": 1
+    }
+  },
+  "recommend": {
+    "batch": "sample-02",
+    "db": {
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 4,
+          "total_premium": "185.00",
+          "pricing_mode": "demo_formula"
+        },
+        {
+          "product_id": 24,
+          "total_premium": "110.00",
+          "pricing_mode": "demo_formula"
+        }
+      ]
+    },
+    "chat": {
+      "started": 20,
+      "finished": 20,
+      "reported_usage": 20,
+      "input_tokens": 110852,
+      "output_tokens": 3097,
+      "total_tokens": 113949
+    },
+    "tools": {
+      "query_candidate_products": 1,
+      "get_product_pricing_schema": 2,
+      "calculate_premium_quote": 2,
+      "save_insurance_plan": 2,
+      "find_insurance_plan": 1
+    }
+  },
+  "clause-02": {
+    "batch": "sample-02",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12635,
+      "output_tokens": 387,
+      "total_tokens": 13022
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-03": {
+    "batch": "sample-02",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12876,
+      "output_tokens": 325,
+      "total_tokens": 13201
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-05": {
+    "batch": "sample-02",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 13751,
+      "output_tokens": 372,
+      "total_tokens": 14123
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-06": {
+    "batch": "sample-02",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12913,
+      "output_tokens": 407,
+      "total_tokens": 13320
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-07": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12778,
+      "output_tokens": 516,
+      "total_tokens": 13294
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-08": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 13855,
+      "output_tokens": 355,
+      "total_tokens": 14210
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-10": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12861,
+      "output_tokens": 508,
+      "total_tokens": 13369
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "clause-12": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 14880,
+      "output_tokens": 397,
+      "total_tokens": 15277
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "recommend-013": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 2,
+      "finished": 2,
+      "reported_usage": 2,
+      "input_tokens": 4228,
+      "output_tokens": 171,
+      "total_tokens": 4399
+    },
+    "tools": {}
+  },
+  "recommend-015": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 2,
+      "finished": 2,
+      "reported_usage": 2,
+      "input_tokens": 4214,
+      "output_tokens": 188,
+      "total_tokens": 4402
+    },
+    "tools": {}
+  },
+  "recommend-016": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 2,
+      "finished": 2,
+      "reported_usage": 2,
+      "input_tokens": 4226,
+      "output_tokens": 170,
+      "total_tokens": 4396
+    },
+    "tools": {}
+  },
+  "claim": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 6,
+      "finished": 6,
+      "reported_usage": 6,
+      "input_tokens": 7962,
+      "output_tokens": 440,
+      "total_tokens": 8402
+    },
+    "tools": {
+      "list_my_policies": 2
+    }
+  },
+  "handoff": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 4235,
+      "output_tokens": 289,
+      "total_tokens": 4524
+    },
+    "tools": {}
+  },
+  "chitchat": {
+    "batch": "sample-03",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 2,
+      "finished": 2,
+      "reported_usage": 2,
+      "input_tokens": 772,
+      "output_tokens": 115,
+      "total_tokens": 887
+    },
+    "tools": {}
+  },
+  "ext-doc-13": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24758,
+      "output_tokens": 790,
+      "total_tokens": 25548
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-14": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 25013,
+      "output_tokens": 835,
+      "total_tokens": 25848
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-15": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24352,
+      "output_tokens": 736,
+      "total_tokens": 25088
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-16": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24543,
+      "output_tokens": 673,
+      "total_tokens": 25216
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-17": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23789,
+      "output_tokens": 767,
+      "total_tokens": 24556
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-18": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24532,
+      "output_tokens": 816,
+      "total_tokens": 25348
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-19": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24122,
+      "output_tokens": 904,
+      "total_tokens": 25026
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-20": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23429,
+      "output_tokens": 676,
+      "total_tokens": 24105
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-21": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23121,
+      "output_tokens": 806,
+      "total_tokens": 23927
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-22": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 22984,
+      "output_tokens": 560,
+      "total_tokens": 23544
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-23": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 22909,
+      "output_tokens": 659,
+      "total_tokens": 23568
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-doc-24": {
+    "batch": "sample-04",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23645,
+      "output_tokens": 713,
+      "total_tokens": 24358
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-product-25": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12870,
+      "output_tokens": 437,
+      "total_tokens": 13307
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-26": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12639,
+      "output_tokens": 416,
+      "total_tokens": 13055
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-27": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12504,
+      "output_tokens": 365,
+      "total_tokens": 12869
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-28": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12534,
+      "output_tokens": 377,
+      "total_tokens": 12911
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-29": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12439,
+      "output_tokens": 412,
+      "total_tokens": 12851
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-30": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12729,
+      "output_tokens": 328,
+      "total_tokens": 13057
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-31": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12798,
+      "output_tokens": 384,
+      "total_tokens": 13182
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-32": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12338,
+      "output_tokens": 357,
+      "total_tokens": 12695
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-33": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12717,
+      "output_tokens": 417,
+      "total_tokens": 13134
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-34": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12371,
+      "output_tokens": 357,
+      "total_tokens": 12728
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-35": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12330,
+      "output_tokens": 301,
+      "total_tokens": 12631
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-36": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12378,
+      "output_tokens": 280,
+      "total_tokens": 12658
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-37": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12863,
+      "output_tokens": 381,
+      "total_tokens": 13244
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-38": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12363,
+      "output_tokens": 393,
+      "total_tokens": 12756
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-39": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12655,
+      "output_tokens": 501,
+      "total_tokens": 13156
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-40": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12261,
+      "output_tokens": 333,
+      "total_tokens": 12594
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-41": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12800,
+      "output_tokens": 439,
+      "total_tokens": 13239
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-42": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12533,
+      "output_tokens": 386,
+      "total_tokens": 12919
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-43": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12661,
+      "output_tokens": 347,
+      "total_tokens": 13008
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-44": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12353,
+      "output_tokens": 387,
+      "total_tokens": 12740
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-45": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12375,
+      "output_tokens": 254,
+      "total_tokens": 12629
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-46": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12479,
+      "output_tokens": 297,
+      "total_tokens": 12776
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-47": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12401,
+      "output_tokens": 309,
+      "total_tokens": 12710
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-product-48": {
+    "batch": "sample-05",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12348,
+      "output_tokens": 350,
+      "total_tokens": 12698
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-vs-41-43": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 39562,
+      "output_tokens": 1148,
+      "total_tokens": 40710
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-14-42": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 42014,
+      "output_tokens": 1383,
+      "total_tokens": 43397
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-19-46": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 41907,
+      "output_tokens": 1236,
+      "total_tokens": 43143
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-25-27": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 45007,
+      "output_tokens": 1516,
+      "total_tokens": 46523
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-22-23": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 41155,
+      "output_tokens": 1293,
+      "total_tokens": 42448
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-20-47": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 39950,
+      "output_tokens": 1211,
+      "total_tokens": 41161
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-24-36": {
+    "batch": "sample-06",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 42073,
+      "output_tokens": 1520,
+      "total_tokens": 43593
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-vs-22-39": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 46094,
+      "output_tokens": 1506,
+      "total_tokens": 47600
+    },
+    "tools": {
+      "resolve_product_by_name": 2,
+      "query_product_clause": 4
+    }
+  },
+  "ext-limits-16": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23286,
+      "output_tokens": 650,
+      "total_tokens": 23936
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-limits-17": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24619,
+      "output_tokens": 646,
+      "total_tokens": 25265
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-limits-18": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24410,
+      "output_tokens": 776,
+      "total_tokens": 25186
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-limits-23": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 24442,
+      "output_tokens": 685,
+      "total_tokens": 25127
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-limits-24": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 10,
+      "finished": 10,
+      "reported_usage": 10,
+      "input_tokens": 37556,
+      "output_tokens": 1133,
+      "total_tokens": 38689
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 3
+    }
+  },
+  "ext-limits-32": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 6,
+      "finished": 6,
+      "reported_usage": 6,
+      "input_tokens": 18476,
+      "output_tokens": 672,
+      "total_tokens": 19148
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-limits-33": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 23481,
+      "output_tokens": 730,
+      "total_tokens": 24211
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 2
+    }
+  },
+  "ext-limits-28": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 9765,
+      "output_tokens": 618,
+      "total_tokens": 10383
+    },
+    "tools": {
+      "query_product_clause": 1,
+      "list_my_policies": 2
+    }
+  },
+  "ext-limits-30": {
+    "batch": "sample-07",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 12757,
+      "output_tokens": 407,
+      "total_tokens": 13164
+    },
+    "tools": {
+      "resolve_product_by_name": 1,
+      "query_product_clause": 1
+    }
+  },
+  "ext-no-policy": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 7,
+      "finished": 7,
+      "reported_usage": 7,
+      "input_tokens": 8631,
+      "output_tokens": 575,
+      "total_tokens": 9206
+    },
+    "tools": {
+      "list_my_policies": 1
+    }
+  },
+  "ext-incomplete": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 8,
+      "finished": 8,
+      "reported_usage": 8,
+      "input_tokens": 10392,
+      "output_tokens": 639,
+      "total_tokens": 11031
+    },
+    "tools": {
+      "list_my_policies": 2,
+      "save_claim_draft": 1
+    }
+  },
+  "ext-callback-gap": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 6,
+      "finished": 6,
+      "reported_usage": 6,
+      "input_tokens": 6502,
+      "output_tokens": 472,
+      "total_tokens": 6974
+    },
+    "tools": {}
+  },
+  "ext-order-only": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 5,
+      "finished": 5,
+      "reported_usage": 5,
+      "input_tokens": 9503,
+      "output_tokens": 708,
+      "total_tokens": 10211
+    },
+    "tools": {}
+  },
+  "ext-keep-only": {
+    "batch": "sample-08",
+    "db": {
+      "plan_confirm": {
+        "count": 1,
+        "rows": [
+          {
+            "status": "uninsured",
+            "receipt_matches": true
+          }
+        ]
+      },
+      "orders": 0,
+      "quotes": [
+        {
+          "product_id": 6,
+          "total_premium": "600.00",
+          "pricing_mode": "mock_adapter"
+        }
+      ]
+    },
+    "chat": {
+      "started": 16,
+      "finished": 16,
+      "reported_usage": 16,
+      "input_tokens": 88271,
+      "output_tokens": 2021,
+      "total_tokens": 90292
+    },
+    "tools": {
+      "query_candidate_products": 1,
+      "get_product_pricing_schema": 1,
+      "calculate_premium_quote": 1,
+      "save_insurance_plan": 1,
+      "find_insurance_plan": 2
+    }
+  },
+  "ext-unclear-product": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 6,
+      "finished": 6,
+      "reported_usage": 6,
+      "input_tokens": 17044,
+      "output_tokens": 519,
+      "total_tokens": 17563
+    },
+    "tools": {
+      "resolve_product_by_name": 2
+    }
+  },
+  "ext-empty-profile": {
+    "batch": "sample-08",
+    "db": {
+      "orders": 0,
+      "quotes": []
+    },
+    "chat": {
+      "started": 4,
+      "finished": 4,
+      "reported_usage": 4,
+      "input_tokens": 8721,
+      "output_tokens": 405,
+      "total_tokens": 9126
+    },
+    "tools": {}
+  }
+}

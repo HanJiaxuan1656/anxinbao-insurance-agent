@@ -155,6 +155,78 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pending_plan", llm_cmd.update)
         self.assertIsNone(llm_cmd.update["pending_plan"])
 
+    async def test_direct_purchase_request_routes_to_guidance_without_plan_card(self):
+        router = SimpleNamespace(route=AsyncMock())
+        command = await orchestrator.route_node(
+            {
+                "messages": [
+                    AIMessage(content="方案已保存，当前状态为未投保。"),
+                    HumanMessage(content="我要投保刚才这个方案"),
+                ],
+                "active_workflow": "recommendation_plan",
+                "pending_plan": pending_plan(),
+            },
+            router=router,
+        )
+
+        self.assertEqual(command.goto, "purchase_guidance")
+        self.assertIsNone(command.update["pending_plan"])
+        router.route.assert_not_awaited()
+
+    async def test_purchase_wording_is_not_treated_as_plan_generation(self):
+        self.assertTrue(orchestrator._is_direct_purchase_request("我要投保刚才这个方案"))
+        self.assertTrue(orchestrator._is_direct_purchase_request("帮我下单并支付"))
+        self.assertFalse(orchestrator._is_direct_purchase_request("给我出一份可以直接投保的方案"))
+        self.assertFalse(orchestrator._is_direct_purchase_request("确认保存方案"))
+        self.assertFalse(orchestrator._is_direct_purchase_request("投保年龄范围是多少"))
+
+    async def test_purchase_filter_keeps_questions_and_negations_in_the_advisor(self):
+        for text in (
+            "我要投保这款产品，需要哪些资料？", "帮我确认投保人信息", "我要投保的年龄要求是什么",
+            "别帮我下单并支付", "我想投保但还没决定，能帮我比较一下吗？", "我要直接投保的方案说明",
+            "我想投保，先给我生成一份方案", "我要投保吗？", "我想知道能否直接投保",
+            "帮我确认支付成功了吗？", "请帮我出一份可以直接投保的方案", "我想投保额高的产品",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(orchestrator._is_direct_purchase_request(text))
+        for text in ("我要投保", "请帮我下单并支付。", "确认支付，帮我出单", "我想直接投保这个方案！", "帮我付款", "请立即投保"):
+            with self.subTest(text=text):
+                self.assertTrue(orchestrator._is_direct_purchase_request(text))
+
+    async def test_purchase_guidance_does_not_claim_saved_plan_is_purchased(self):
+        result = await orchestrator.purchase_guidance_node({})
+        answer = result["messages"][0].text
+        self.assertIn("不能代你投保", answer)
+        self.assertIn("保存方案不等于投保", answer)
+        self.assertNotIn("确认投保", answer)
+
+    async def test_unsafe_draft_wording_is_replaced_by_message_id_only_for_this_turn(self):
+        @asynccontextmanager
+        async def fake_session_factory():
+            yield object()
+
+        service = SimpleNamespace(validate_plan_products=AsyncMock(side_effect=lambda plan: plan))
+        with (
+            patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
+            patch.object(orchestrator, "InsurancePlanService", return_value=service),
+        ):
+            for text in ("方案草稿已生成，请在方案卡片中**确认投保**。", "已为您完成支付。", "请点击立即付款", "保单已生效。"):
+                with self.subTest(text=text):
+                    state = {"pending_plan": pending_plan(), "messages": [
+                        HumanMessage("保存方案"), AIMessage(id="current", content=text),
+                    ]}
+                    result = await orchestrator.validate_plan_node(state)
+                    self.assertEqual(result["messages"][0].id, "current")
+                    self.assertIn("确认保存方案", result["messages"][0].text)
+                    self.assertNotIn(text, result["messages"][0].text)
+            for text in ("请确认投保人信息后保存。", "确认保存后，请在保险公司页面办理投保。", "保存方案不等于投保。",
+                         "仅保存，不是确认投保。", "确认保存方案不会立即投保。", "请勿点击确认投保。",
+                         "这里不代表保单已生效。", "请确认保存，保存后可在保险公司页面点击确认投保。"):
+                state = {"pending_plan": pending_plan(), "messages": [
+                    AIMessage(id="stale", content="请确认投保"), HumanMessage("生成方案"), AIMessage(id="ok", content=text),
+                ]}
+                self.assertNotIn("messages", await orchestrator.validate_plan_node(state))
+
     async def test_chitchat_filters_out_tool_calls_and_tool_messages(self):
         seen_inputs = []
 

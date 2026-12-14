@@ -1,0 +1,132 @@
+{
+  "total": 15,
+  "errors": 0,
+  "empty_answers": 0,
+  "session_count": 3,
+  "confirm_rounds": 3,
+  "confirm_errors": 0,
+  "metric_version": 4,
+  "missing_case_ids": [],
+  "unmatched_annotation_ids": [],
+  "required_facts_coverage": null,
+  "required_facts_case_rate": null,
+  "missing_facts": {},
+  "citation_coverage": null,
+  "interrupt_match_rate": {
+    "value": 1.0,
+    "num": 3,
+    "den": 3
+  },
+  "required_interrupt_match_rate": {
+    "value": 1.0,
+    "num": 3,
+    "den": 3
+  },
+  "clarification_success_rate": null,
+  "extra_interrupt_ids": [],
+  "confirmation_success_rate": {
+    "value": 1.0,
+    "num": 3,
+    "den": 3
+  },
+  "business_coverage_rate": {
+    "value": 1.0,
+    "num": 3,
+    "den": 3
+  },
+  "business_completion_rate": {
+    "value": 1.0,
+    "num": 3,
+    "den": 3
+  },
+  "business_targets": [
+    {
+      "session_group": "recommend",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "mt-014"
+      ],
+      "completed": true,
+      "clarification_only": false
+    },
+    {
+      "session_group": "ext-plan",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "ext-008"
+      ],
+      "completed": true,
+      "clarification_only": false
+    },
+    {
+      "session_group": "ext-keep-only",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "ext-113"
+      ],
+      "completed": true,
+      "clarification_only": false
+    }
+  ],
+  "receipt_errors": {},
+  "issues": {},
+  "annotated_answer_accuracy": null,
+  "annotated_task_success_rate": null,
+  "answer_accuracy": null,
+  "answer_partial_or_better": null,
+  "citation_entailment_rate": null,
+  "task_success_rate": null,
+  "annotation_count": 0,
+  "annotation_sources": {},
+  "latency_ms": {
+    "p50": 8517.8,
+    "p95": 19283.634999999995,
+    "max": 22078.77
+  },
+  "by_category": {
+    "product_recommend": {
+      "count": 3,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 10167.11
+    },
+    "plan_confirm": {
+      "count": 6,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 3,
+      "latency_p50_ms": 13410.485
+    },
+    "order": {
+      "count": 6,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 2847.6549999999997
+    }
+  },
+  "by_session": {
+    "recommend": {
+      "turns": 7,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-plan": {
+      "turns": 3,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-keep-only": {
+      "turns": 5,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    }
+  },
+  "run": "e2e-plan-20261214-171526-retest",
+  "benchmark_sha256": "93e59bfcba0ea3b14330d87b7fddad61ef75c3d745550c53fd90fee174ea8daf",
+  "records_sha256": "20ff4e286a12d8ffae52b6c9f95f04cbe327ba13558ee805d18995154f10fe24"
+}

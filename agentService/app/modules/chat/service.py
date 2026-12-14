@@ -521,11 +521,15 @@ class ChatService:
             )
             streamed_text = ""
             preamble_filter = _ToolPreambleFilter()
+            wait_for_plan = False
 
             async with aclosing(stream):
                 # subgraphs=True 时事件是 (namespace, mode, payload) 三元组
                 async for _, mode, payload in stream:
                     if mode == "custom":
+                        if isinstance(payload, dict) and payload.get("type") == "plan_draft_pending":
+                            wait_for_plan = True
+                            continue
                         # writer 写入的是 {"type": ..., "data": sources}；
                         # 前端只认裸 sources 对象，这里把 data 解包后推送。
                         sse_data = (
@@ -541,6 +545,9 @@ class ChatService:
                         )
                         continue
 
+                    if wait_for_plan:
+                        # 草稿话术可能跨多个 token，必须等父图核验结束后再显示。
+                        continue
                     message, metadata = payload
                     # route 节点是内部意图识别，不该把它的输出推给前端。
                     # 百炼走 function_calling 时结构化结果在 tool_calls 里、正文为空；
@@ -564,47 +571,21 @@ class ChatService:
                         streamed_text += text
                         yield ServerSentEvent(data=text, event="message")
 
-            for leftover in preamble_filter.drain():
-                streamed_text += leftover
-                yield ServerSentEvent(data=leftover, event="message")
+            if not wait_for_plan:
+                for leftover in preamble_filter.drain():
+                    streamed_text += leftover
+                    yield ServerSentEvent(data=leftover, event="message")
 
-            # interrupt 时本轮没有新的可展示回答：先把中断交给前端，
-            # 只在本轮确实生成过新 AIMessage 时才绑定引用，避免误绑到上一轮旧消息。
+            # 只使用本轮新增的非工具消息，让实时回答、刷新后的历史和引用都指向同一条文本。
             snapshot = await self.agent.aget_state(config)
             interrupts = extract_interrupts(snapshot)
-            if interrupts:
-                for item in interrupts:
-                    yield ServerSentEvent(data=item.value, event="interrupt")
-                # 仅绑定本轮新增的 AI 消息 id，防止无新消息时覆盖上一轮历史引用。
-                final_message = await self._final_message(
-                    config, snapshot, baseline_count=baseline_count
-                )
-                await self._persist_additional_info(
-                    config,
-                    collected_info,
-                    final_message,
-                    baseline_count=baseline_count,
-                )
-                info_persisted = True
-                async with self.session_factory() as session:
-                    async with session.begin():
-                        await ChatThreadRepository(session).touch(
-                            request.thread_id, user_id
-                        )
-                yield ServerSentEvent(data="[DONE]", event="done")
-                return
-
-            # messages 流里的 chunk id 是模型运行 id，工具调用阶段的完整
-            # AIMessage 也不是最终回答；只有最终 State 里本轮新生成且有文本
-            # 非工具调用的 AI 消息，其 id 才能与历史接口返回的消息匹配。
             final_message = await self._final_message(
                 config, snapshot, baseline_count=baseline_count
             )
-
-            # 本轮没有流式 token（规则寒暄、固定回复节点等），
-            # 把最终落库的 AI 消息补推一次，否则前端气泡一直空白。
-            if not streamed_text and final_message:
+            if final_message and (wait_for_plan or (not interrupts and not streamed_text)):
                 yield ServerSentEvent(data=final_message.text, event="message")
+            for item in interrupts:
+                yield ServerSentEvent(data=item.value, event="interrupt")
 
             # 把本轮引用按最终落库 AI 消息 id 写入 State，供刷新后恢复。
             await self._persist_additional_info(

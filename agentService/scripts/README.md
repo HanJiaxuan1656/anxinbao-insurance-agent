@@ -139,8 +139,8 @@ python scripts/eval_e2e.py --score                   # 从归档 records.jsonl �
 python scripts/eval_e2e.py --score --write-report    # 额外写出 docs/evaluation/e2e-multiturn-report.md
 ```
 
-- `--collect` 前置条件：后端已启动、`agentService/.env` 已配置模型凭据、演示账号 `test` 可登录（可用 `--account` / `--password` 覆盖）。按 `session_group` 分组，同组轮次共享 `thread_id`，依赖上文的问法具备真实上下文。
-- 检测到 `interrupt` 事件时自动发送一次 `approve` 决策确认轮，确认轮落盘但 `scored=false`，不计入指标分母。
-- 结果落在 `docs/evaluation/results/e2e-multiturn-<时间戳>-<git短hash>/`，含 `records.jsonl` 与 `run.json`。回答全文、`additional_info` 引用来源、中断事件、延迟与错误逐轮留痕。
-- 主观指标由同目录 `annotations.jsonl` 提供，脚本不自动判定；缺失标注时报告写为「无适用样本」。判据为 `expect.expected_behavior`，标注规则见 [`docs/evaluation/README.md`](../../docs/evaluation/README.md)。
-- 采集依赖 `httpx`（已在 `requirements.txt`），不修改 `app/` 下任何生产代码。
+- `--collect` 使用已启动的测试后端和演示账号。它会调用模型并可能保存方案、创建理赔申请或工单。请使用隔离的测试数据。`--limit` 按会话组截取，同组共享 `thread_id`。
+- 每个基准轮结束时立即处理唯一可确认的草稿，含组内最后一轮。出错、缺少 `done`、草稿编号缺失、出现多张卡片、业务类型不符或题目要求先追问时跳过确认。每轮至多提交一次 `approve`，不递归确认。确认记录通过 `parent_id`、`draft_id` 关联原题。
+- 新运行目录包含 `benchmark.jsonl`、`records.jsonl` 和 `run.json`，记录采集端源码、模型配置和题库指纹。配置使用限定字段，不写入登录密码或模型密钥。对话与回执可能包含业务信息，分享前请检查并脱敏。
+- `--score` 优先使用采集时的题库快照。旧归档的重算结果写入仓库根目录的 `output/evaluation/<运行名>/`，新归档写入对应运行目录。可用 `--run` 指定目录名。`--write-report` 会同时更新正式报告。
+- 以题号关联同目录的 `annotations.jsonl`。缺标不推断主观分数。原标注、规则复核、追问与实际办理分别统计，详见[评分口径及历史对照](../../docs/evaluation/README.md#分组多轮端到端回答评测)。

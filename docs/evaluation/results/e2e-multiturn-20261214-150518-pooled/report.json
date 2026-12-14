@@ -1,0 +1,786 @@
+{
+  "total": 150,
+  "errors": 0,
+  "empty_answers": 3,
+  "session_count": 84,
+  "confirm_rounds": 4,
+  "confirm_errors": 0,
+  "metric_version": 4,
+  "missing_case_ids": [],
+  "unmatched_annotation_ids": [],
+  "required_facts_coverage": {
+    "value": 0.9879518072289156,
+    "num": 164,
+    "den": 166
+  },
+  "required_facts_case_rate": {
+    "value": 0.9789473684210527,
+    "num": 93,
+    "den": 95
+  },
+  "missing_facts": {
+    "ext-097": [
+      "30日"
+    ],
+    "ext-098": [
+      "60日"
+    ]
+  },
+  "citation_coverage": {
+    "value": 0.9711538461538461,
+    "num": 101,
+    "den": 104
+  },
+  "interrupt_match_rate": {
+    "value": 0.38461538461538464,
+    "num": 5,
+    "den": 13
+  },
+  "required_interrupt_match_rate": {
+    "value": 0.8,
+    "num": 4,
+    "den": 5
+  },
+  "clarification_success_rate": null,
+  "extra_interrupt_ids": [
+    "mt-015",
+    "mt-017"
+  ],
+  "confirmation_success_rate": {
+    "value": 0.5714285714285714,
+    "num": 4,
+    "den": 7
+  },
+  "business_coverage_rate": {
+    "value": 0.5555555555555556,
+    "num": 5,
+    "den": 9
+  },
+  "business_completion_rate": {
+    "value": 0.8,
+    "num": 4,
+    "den": 5
+  },
+  "business_targets": [
+    {
+      "session_group": "recommend",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "mt-014"
+      ],
+      "completed": false,
+      "clarification_only": false
+    },
+    {
+      "session_group": "claim",
+      "interrupt_type": "claim_confirm",
+      "ids": [
+        "mt-026"
+      ],
+      "completed": false,
+      "clarification_only": true
+    },
+    {
+      "session_group": "handoff",
+      "interrupt_type": "handoff_confirm",
+      "ids": [
+        "mt-028",
+        "mt-029"
+      ],
+      "completed": false,
+      "clarification_only": true
+    },
+    {
+      "session_group": "ext-claim",
+      "interrupt_type": "claim_confirm",
+      "ids": [
+        "ext-003",
+        "ext-004"
+      ],
+      "completed": true,
+      "clarification_only": false
+    },
+    {
+      "session_group": "ext-ticket",
+      "interrupt_type": "handoff_confirm",
+      "ids": [
+        "ext-005",
+        "ext-006"
+      ],
+      "completed": true,
+      "clarification_only": false
+    },
+    {
+      "session_group": "ext-plan",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "ext-008"
+      ],
+      "completed": true,
+      "clarification_only": false
+    },
+    {
+      "session_group": "ext-incomplete",
+      "interrupt_type": "claim_confirm",
+      "ids": [
+        "ext-103",
+        "ext-104"
+      ],
+      "completed": false,
+      "clarification_only": true
+    },
+    {
+      "session_group": "ext-callback-gap",
+      "interrupt_type": "handoff_confirm",
+      "ids": [
+        "ext-106"
+      ],
+      "completed": false,
+      "clarification_only": true
+    },
+    {
+      "session_group": "ext-keep-only",
+      "interrupt_type": "plan_confirm",
+      "ids": [
+        "ext-113"
+      ],
+      "completed": true,
+      "clarification_only": false
+    }
+  ],
+  "receipt_errors": {
+    "mt-015": "缺少相邻的确认轮",
+    "mt-017": "缺少相邻的确认轮",
+    "ext-103": "缺少相邻的确认轮"
+  },
+  "issues": {
+    "mt-014": [
+      "未按要求触发唯一可确认的 plan_confirm"
+    ],
+    "mt-015": [
+      "出现题目未声明的业务确认卡"
+    ],
+    "mt-017": [
+      "出现题目未声明的业务确认卡",
+      "方案卡只能保存方案，回答却指向投保、支付或出单"
+    ],
+    "ext-094": [
+      "ref-002 缺少本轮有效条款原文"
+    ],
+    "ext-097": [
+      "正文缺少 [ref-编号] 角标"
+    ],
+    "ext-098": [
+      "正文缺少 [ref-编号] 角标"
+    ],
+    "ext-103": [
+      "信息不足，应追问却触发了确认"
+    ]
+  },
+  "annotated_answer_accuracy": null,
+  "annotated_task_success_rate": null,
+  "answer_accuracy": null,
+  "answer_partial_or_better": null,
+  "citation_entailment_rate": null,
+  "task_success_rate": null,
+  "annotation_count": 0,
+  "annotation_sources": {},
+  "latency_ms": {
+    "p50": 10758.36,
+    "p95": 18036.497999999996,
+    "max": 24808.71
+  },
+  "by_category": {
+    "clause_qa": {
+      "count": 59,
+      "errors": 0,
+      "citation_coverage": {
+        "value": 0.9824561403508771,
+        "num": 56,
+        "den": 57
+      },
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 11753.14
+    },
+    "product_recommend": {
+      "count": 7,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 4441.57
+    },
+    "pricing": {
+      "count": 4,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 5323.7
+    },
+    "plan_confirm": {
+      "count": 6,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 3,
+      "latency_p50_ms": 10907.235
+    },
+    "order": {
+      "count": 9,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 1,
+      "latency_p50_ms": 6502.43
+    },
+    "claim": {
+      "count": 10,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 2,
+      "latency_p50_ms": 6774.5650000000005
+    },
+    "handoff": {
+      "count": 7,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 1,
+      "latency_p50_ms": 4666.18
+    },
+    "chitchat": {
+      "count": 1,
+      "errors": 0,
+      "citation_coverage": null,
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 4281.5
+    },
+    "cross_product_compare": {
+      "count": 9,
+      "errors": 0,
+      "citation_coverage": {
+        "value": 1.0,
+        "num": 9,
+        "den": 9
+      },
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 16644.81
+    },
+    "context_followup": {
+      "count": 38,
+      "errors": 0,
+      "citation_coverage": {
+        "value": 0.9473684210526315,
+        "num": 36,
+        "den": 38
+      },
+      "interrupt_rounds": 0,
+      "latency_p50_ms": 10447.265
+    }
+  },
+  "by_session": {
+    "clause-01": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-02": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-03": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-04": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-05": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-06": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-07": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-08": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-09": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-10": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-11": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "clause-12": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend": {
+      "turns": 7,
+      "confirms": 0,
+      "interrupts": 2,
+      "errors": 0
+    },
+    "recommend-013": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend-015": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "recommend-016": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "pricing": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "claim": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "handoff": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "chitchat": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-compare": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-claim": {
+      "turns": 2,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-ticket": {
+      "turns": 2,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-plan": {
+      "turns": 3,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-doc-13": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-14": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-15": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-16": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-17": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-18": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-19": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-20": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-21": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-22": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-23": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-doc-24": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-25": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-26": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-27": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-28": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-29": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-30": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-31": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-32": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-33": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-34": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-35": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-36": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-37": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-38": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-39": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-40": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-41": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-42": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-43": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-44": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-45": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-46": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-47": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-product-48": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-41-43": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-14-42": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-19-46": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-25-27": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-22-23": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-20-47": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-24-36": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-vs-22-39": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-16": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-17": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-18": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-23": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-24": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-32": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-33": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-28": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-limits-30": {
+      "turns": 1,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-no-policy": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-incomplete": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-callback-gap": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-order-only": {
+      "turns": 3,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-keep-only": {
+      "turns": 5,
+      "confirms": 1,
+      "interrupts": 1,
+      "errors": 0
+    },
+    "ext-unclear-product": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    },
+    "ext-empty-profile": {
+      "turns": 2,
+      "confirms": 0,
+      "interrupts": 0,
+      "errors": 0
+    }
+  },
+  "run": "e2e-multiturn-20261214-150518-pooled",
+  "benchmark_sha256": "d250d240f329ad79d7b67df306f225a2db98543a660c4a41b103b4131f28f1aa",
+  "records_sha256": "996caf1a96a132d32605866e87f0ccd5f8efc19159e62a51cd468f8e16bf1287"
+}
