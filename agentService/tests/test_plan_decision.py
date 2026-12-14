@@ -33,7 +33,7 @@ def pending_plan() -> dict:
 
 
 def runtime() -> SimpleNamespace:
-    return SimpleNamespace(context=SimpleNamespace(user_id=7))
+    return SimpleNamespace(context=SimpleNamespace(user_id=7, thread_id=uuid4()))
 
 
 class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
@@ -62,35 +62,63 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(m, AIMessage) for m in result["messages"]))
 
     async def test_approve_still_saves_and_clears_draft(self):
-        state = {"pending_plan": pending_plan(), "retry_after_reject": 0}
+        draft_id, thread_id = uuid4(), uuid4()
+        state = {
+            "pending_plan": pending_plan(), "pending_draft_id": str(draft_id), "retry_after_reject": 0,
+        }
 
         @asynccontextmanager
         async def fake_session_factory():
             yield object()
 
-        service = SimpleNamespace(create_plan=AsyncMock(return_value="plan-1"))
+        service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value="plan-1"))
         with (
             patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
             patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
             patch.object(orchestrator, "InsurancePlanService", return_value=service),
         ):
-            result = await orchestrator.confirm_plan_node(state, runtime())
+            result = await orchestrator.confirm_plan_node(
+                state, SimpleNamespace(context=SimpleNamespace(user_id=7)),
+                config={"configurable": {"thread_id": str(thread_id)}},
+            )
 
         self.assertIsInstance(result, dict)
         self.assertIsNone(result["pending_plan"])
+        self.assertIsNone(result["pending_draft_id"])
         self.assertIsNone(result["retry_after_reject"])
         self.assertIn("plan-1", result["messages"][0].text)
-        service.create_plan.assert_awaited_once()
+        args = service.create_or_get_plan_from_draft.await_args.kwargs
+        self.assertEqual(
+            (args["user_id"], args["thread_id"], args["draft_id"]), (7, thread_id, draft_id)
+        )
+
+    async def test_approve_requires_valid_server_side_thread_and_draft_ids(self):
+        for thread_id, draft_id in ((None, str(uuid4())), (uuid4(), None), (uuid4(), "bad-id")):
+            with self.subTest(thread_id=thread_id, draft_id=draft_id):
+                ctx = SimpleNamespace(context=SimpleNamespace(user_id=7, thread_id=thread_id))
+                state = {"pending_plan": pending_plan(), "pending_draft_id": draft_id}
+                with (
+                    patch.object(
+                        orchestrator, "interrupt", return_value={"action": "approve", "draft_id": str(uuid4())}
+                    ),
+                    patch.object(
+                        orchestrator, "AsyncSessionFactory", side_effect=AssertionError("标识异常不能写库")
+                    ),
+                ):
+                    result = await orchestrator.confirm_plan_node(state, ctx)
+                self.assertIsNone(result["pending_plan"])
+                self.assertIsNone(result["pending_draft_id"])
+                self.assertIn("重新", result["messages"][0].text)
 
     async def test_approve_does_not_emit_plan_items_to_frontend(self):
-        state = {"pending_plan": pending_plan(), "retry_after_reject": None}
+        state = {"pending_plan": pending_plan(), "pending_draft_id": str(uuid4())}
         plan_id = uuid4()
 
         @asynccontextmanager
         async def fake_session_factory():
             yield object()
 
-        service = SimpleNamespace(create_plan=AsyncMock(return_value=plan_id))
+        service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value=plan_id))
         with (
             patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
             patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
@@ -99,13 +127,14 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             result = await orchestrator.confirm_plan_node(state, runtime())
 
         self.assertIn(str(plan_id), result["messages"][0].text)
-        service.create_plan.assert_awaited_once()
+        service.create_or_get_plan_from_draft.assert_awaited_once()
         # 保存成功只回文本，不再向前端推送方案产品卡片，也不再额外查询方案。
         self.assertFalse(hasattr(service, "get_plan"))
 
     async def test_approve_invalid_products_returns_fallback_message_when_retry_exhausted(self):
         state = {
             "pending_plan": pending_plan(),
+            "pending_draft_id": str(uuid4()),
             "retry_after_reject": orchestrator.MAX_REJECT_RETRY,
         }
 
@@ -114,7 +143,7 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             yield object()
 
         service = SimpleNamespace(
-            create_plan=AsyncMock(side_effect=InvalidPlanProductsError("产品已下架"))
+            create_or_get_plan_from_draft=AsyncMock(side_effect=InvalidPlanProductsError("产品已下架"))
         )
         with (
             patch.object(orchestrator, "interrupt", return_value={"action": "approve"}),
@@ -216,16 +245,18 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
                         HumanMessage("保存方案"), AIMessage(id="current", content=text),
                     ]}
                     result = await orchestrator.validate_plan_node(state)
-                    self.assertEqual(result["messages"][0].id, "current")
-                    self.assertIn("确认保存方案", result["messages"][0].text)
-                    self.assertNotIn(text, result["messages"][0].text)
+                    message = result.update["messages"][0]
+                    self.assertEqual(message.id, "current")
+                    self.assertIn("确认保存方案", message.text)
+                    self.assertNotIn(text, message.text)
             for text in ("请确认投保人信息后保存。", "确认保存后，请在保险公司页面办理投保。", "保存方案不等于投保。",
                          "仅保存，不是确认投保。", "确认保存方案不会立即投保。", "请勿点击确认投保。",
                          "这里不代表保单已生效。", "请确认保存，保存后可在保险公司页面点击确认投保。"):
                 state = {"pending_plan": pending_plan(), "messages": [
                     AIMessage(id="stale", content="请确认投保"), HumanMessage("生成方案"), AIMessage(id="ok", content=text),
                 ]}
-                self.assertNotIn("messages", await orchestrator.validate_plan_node(state))
+                result = await orchestrator.validate_plan_node(state)
+                self.assertNotIn("messages", result.update)
 
     async def test_chitchat_filters_out_tool_calls_and_tool_messages(self):
         seen_inputs = []

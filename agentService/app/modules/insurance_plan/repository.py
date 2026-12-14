@@ -5,12 +5,14 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.pagination import paginate_scalars
 from app.common.schemas import PaginationParams
 from app.modules.insurance_plan.models import (
     InsurancePlan,
+    InsurancePlanConfirmation,
     InsurancePlanItem,
 )
 from app.modules.insurance_plan.schemas import (
@@ -85,6 +87,28 @@ class InsurancePlanRepository:
                 "；".join(errors) + "。请重新查询候选产品后修正方案。"
             )
         return products_by_id
+
+    async def get_or_create_confirmation(
+        self, *, user_id: int, thread_id: UUID, draft_id: UUID
+    ) -> tuple[InsurancePlanConfirmation, bool]:
+        """用复合主键争取首次保存权，只有插入成功的事务可以创建方案。"""
+        receipt = InsurancePlanConfirmation
+        created = await self.session.scalar(
+            insert(receipt)
+            .values(user_id=user_id, thread_id=thread_id, draft_id=draft_id)
+            .on_conflict_do_nothing(index_elements=[receipt.thread_id, receipt.draft_id])
+            .returning(receipt)
+        )
+        if created is not None:
+            return created, True
+
+        # 使用独立语句读取并发事务已提交的结果，包括方案删除后置空的 plan_id。
+        existing = await self.session.execute(
+            select(receipt)
+            .where(receipt.thread_id == thread_id, receipt.draft_id == draft_id)
+            .execution_options(populate_existing=True)
+        )
+        return existing.scalar_one(), False
 
     async def create(
         self,

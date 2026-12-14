@@ -6,7 +6,7 @@ import anyio
 from fastapi.sse import ServerSentEvent
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 from pydantic import ValidationError
 
 from app.agents.schemas import AdditionalInfo, InsuranceAgentContext
@@ -360,16 +360,13 @@ class ChatService:
         with anyio.CancelScope(shield=True):
             await self._operation.aclose()
 
-    async def _final_message(
-        self,
-        config: dict[str, Any],
-        snapshot: Any | None = None,
+    @staticmethod
+    def _final_message(
+        snapshot: StateSnapshot,
         *,
         baseline_count: int = 0,
     ) -> AIMessage | None:
         """取本轮新产生且可展示的 AI 消息：有文本且不是工具调用消息。"""
-        if snapshot is None:
-            snapshot = await self.agent.aget_state(config)
         messages = snapshot.values.get("messages", [])
         scoped = messages[baseline_count:] if baseline_count else messages
         return next(
@@ -384,23 +381,18 @@ class ChatService:
         self,
         config: dict[str, Any],
         collected_info: AdditionalInfo,
-        final_message: AIMessage | None = None,
-        *,
-        baseline_count: int = 0,
+        snapshot: StateSnapshot,
+        final_message: AIMessage | None,
     ) -> None:
         """按最终回答的消息 id 写入引用信息；同一 id 重复写入是幂等的。"""
-        if not collected_info:
+        if not collected_info or final_message is None or not final_message.id:
             return
-        if final_message is None:
-            final_message = await self._final_message(
-                config, baseline_count=baseline_count
-            )
-        if final_message is None or not final_message.id:
-            return
-        await self.agent.aupdate_state(
-            config,
-            {"additional_info": {final_message.id: collected_info}},
-        )
+        update = {"additional_info": {final_message.id: collected_info}}
+        # aupdate_state 按上个节点的输出重新计算路由，普通字典会丢失校验节点的动态跳转。
+        if extract_interrupts(snapshot) and snapshot.next:
+            await self.agent.aupdate_state(config, Command(update=update, goto=snapshot.next))
+        else:
+            await self.agent.aupdate_state(config, update)
 
     @staticmethod
     def _validate_pending_interrupt(
@@ -579,9 +571,7 @@ class ChatService:
             # 只使用本轮新增的非工具消息，让实时回答、刷新后的历史和引用都指向同一条文本。
             snapshot = await self.agent.aget_state(config)
             interrupts = extract_interrupts(snapshot)
-            final_message = await self._final_message(
-                config, snapshot, baseline_count=baseline_count
-            )
+            final_message = self._final_message(snapshot, baseline_count=baseline_count)
             if final_message and (wait_for_plan or (not interrupts and not streamed_text)):
                 yield ServerSentEvent(data=final_message.text, event="message")
             for item in interrupts:
@@ -589,10 +579,7 @@ class ChatService:
 
             # 把本轮引用按最终落库 AI 消息 id 写入 State，供刷新后恢复。
             await self._persist_additional_info(
-                config,
-                collected_info,
-                final_message,
-                baseline_count=baseline_count,
+                config, collected_info, snapshot, final_message
             )
             info_persisted = True
 
@@ -624,8 +611,10 @@ class ChatService:
             if collected_info and not info_persisted:
                 with anyio.CancelScope(shield=True):
                     try:
+                        snapshot = await self.agent.aget_state(config)
+                        final_message = self._final_message(snapshot, baseline_count=baseline_count)
                         await self._persist_additional_info(
-                            config, collected_info, baseline_count=baseline_count
+                            config, collected_info, snapshot, final_message
                         )
                     except Exception:
                         logger.exception(

@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 from starlette.requests import ClientDisconnect
 
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
@@ -179,6 +180,7 @@ class Model:
         return SimpleNamespace(
             values={"messages": messages},
             interrupts=interrupts,
+            next=("confirm_plan",) if interrupts else (),
             tasks=(),
         )
 
@@ -360,10 +362,24 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
             [event.event for event in result],
             ["additional_info", "interrupt", "done"],
         )
-        self.assertEqual(
-            self.model.updated_states[0][1]["additional_info"]["ai-final-1"]["ref-001"]["content"],
-            "等待期90天",
-        )
+        update = self.model.updated_states[0][1]
+        self.assertIsInstance(update, Command)
+        self.assertEqual(update.goto, ("confirm_plan",))
+        self.assertEqual(update.update["additional_info"]["ai-final-1"]["ref-001"]["content"], "等待期90天")
+
+    async def test_disconnect_at_interrupt_preserves_confirmation_when_saving_sources(self):
+        self.model.emit_custom = True
+        self.model.interrupt_value = {"interrupt_type": "plan_confirm", "draft_id": str(uuid4())}
+        events = await self.service.prepare_chat(7, self.request)
+        self.assertEqual((await anext(events)).event, "additional_info")
+        self.assertEqual((await anext(events)).event, "interrupt")
+        await self.service.aclose()
+
+        self.assertEqual(len(self.model.updated_states), 1)
+        update = self.model.updated_states[0][1]
+        self.assertIsInstance(update, Command)
+        self.assertEqual(update.goto, ("confirm_plan",))
+        self.assertIn("ref-001", update.update["additional_info"]["ai-final-1"])
 
     async def test_interrupt_without_new_final_message_does_not_overwrite_previous_message(self):
         self.model.pre_messages = [AIMessage(id="old-ai-1", content="上一轮回答")]
@@ -985,7 +1001,6 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
                 END: END,
             },
         )
-        builder.add_edge("validate_plan", "confirm_plan")
         builder.add_edge("confirm_plan", END)
         self.agent = builder.compile(checkpointer=InMemorySaver())
 
@@ -1054,7 +1069,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         plan_service = SimpleNamespace(
             find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
             validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
-            create_plan=AsyncMock(return_value=saved_plan_id),
+            create_or_get_plan_from_draft=AsyncMock(return_value=saved_plan_id),
             get_plan=AsyncMock(return_value=None),
         )
         product_service = SimpleNamespace(
@@ -1097,7 +1112,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(rec_res.text.count(json.dumps(history.messages[-1].content, ensure_ascii=False)), 1)
             self.assertIn("不会扣款", interrupt_payload["confirm_info"])
             self.assertEqual(interrupt_payload["plan"]["status"], "uninsured")
-            plan_service.create_plan.assert_not_awaited()
+            plan_service.create_or_get_plan_from_draft.assert_not_awaited()
 
             # 点击确认保存能够正常恢复并入库
             approve_res = self.client.post(
@@ -1110,7 +1125,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(approve_res.status_code, 200)
             self.assertIn(str(saved_plan_id), approve_res.text)
             self.assertIn("未投保", approve_res.text)
-            plan_service.create_plan.assert_awaited_once()
+            plan_service.create_or_get_plan_from_draft.assert_awaited_once()
 
             # 重复提交同一个 draft_id 返回 409 拦截
             dup_res = self.client.post(
@@ -1182,7 +1197,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         plan_service = SimpleNamespace(
             find_personal_profile=AsyncMock(return_value=SimpleNamespace(profiles=[], has_profile=False)),
             validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
-            create_plan=AsyncMock(return_value=saved_plan_id),
+            create_or_get_plan_from_draft=AsyncMock(return_value=saved_plan_id),
         )
 
         async def fake_retrieve(query: str, k: int, product_id: int):
@@ -1247,7 +1262,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             )
             self.assertEqual(approve_res.status_code, 200)
             self.assertIn(str(saved_plan_id), approve_res.text)
-            plan_service.create_plan.assert_awaited_once()
+            plan_service.create_or_get_plan_from_draft.assert_awaited_once()
 
             after_res = client.post(
                 "/api/v1/chat",
@@ -1303,7 +1318,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
                 return_value=SimpleNamespace(profiles=[], has_profile=False)
             ),
             validate_plan_products=AsyncMock(side_effect=lambda plan: plan),
-            create_plan=AsyncMock(return_value=saved_plan_id),
+            create_or_get_plan_from_draft=AsyncMock(return_value=saved_plan_id),
         )
 
         @asynccontextmanager
@@ -1334,4 +1349,4 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             )
             self.assertEqual(approve_res.status_code, 200)
             self.assertIn(str(saved_plan_id), approve_res.text)
-            plan_service.create_plan.assert_awaited_once()
+            plan_service.create_or_get_plan_from_draft.assert_awaited_once()

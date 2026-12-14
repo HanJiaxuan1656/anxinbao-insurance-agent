@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain.tools import ToolRuntime
+from langgraph.graph import END
 from langgraph.types import Command
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
@@ -57,6 +58,15 @@ class FakeSession:
     async def scalars(self, statement):
         self.statements.append(statement)
         return SimpleNamespace(all=lambda: self.products)
+
+    @asynccontextmanager
+    async def begin(self):
+        try:
+            yield self
+            await self.commit()
+        except BaseException:
+            await self.rollback()
+            raise
 
     def add(self, obj):
         obj.id = uuid4()
@@ -227,6 +237,13 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pre_result.update["messages"][0].additional_kwargs.get("internal_instruction"))
         self.assertIn("信息不一致", pre_result.update["messages"][0].content)
 
+    async def test_validate_plan_without_draft_clears_fields_and_stops(self):
+        result = await orchestrator.validate_plan_node({"pending_plan": None})
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, END)
+        self.assertIsNone(result.update["pending_plan"])
+        self.assertIsNone(result.update["pending_draft_id"])
+
     async def test_validate_plan_node_issues_draft_id_and_normalizes_valid_plan(self):
         real_product = SimpleNamespace(
             id=1,
@@ -247,9 +264,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.agents.orchestrator.AsyncSessionFactory", fake_session_factory):
             result = await orchestrator.validate_plan_node({"pending_plan": draft})
 
-        self.assertIsInstance(result, dict)
-        self.assertTrue(result["pending_draft_id"])
-        self.assertEqual(result["pending_plan"]["items"][0]["product_name"], "达尔文12号重大疾病保险")
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, "confirm_plan")
+        self.assertTrue(result.update["pending_draft_id"])
+        self.assertEqual(result.update["pending_plan"]["items"][0]["product_name"], "达尔文12号重大疾病保险")
 
     async def test_candidate_tool_returns_a_correctable_validation_error(self):
         with patch("app.agents.tools.AsyncSessionFactory") as factory:
@@ -277,6 +295,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pending_plan", command.update)
 
         session = FakeSession([])
+        session.scalar = AsyncMock(return_value=SimpleNamespace(plan_id=None))
 
         @asynccontextmanager
         async def fake_session_factory():
@@ -287,8 +306,12 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             patch.object(orchestrator, "AsyncSessionFactory", fake_session_factory),
         ):
             decision_result = await orchestrator.confirm_plan_node(
-                {"pending_plan": command.update["pending_plan"], "retry_after_reject": 0},
-                SimpleNamespace(context=InsuranceAgentContext(user_id=1)),
+                {
+                    "pending_plan": command.update["pending_plan"],
+                    "pending_draft_id": str(uuid4()),
+                    "retry_after_reject": 0,
+                },
+                SimpleNamespace(context=InsuranceAgentContext(user_id=1, thread_id=uuid4())),
             )
         self.assertIsInstance(decision_result, Command)
         self.assertEqual(decision_result.goto, "recommendation_plan")

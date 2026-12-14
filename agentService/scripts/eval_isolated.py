@@ -27,7 +27,7 @@ SERVICE = ev.ROOT / "agentService"
 BASELINE = ev.RESULTS_DIR / "e2e-multiturn-20261214-150518-pooled"
 POLICY = "one_active_policy_product_4"
 EMPTY_TABLES = ("users chat_threads claims human_handoff_tickets insurance_plans "
-                "insurance_plan_items policies orders premium_quotes").split()
+                "insurance_plan_items insurance_plan_confirmations policies orders premium_quotes").split()
 CATALOG = ("products parent_chunks product_pricing_bindings product_pricing_schemas "
            "insurer_api_adapters rate_plans rate_table_files rate_table_items").split()
 

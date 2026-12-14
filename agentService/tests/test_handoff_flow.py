@@ -79,9 +79,10 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_validate_handoff_without_draft_clears_fields(self):
         result = await orchestrator.validate_handoff_node({"pending_handoff": None})
-        self.assertIsInstance(result, dict)
-        self.assertIsNone(result["pending_handoff"])
-        self.assertIsNone(result["pending_handoff_draft_id"])
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, END)
+        self.assertIsNone(result.update["pending_handoff"])
+        self.assertIsNone(result.update["pending_handoff_draft_id"])
 
     async def test_validate_handoff_signs_draft_id_and_normalizes_payload(self):
         state = handoff_state(
@@ -89,10 +90,11 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await orchestrator.validate_handoff_node(state)
 
-        self.assertIsInstance(result, dict)
-        UUID(result["pending_handoff_draft_id"])
-        self.assertEqual(result["pending_handoff"]["category"], "理赔咨询")
-        self.assertIsNone(result["retry_handoff_count"])
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, "confirm_handoff")
+        UUID(result.update["pending_handoff_draft_id"])
+        self.assertEqual(result.update["pending_handoff"]["category"], "理赔咨询")
+        self.assertIsNone(result.update["retry_handoff_count"])
 
     async def test_validate_handoff_retries_with_hidden_instruction(self):
         broken = {key: value for key, value in valid_ticket().items() if key != "contact_phone"}

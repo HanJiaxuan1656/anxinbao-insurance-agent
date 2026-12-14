@@ -40,7 +40,11 @@ from app.modules.human_ticket import (
 from app.modules.human_ticket.service import HumanTicketConflictError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanDraftConflictError,
+    InsurancePlanNotFoundError,
+    InvalidPlanProductsError,
+)
 from app.modules.policy.service import PolicyNotFoundError
 
 
@@ -240,11 +244,12 @@ def _plan_message_update(messages: list[BaseMessage]) -> dict[str, Any]:
 # 2.0 方案草稿入卡前校验：核对产品编号、名称、险种与在售状态，并签发草稿标识
 async def validate_plan_node(
     state: InsuranceAgentState,
-) -> dict[str, Any] | Command:
+) -> Command[Literal["confirm_plan", "recommendation_plan", "__end__"]]:
     """在展示确认卡之前核对草稿与产品库一致性，避免错配草稿进入用户确认。"""
     pending_plan = state.get("pending_plan")
+    cleared = {"pending_plan": None, "pending_draft_id": None}
     if not pending_plan:
-        return {"pending_plan": None, "pending_draft_id": None}
+        return Command(update=cleared, goto=END)
 
     try:
         plan = InsurancePlanCreate.model_validate(pending_plan)
@@ -254,7 +259,6 @@ async def validate_plan_node(
             )
     except (InvalidPlanProductsError, ValueError) as error:
         count = state.get("retry_after_reject", 0) or 0
-        cleared = {"pending_plan": None, "pending_draft_id": None}
         if count < MAX_REJECT_RETRY:
             return Command(
                 update={
@@ -285,18 +289,22 @@ async def validate_plan_node(
             goto=END,
         )
 
-    return {
-        **_plan_message_update(state.get("messages", [])),
-        "pending_plan": validated_plan.model_dump(mode="json"),
-        "pending_draft_id": str(uuid4()),
-        "retry_unissued_plan_count": None,
-    }
+    return Command(
+        update={
+            **_plan_message_update(state.get("messages", [])),
+            "pending_plan": validated_plan.model_dump(mode="json"),
+            "pending_draft_id": str(uuid4()),
+            "retry_unissued_plan_count": None,
+        },
+        goto="confirm_plan",
+    )
 
 
 # 2.人工确认保险方案节点
 async def confirm_plan_node(
     state: InsuranceAgentState,
     runtime: Runtime[InsuranceAgentContext],
+    config: RunnableConfig | None = None,
 ) -> dict[str, Any] | Command:
     """把方案草稿交给用户确认；只有 approve 才真正写库。
 
@@ -320,7 +328,12 @@ async def confirm_plan_node(
     )
 
     # 恢复后清空草稿，避免刷新后再次弹出确认卡片。
-    cleared: dict[str, Any] = {"pending_plan": None, "pending_draft_id": None}
+    cleared: dict[str, Any] = {
+        "pending_plan": None,
+        "pending_draft_id": None,
+        "retry_after_reject": None,
+        "retry_unissued_plan_count": None,
+    }
 
     action = decision.get("action") if isinstance(decision, dict) else None
 
@@ -329,8 +342,6 @@ async def confirm_plan_node(
         # retry_after_reject 置 None，避免下一次普通咨询被误判为重做轮次。
         return {
             **cleared,
-            "retry_after_reject": None,
-            "retry_unissued_plan_count": None,
             "messages": [AIMessage("已取消本次方案草稿，未保存。")],
         }
 
@@ -341,22 +352,41 @@ async def confirm_plan_node(
         # 顺势用一句话复述计划而不发起工具调用，ReAct 随即结束，方案丢失。
         # resume 时 ChatService 已把带原因的 HumanMessage 写入历史，足够驱动重做。
         return Command(
-            update={
-                **cleared,
-                "retry_after_reject": 0,
-                "retry_unissued_plan_count": None,
-            },
+            update={**cleared, "retry_after_reject": 0},
             goto="recommendation_plan",
         )
 
-    plan = InsurancePlanCreate.model_validate(pending_plan)
+    # 只使用服务器签发且随检查点保存的标识，重放时不能临时生成新的键。
+    thread_id = _resolve_thread_uuid(runtime, config)
     try:
+        draft_uuid = UUID(str(draft_id))
+    except ValueError:
+        draft_uuid = None
+    if thread_id is None or draft_uuid is None:
+        return {
+            **cleared,
+            "messages": [AIMessage("当前方案草稿标识异常，未保存。请重新生成方案后再确认。")],
+        }
+
+    try:
+        plan = InsurancePlanCreate.model_validate(pending_plan)
         async with AsyncSessionFactory() as session:
-            service = InsurancePlanService(session)
-            plan_id = await service.create_plan(
+            plan_id = await InsurancePlanService(session).create_or_get_plan_from_draft(
                 user_id=user_id,
+                thread_id=thread_id,
+                draft_id=draft_uuid,
                 data=plan,
             )
+    except InsurancePlanDraftConflictError:
+        return {
+            **cleared,
+            "messages": [AIMessage("该草稿与当前用户不匹配，请重新生成方案后再确认。")],
+        }
+    except InsurancePlanNotFoundError:
+        return {
+            **cleared,
+            "messages": [AIMessage("这份草稿对应的方案已删除。如需再次保存，请重新生成方案。")],
+        }
     except (InvalidPlanProductsError, ValueError) as error:
         count = state.get("retry_after_reject", 0) or 0
         if count < MAX_REJECT_RETRY:
@@ -364,7 +394,6 @@ async def confirm_plan_node(
                 update={
                     **cleared,
                     "retry_after_reject": count + 1,
-                    "retry_unissued_plan_count": None,
                     "messages": [
                         _internal_instruction_message(
                             f"刚才确认的方案校验未通过（{error}）。"
@@ -377,8 +406,6 @@ async def confirm_plan_node(
             )
         return {
             **cleared,
-            "retry_after_reject": None,
-            "retry_unissued_plan_count": None,
             "messages": [
                 AIMessage(f"保存方案失败：{error}。请告诉我您的需求，我为您重新推荐。")
             ],
@@ -386,9 +413,7 @@ async def confirm_plan_node(
 
     return {
         **cleared,
-        "retry_after_reject": None,
-        "retry_unissued_plan_count": None,
-        "messages": [AIMessage(f"保险方案保存成功，方案编号：{plan_id}\n当前状态为未投保，本次保存没有下单或扣款。")],
+        "messages": [AIMessage(f"保险方案保存成功，方案编号：{plan_id}\n方案保存时为未投保状态，本次保存没有下单或扣款。")],
     }
 
 
@@ -447,11 +472,12 @@ def route_after_recommendation(state: InsuranceAgentState) -> str:
 async def validate_claim_node(
     state: InsuranceAgentState,
     runtime: Runtime[InsuranceAgentContext],
-) -> dict[str, Any] | Command:
+) -> Command[Literal["confirm_claim", "claim", "__end__"]]:
     """在展示理赔确认卡前核验保单归属、保障状态与字段合法性，并签发草稿标识。"""
     pending_claim = state.get("pending_claim")
+    cleared = {"pending_claim": None, "pending_claim_draft_id": None}
     if not pending_claim:
-        return {"pending_claim": None, "pending_claim_draft_id": None}
+        return Command(update=cleared, goto=END)
 
     user_id = runtime.context.user_id
     detail: str | None = None
@@ -470,7 +496,6 @@ async def validate_claim_node(
 
     if detail is not None or validated_draft is None:
         count = state.get("retry_claim_count", 0) or 0
-        cleared = {"pending_claim": None, "pending_claim_draft_id": None}
         if count < MAX_REJECT_RETRY:
             return Command(
                 update={
@@ -499,11 +524,14 @@ async def validate_claim_node(
             goto=END,
         )
 
-    return {
-        "pending_claim": validated_draft.model_dump(mode="json"),
-        "pending_claim_draft_id": str(uuid4()),
-        "retry_claim_count": None,
-    }
+    return Command(
+        update={
+            "pending_claim": validated_draft.model_dump(mode="json"),
+            "pending_claim_draft_id": str(uuid4()),
+            "retry_claim_count": None,
+        },
+        goto="confirm_claim",
+    )
 
 
 async def confirm_claim_node(
@@ -683,18 +711,18 @@ def _resolve_thread_uuid(
 # 5.转人工草稿入卡前校验：确认必填联系信息与格式完整，并签发草稿标识
 async def validate_handoff_node(
     state: InsuranceAgentState,
-) -> dict[str, Any] | Command:
+) -> Command[Literal["confirm_handoff", "human_handoff", "__end__"]]:
     """在展示人工工单确认卡前校验必填信息，避免不完整草稿进入确认。"""
     pending_handoff = state.get("pending_handoff")
+    cleared = {"pending_handoff": None, "pending_handoff_draft_id": None}
     if not pending_handoff:
-        return {"pending_handoff": None, "pending_handoff_draft_id": None}
+        return Command(update=cleared, goto=END)
 
     try:
         validated = HandoffTicketCreate.model_validate(pending_handoff)
     except ValidationError as error:
         detail = format_handoff_validation_error(error)
         count = state.get("retry_handoff_count", 0) or 0
-        cleared = {"pending_handoff": None, "pending_handoff_draft_id": None}
         if count < MAX_REJECT_RETRY:
             return Command(
                 update={
@@ -723,11 +751,14 @@ async def validate_handoff_node(
             goto=END,
         )
 
-    return {
-        "pending_handoff": validated.model_dump(mode="json"),
-        "pending_handoff_draft_id": str(uuid4()),
-        "retry_handoff_count": None,
-    }
+    return Command(
+        update={
+            "pending_handoff": validated.model_dump(mode="json"),
+            "pending_handoff_draft_id": str(uuid4()),
+            "retry_handoff_count": None,
+        },
+        goto="confirm_handoff",
+    )
 
 
 # 5.1 转人工确认节点：只有 approve 才真正幂等创建工单
@@ -906,6 +937,7 @@ def init_insurance_orchestrator(
     builder.add_edge(START, "route")
     builder.add_edge("chitchat", END)
     builder.add_edge("purchase_guidance", END)
+    # 三个 validate_* 节点只用 Command 选择确认、重试或结束。静态边会在校验失败时也触发确认。
     # 有草稿先经 validate_plan 核对产品一致性后再进入确认；重做轮次没生成草稿则补推工具调用。
     builder.add_conditional_edges(
         "recommendation_plan",
@@ -916,7 +948,6 @@ def init_insurance_orchestrator(
             END: END,
         },
     )
-    builder.add_edge("validate_plan", "confirm_plan")
     builder.add_edge("confirm_plan", END)
     builder.add_conditional_edges(
         "claim",
@@ -926,7 +957,6 @@ def init_insurance_orchestrator(
             END: END,
         },
     )
-    builder.add_edge("validate_claim", "confirm_claim")
     builder.add_edge("confirm_claim", END)
     builder.add_conditional_edges(
         "human_handoff",
@@ -936,7 +966,6 @@ def init_insurance_orchestrator(
             END: END,
         },
     )
-    builder.add_edge("validate_handoff", "confirm_handoff")
     builder.add_edge("confirm_handoff", END)
     builder.add_edge("fallback", END)
 

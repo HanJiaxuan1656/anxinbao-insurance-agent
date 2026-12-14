@@ -37,6 +37,21 @@ class InsurancePlan(Base, CreateAtMixin, UpdateAtMixin):
     )
 
 
+class InsurancePlanConfirmation(Base, CreateAtMixin):
+    """保存确认回执。删除方案后仍保留草稿键，防止旧检查点重建方案。"""
+
+    __tablename__ = "insurance_plan_confirmations"
+
+    thread_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    draft_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    plan_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("insurance_plans.id", ondelete="SET NULL"),
+        unique=True,
+    )
+
+
 class InsurancePlanItem(Base, CreateAtMixin, UpdateAtMixin):
     """保险方案项"""
 

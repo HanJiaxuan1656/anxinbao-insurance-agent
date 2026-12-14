@@ -139,6 +139,7 @@ def export_user_seed_sql(
         "users",
         "insurance_plans",
         "insurance_plan_items",
+        "insurance_plan_confirmations",
         "premium_quotes",
         "orders",
         "policies",
@@ -184,6 +185,7 @@ def export_user_seed_sql(
                 else []
             )
             counts.setdefault("insurance_plan_items", 0)
+            confirmations_rows = fetch_rows("insurance_plan_confirmations", "user_id = %s", (user_id,))
             quotes_rows = fetch_rows("premium_quotes", "user_id = %s", (user_id,))
             orders_rows = fetch_rows("orders", "user_id = %s", (user_id,))
             policies_rows = fetch_rows("policies", "user_id = %s", (user_id,))
@@ -225,6 +227,7 @@ def export_user_seed_sql(
         ("users", users_rows),
         ("insurance_plans", plans_rows),
         ("insurance_plan_items", plan_items_rows),
+        ("insurance_plan_confirmations", confirmations_rows),
         ("premium_quotes", quotes_rows),
         ("orders", orders_rows),
         ("policies", policies_rows),

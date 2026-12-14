@@ -154,9 +154,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         result = await orchestrator.validate_claim_node(
             {"pending_claim": None}, runtime()
         )
-        self.assertIsInstance(result, dict)
-        self.assertIsNone(result["pending_claim"])
-        self.assertIsNone(result["pending_claim_draft_id"])
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, END)
+        self.assertIsNone(result.update["pending_claim"])
+        self.assertIsNone(result.update["pending_claim_draft_id"])
 
     async def test_validate_claim_signs_draft_and_enriches_policy_metadata(self):
         policy_id = uuid4()
@@ -180,13 +181,14 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
                 claim_state(policy_id), runtime(user_id=7)
             )
 
-        self.assertIsInstance(result, dict)
-        UUID(result["pending_claim_draft_id"])
-        self.assertEqual(result["pending_claim"]["policy_number"], "POL-2026-0001")
+        self.assertIsInstance(result, Command)
+        self.assertEqual(result.goto, "confirm_claim")
+        UUID(result.update["pending_claim_draft_id"])
+        self.assertEqual(result.update["pending_claim"]["policy_number"], "POL-2026-0001")
         self.assertEqual(
-            result["pending_claim"]["product_name"], "众安尊享e生百万医疗险2026版"
+            result.update["pending_claim"]["product_name"], "众安尊享e生百万医疗险2026版"
         )
-        self.assertIsNone(result["retry_claim_count"])
+        self.assertIsNone(result.update["retry_claim_count"])
 
     async def test_validate_claim_retries_with_internal_instruction_on_inactive_policy(self):
         mock_service = SimpleNamespace(

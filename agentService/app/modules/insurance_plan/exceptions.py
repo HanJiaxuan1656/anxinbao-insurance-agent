@@ -5,6 +5,12 @@ class InvalidPlanProductsError(ValueError):
     """方案中的产品不存在或已不可推荐，需要重新选择候选产品。"""
 
 
+class InsurancePlanDraftConflictError(ApplicationError):
+    status_code = 409
+    code = "INSURANCE_PLAN_DRAFT_CONFLICT"
+    message = "该方案草稿已关联其他用户的确认记录"
+
+
 class InsurancePlanNotFoundError(ApplicationError):
     """保险方案不存在或不属于当前用户"""
 

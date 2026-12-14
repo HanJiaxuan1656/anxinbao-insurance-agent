@@ -4,7 +4,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, PaginationParams
-from app.modules.insurance_plan.exceptions import InsurancePlanNotFoundError
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanDraftConflictError,
+    InsurancePlanNotFoundError,
+)
 from app.modules.insurance_plan.repository import InsurancePlanRepository
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
@@ -45,6 +48,7 @@ class InsurancePlanService:
         user_id: int,
         data: InsurancePlanCreate,
     ) -> UUID:
+        """直接创建新方案。对话确认必须使用 create_or_get_plan_from_draft。"""
         try:
             plan = await self.repository.create(
                 user_id=user_id,
@@ -55,6 +59,30 @@ class InsurancePlanService:
         except Exception:
             await self.session.rollback()
             raise
+
+    async def create_or_get_plan_from_draft(
+        self,
+        *,
+        user_id: int,
+        thread_id: UUID,
+        draft_id: UUID,
+        data: InsurancePlanCreate,
+    ) -> UUID:
+        """确认回执、方案和明细同事务提交，重放时不再校验已保存产品的在售状态。"""
+        async with self.session.begin():
+            receipt, created = await self.repository.get_or_create_confirmation(
+                user_id=user_id, thread_id=thread_id, draft_id=draft_id
+            )
+            if not created:
+                if receipt.user_id != user_id:
+                    raise InsurancePlanDraftConflictError
+                if receipt.plan_id is None:
+                    raise InsurancePlanNotFoundError
+                return receipt.plan_id
+
+            plan = await self.repository.create(user_id=user_id, data=data)
+            receipt.plan_id = plan.id
+            return plan.id
 
     async def delete_plan(
         self,

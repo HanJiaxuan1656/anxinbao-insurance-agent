@@ -1,22 +1,35 @@
 """Offline router and persistence tests for insurance plan endpoints."""
 
 from contextlib import asynccontextmanager
+from copy import deepcopy
 import unittest
-from uuid import uuid4
+from unittest.mock import patch
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.agents import orchestrator
+from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanDraftConflictError,
+    InsurancePlanNotFoundError,
+)
+from app.modules.insurance_plan.models import InsurancePlanConfirmation
 from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router,
 )
+from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
 
 
@@ -67,7 +80,7 @@ class AsyncSessionFacade:
             raise
 
 
-class InsurancePlanRouterTests(unittest.TestCase):
+class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = create_engine(
             "sqlite+pysqlite:///:memory:",
@@ -86,6 +99,10 @@ class InsurancePlanRouterTests(unittest.TestCase):
         self.item_1 = uuid4()
         self.item_2 = uuid4()
         self.other_item = uuid4()
+        self.draft = InsurancePlanCreate.model_validate({
+            "plan_name": "故障恢复测试",
+            "items": [{"product_id": 1, "product_name": "医疗险A", "category": "medical"}],
+        })
 
         with self.engine.begin() as connection:
             connection.exec_driver_sql("""
@@ -119,6 +136,7 @@ class InsurancePlanRouterTests(unittest.TestCase):
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )
             """)
+            InsurancePlanConfirmation.__table__.create(connection)
             connection.exec_driver_sql("""
                 CREATE TABLE insurance_plan_items (
                     id CHAR(32) PRIMARY KEY,
@@ -228,6 +246,101 @@ class InsurancePlanRouterTests(unittest.TestCase):
         self.client = self.enterContext(TestClient(app))
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.session.session.close)
+
+    @asynccontextmanager
+    async def plan_session(self):
+        with Session(self.engine, expire_on_commit=False) as session:
+            yield AsyncSessionFacade(session)
+
+    async def test_replaying_approval_checkpoint_returns_original_plan_and_items(self):
+        builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+        builder.add_node("validate_plan", orchestrator.validate_plan_node)
+        builder.add_node("confirm_plan", orchestrator.confirm_plan_node)
+        builder.add_node("recommendation_plan", lambda state: self.fail("不应重新生成草稿"))
+        builder.add_edge(START, "validate_plan")
+        builder.add_edge("confirm_plan", END)
+        saver = InMemorySaver()
+        graph = builder.compile(checkpointer=saver)
+        context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())
+        config = {"configurable": {"thread_id": str(context.thread_id)}}
+        draft = self.draft.model_dump(mode="json")
+        with patch.object(orchestrator, "AsyncSessionFactory", self.plan_session):
+            await graph.ainvoke({"pending_plan": draft}, config, context=context)
+            pending = await graph.aget_state(config)
+            draft_id = pending.interrupts[0].value["draft_id"]
+            decision = {"action": "approve", "draft_id": draft_id}
+            # 只恢复确认前的检查点，保留第一次确认已经提交的业务数据。
+            before_approval = deepcopy(saver)
+            first = await graph.ainvoke(Command(resume=decision), config, context=context)
+            restored = builder.compile(checkpointer=before_approval)
+            replay = await restored.ainvoke(Command(resume=decision), config, context=context)
+
+        with self.engine.connect() as connection:
+            ids = connection.scalars(text(
+                "SELECT id FROM insurance_plans WHERE plan_name = '故障恢复测试'"
+            )).all()
+            self.assertEqual(len(ids), 1, ids)
+            receipt = connection.execute(text(
+                "SELECT thread_id, draft_id, user_id, plan_id FROM insurance_plan_confirmations"
+            )).one()
+            self.assertEqual(tuple(receipt), (context.thread_id.hex, UUID(draft_id).hex, self.owner, ids[0]))
+            items = connection.scalars(text(
+                "SELECT product_id FROM insurance_plan_items WHERE plan_id = :id"
+            ), {"id": ids[0]}).all()
+        self.assertEqual(items, [1])
+        for result in (first, replay):
+            self.assertIn(str(UUID(ids[0])), result["messages"][-1].text)
+            self.assertIsNone(result["pending_plan"])
+            self.assertIsNone(result["pending_draft_id"])
+
+    async def test_confirmation_key_scopes_by_thread_and_draft_and_checks_owner(self):
+        save = InsurancePlanService(self.session).create_or_get_plan_from_draft
+        thread_id, draft_id = uuid4(), uuid4()
+        key = {"thread_id": thread_id, "draft_id": draft_id}
+        first = await save(user_id=self.owner, **key, data=self.draft)
+        other_draft = await save(
+            user_id=self.owner, thread_id=thread_id, draft_id=uuid4(), data=self.draft
+        )
+        other_thread = await save(
+            user_id=self.owner, thread_id=uuid4(), draft_id=draft_id, data=self.draft
+        )
+        self.assertEqual(len({first, other_draft, other_thread}), 3)
+        with self.assertRaises(InsurancePlanDraftConflictError) as conflict:
+            await save(user_id=self.other_user, **key, data=self.draft)
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertEqual(await save(user_id=self.owner, **key, data=self.draft), first)
+
+    async def test_replay_returns_original_id_after_product_delisting(self):
+        service = InsurancePlanService(self.session)
+        request = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=self.draft)
+        plan_id = await service.create_or_get_plan_from_draft(**request)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE products SET status = 'inactive' WHERE id = 1")
+        self.assertEqual(await service.create_or_get_plan_from_draft(**request), plan_id)
+
+    async def test_replay_does_not_recreate_deleted_plan(self):
+        service = InsurancePlanService(self.session)
+        request = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=self.draft)
+        plan_id = await service.create_or_get_plan_from_draft(**request)
+        await service.delete_plan_by_id(self.owner, plan_id)
+        with self.assertRaises(InsurancePlanNotFoundError):
+            await service.create_or_get_plan_from_draft(**request)
+        self.assertEqual([p.id for p in await service.find_plan(self.owner)], [self.plan_id])
+
+    async def test_failed_commit_does_not_consume_confirmation_key(self):
+        save = InsurancePlanService(self.session).create_or_get_plan_from_draft
+        request = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=self.draft)
+        self.session.fail_commit = True
+        with self.assertRaisesRegex(RuntimeError, "injected commit failure"):
+            await save(**request)
+        self.session.fail_commit = False
+        saved = await save(**request)
+        self.assertEqual(await save(**request), saved)
+        with self.engine.connect() as connection:
+            ids = connection.scalars(text(
+                "SELECT id FROM insurance_plans WHERE plan_name = '故障恢复测试'"
+            )).all()
+        self.assertEqual(ids, [saved.hex])
 
     def test_list_plans_returns_only_owned_plans(self):
         response = self.client.get("/api/v1/insurance-plans")
