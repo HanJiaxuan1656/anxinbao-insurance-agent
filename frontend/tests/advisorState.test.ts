@@ -374,7 +374,7 @@ test('理赔中断识别、表单规范化与校验及决策载荷构建', () =>
     amount: '10.123',
     description: '太短',
   });
-  assert.equal(invalid.error, '请选择需要理赔的保障中保单');
+  assert.equal(invalid.error, '请选择需要理赔的保单');
 
   const invalidAmount = validateClaimDraftForm({
     policy_id: 'policy-123',
@@ -407,4 +407,12 @@ test('理赔中断识别、表单规范化与校验及决策载荷构建', () =>
   const discarded = buildDecisionSubmission('discard', pending);
   assert.deepEqual(discarded.decision, { action: 'discard', draft_id: 'draft-c1' });
   assert.equal(discarded.userText, '暂不提交理赔申请');
+});
+
+test('补报的出险时间按北京时间回填并带时区提交，清空时不复用原草稿时间', () => {
+  const draft = normalizeClaimDraftForm({policy_id:'one', description:'住院', incident_at:'2024-02-29T17:22:15Z'});
+  assert.equal(draft.incident_at, '2024-03-01T01:22:15');
+  const submitted = validateClaimDraftForm(draft);
+  assert.equal(submitted.payload?.incident_at, '2024-03-01T01:22:15+08:00');
+  assert.equal(validateClaimDraftForm({...draft, incident_at:''}).payload?.incident_at, null);
 });

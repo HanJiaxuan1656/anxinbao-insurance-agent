@@ -55,5 +55,5 @@ async def create_claim(
     user_id: Annotated[int, Depends(get_current_user_id)],
     service: ClaimService = Depends(get_claim_service),
 ) -> ClaimRead:
-    """为保障中的保单提交一条演示理赔申请。"""
+    """演示报案。已到期保单补报时须提供保障期内的出险时间。"""
     return await service.create_claim(user_id, request)

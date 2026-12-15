@@ -17,7 +17,7 @@
 cd agentService
 python scripts/ingest_rag.py                     # 导入全部 active 产品
 python scripts/ingest_rag.py --prefer-optimized  # 优先复用 data/optimized/*.md，跳过 PDF 解析与模型优化
-python scripts/ingest_rag.py --prefer-optimized --if-empty  # 仅在父块表为空时自动导入（容器初始化用）
+python scripts/ingest_rag.py --prefer-optimized --if-empty  # 按产品核验并补导（容器初始化用）
 python scripts/ingest_rag.py --product-ids 13-24  # 首批 12 款演示产品
 python scripts/ingest_rag.py --product-ids 25-48  # 第二批 24 款演示产品
 python scripts/ingest_rag.py --product-ids 13,15,20
@@ -25,7 +25,9 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 `--product-ids` 支持逗号分隔的单个 ID 与闭区间（如 `13-24`），会自动去重并按 ID 升序处理；单个区间跨度上限为 1000。不传该参数时行为与旧版一致，导入全部 active 产品。指定的 ID 不存在或状态非 `active` 时直接报错，不静默跳过。
 
-`--if-empty` 用于容器或脚本冷启动幂等初始化：开始前先查询 PostgreSQL `parent_chunks` 表，若已有记录则直接跳过本次导入并正常退出，避免每次重启服务重复向量化。
+`--if-empty` 逐产品校验本次选择的在售产品。导入清单记录条款文件名、实际使用的 Markdown、分块内容和嵌入模型组成的摘要，以及每个父块对应的向量数量。只有摘要一致、父块齐全、Milvus 总数及每个父块的向量数都吻合才跳过该产品。条款变更、导入中断或向量丢失时会自动补导。查询服务报错会中止本次任务，修复后用原命令重试。省略 `--if-empty` 会强制重建所选产品。
+
+升级旧库时先执行 [V19 迁移](../../deploy/postgres/migrations/README.md)。没有清单的产品会在首次运行时重建并消耗 Embedding 额度。建议配合 `--prefer-optimized`，避免校验时重新解析 PDF。如果替换了 PDF，请更新对应的优化缓存或用 `--no-prefer-optimized` 单独导入该产品。
 
 `--prefer-optimized`（或环境变量 `RAG_PREFER_OPTIMIZED=true`）用于**优先复用已优化 Markdown 文件**：导入 `.pdf` 条款时，若 `data/optimized/<条款文件名>.md` 已存在且非空，则直接跳过 MinerU 解析与整篇模型优化并切分入库；若对应文件缺失、损坏或为空，则自动回退到正常的解析与优化流程。传入 `--no-prefer-optimized` 可覆盖环境变量，强制重新解析与优化。
 
@@ -35,7 +37,7 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 拉取仓库后使用 `python scripts/ingest_rag.py --prefer-optimized` 直接入库，无需 `MINERU_TOKEN` 也不消耗生成类大模型额度，但目标环境仍需事先就绪：
 
-1. **PostgreSQL 16**：已执行 [`deploy/postgres/init/01-init-biz-schema.sql`](../../deploy/postgres/init/01-init-biz-schema.sql)（含 48 款产品记录）与 [`02-init-agent-schema.sql`](../../deploy/postgres/init/02-init-agent-schema.sql)（含 `parent_chunks` 表）。
+1. **PostgreSQL 16**：已执行 [`deploy/postgres/init/01-init-biz-schema.sql`](../../deploy/postgres/init/01-init-biz-schema.sql)（含 48 款产品记录）与 [`02-init-agent-schema.sql`](../../deploy/postgres/init/02-init-agent-schema.sql)（含 `parent_chunks` 和 `rag_ingestion_manifest` 表）。
 2. **Milvus 3.0**：可正常连接 `MILVUS_HOST:MILVUS_PORT`（默认 `127.0.0.1:19530`）。
 3. **`agentService/.env` 必填项**：配置 `APP_NAME`、`DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`EMBEDDING_MODEL` 与 `RERANKER_MODEL`（向量化固定依赖阿里百炼 Embedding，`MINERU_TOKEN` 可留空）。
 
@@ -50,7 +52,7 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 5. 在独立事务中插入并提交本次父块，保留历史父块。
 6. 添加新子块，检查返回数量，并使用 Milvus `Strong` 一致性查询核对实际数量。
 7. 仅在新子块完整后删除该产品的旧子块，检查删除返回值，再确认旧子块数量为零。
-8. 等待本次 Milvus 同步/异步客户端关闭后释放咨询锁，再处理下一个产品。
+8. 逐个核对父块对应的向量数，写入本次成功清单。等待客户端关闭后提交清单并释放事务锁，再处理下一个产品。
 
 锁在事务退出时自动释放。锁连接和父块提交使用两个数据库连接；连接池总容量需至少为 2，当前默认的 `DB_POOL_SIZE=5`、`DB_MAX_OVERFLOW=10` 满足要求。
 
@@ -73,7 +75,7 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 ## 配置和资源
 
 - 固定从 `agentService/.env` 加载配置；显式传入聊天模型服务地址和 embedding 密钥。
-- 保留现有 embedding 模型名、`insurance_collection`、`dense`/`sparse` 字段和 900 秒解析超时，无需修改数据库表或迁移 collection。
+- 保留现有 embedding 模型名、`insurance_collection`、`dense`/`sparse` 字段和 900 秒解析超时，需要 V19 的导入清单，无需变更 Milvus collection 结构。
 - 入口通过 `AsyncExitStack` 释放资源；初始化或任意关闭步骤失败时，其他已经注册的资源仍会执行清理。
 - `RAGPipeline` 使用异步上下文管理器，MinerU 与优化模型改为按需惰性初始化：仅在需要解析未跳过优化的 PDF 时才校验 `MINERU_TOKEN` 并创建 MinerU 客户端（仅导入 `.md`、启动 API 或通过 `--prefer-optimized` 命中已优化 Markdown 文件时可不配置 `MINERU_TOKEN`）；Milvus 实例按产品在咨询锁内创建和关闭。无论初始化失败还是正常退出，均会关闭已创建的 MinerU、聊天模型的同步/异步 HTTP 客户端，以及已创建的 Milvus 同步/异步客户端，最后释放数据库连接池。某个关闭步骤失败不会跳过其他资源。
 - `import app.rag` 不会连接外部服务。API 生命周期显式调用 `await init_rag()` 和 `await close_rag()`；查询侧只创建检索所需的资源，不创建 MinerU 或条款优化模型。`retriever` 是稳定代理，初始化前和关闭后调用会抛出明确错误。

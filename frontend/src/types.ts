@@ -103,6 +103,7 @@ export interface HandoffInterrupt {
 }
 
 export interface ClaimDraft {
+  incident_at?: string | null;
   policy_id: string;
   amount?: string | number | null;
   description: string;
@@ -295,6 +296,7 @@ export interface OrderRecord {
 export type ClaimStatus = 'submitted' | 'reviewing' | 'approved' | 'rejected' | 'paid';
 
 export interface ClaimRecord {
+  incident_at?: string | null;
   id: string;
   policy_id: string | null;
   policy_number: string | null;
@@ -313,12 +315,14 @@ export interface ClaimRecord {
 }
 
 export interface ClaimCreatePayload {
+  incident_at?: string | null;
   policy_id: string;
   amount?: number | null;
   description: string;
 }
 
 export interface AgentClaim {
+  incident_at?: string | null;
   id: string;
   user_id: number;
   username: string | null;
@@ -388,6 +392,8 @@ export interface PricingField {
 }
 
 export interface PricingSchema {
+  health_disclosure_required?: boolean;
+  guardian_required?: boolean;
   product_id: number;
   product_name: string;
   category: InsuranceCategory | string;
@@ -411,6 +417,8 @@ export interface QuoteBreakdownItem {
 }
 
 export interface PremiumQuote {
+  health_disclosure_required?: boolean;
+  guardian_required?: boolean;
   id: string;
   product_id: number;
   product_name: string;

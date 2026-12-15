@@ -506,6 +506,7 @@ export function parseInterrupt(raw: unknown): ChatInterrupt | null {
         ? rawAmount
         : null;
     const claim: ClaimDraft = {
+      incident_at: typeof rawClaim.incident_at === 'string' ? rawClaim.incident_at : null,
       policy_id: typeof rawClaim.policy_id === 'string' ? rawClaim.policy_id : '',
       amount,
       description: typeof rawClaim.description === 'string' ? rawClaim.description : '',

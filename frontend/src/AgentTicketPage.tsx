@@ -930,6 +930,10 @@ export function AgentTicketPage({
                     : '待核定'}
                 </dd>
               </div>
+              {selectedClaim.incident_at && <div>
+                <dt>出险时间</dt>
+                <dd>{formatAgentTicketTime(selectedClaim.incident_at)}</dd>
+              </div>}
               <div>
                 <dt>报案时间</dt>
                 <dd>{formatAgentTicketTime(selectedClaim.submitted_at)}</dd>

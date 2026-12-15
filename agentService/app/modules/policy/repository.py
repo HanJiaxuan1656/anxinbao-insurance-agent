@@ -10,6 +10,7 @@ from app.common.schemas import PaginationParams
 from app.modules.insurance_plan.models import InsurancePlan, InsurancePlanItem
 from app.modules.product.models import Product
 
+from .coverage import current_status
 from .models import Policy
 from .schemas import PolicyRead
 
@@ -30,7 +31,7 @@ class PolicyRepository:
             clause_name=product.clause_name,
             policy_number=policy.policy_number,
             application_no=policy.application_no,
-            status=policy.status,
+            status=current_status(policy),
             effective_at=policy.effective_at,
             expires_at=policy.expires_at,
             holder_name=policy.holder_name,

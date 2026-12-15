@@ -75,7 +75,7 @@ async def validate_claim_node(
                     "messages": [
                         internal_instruction_message(
                             f"刚才生成的理赔申请草稿校验未通过（{detail}）。"
-                            "请先调用 list_my_policies 核对用户保障中的有效保单列表，"
+                            "请先调用 list_my_policies 核对用户的保单列表与保障起止时间，"
                             "温和引导用户确认有效保单并补充清晰的出险说明，不要编造保单或内部报错。"
                         )
                     ],
@@ -208,7 +208,7 @@ async def confirm_claim_node(
                     "messages": [
                         internal_instruction_message(
                             f"提交理赔时保单核验未通过（{error.message}）。"
-                            "请调用 list_my_policies 核对用户保障中保单并引导重新选择。"
+                            "请调用 list_my_policies 确认保障期间，并引导用户核对保单与出险时间。"
                         )
                     ],
                 },

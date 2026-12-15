@@ -22,6 +22,7 @@ from app.modules.pricing.schemas import (
     QuoteBreakdownItem,
     QuoteCreate,
 )
+from app.modules.pricing.terms import product_terms
 from app.modules.product.models import Product
 
 QUOTE_TTL_HOURS = 24
@@ -153,6 +154,8 @@ class PricingService:
             product_id=product.id,
             product_name=product.name,
             category=product.category,
+            health_disclosure_required=product_terms(product).health_required,
+            guardian_required=product_terms(product).guardian_required,
             insurer=product.insurer,
             pricing_mode=quote.pricing_mode,  # type: ignore[arg-type]
             schema_version=quote.schema_version,

@@ -1,6 +1,7 @@
 """Offline router and persistence tests for policies, orders, claims, and insured linkage."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import unittest
 from uuid import uuid4
 
@@ -14,7 +15,8 @@ from sqlalchemy.pool import StaticPool
 from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.claim.router import get_claim_service, router as claim_router
-from app.modules.claim.service import ClaimService
+from app.modules.claim.schemas import ClaimCreate
+from app.modules.claim.service import ClaimService, PolicyNotClaimableError
 from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router as plan_router,
@@ -181,6 +183,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
             """)
             connection.exec_driver_sql("""
                 CREATE TABLE claims (
+                    incident_at DATETIME,
                     id CHAR(32) PRIMARY KEY,
                     user_id BIGINT NOT NULL,
                     thread_id CHAR(32),
@@ -223,7 +226,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
                     (id, user_id, product_id, policy_number, status, effective_at, expires_at, premium_amount)
                 VALUES
                     (:expired_pid, :owner, 2, 'POL-OLD-001', 'expired', '2024-01-01 00:00:00', '2025-01-01 00:00:00', 136.00),
-                    (:other_pid, :other, 1, 'POL-OTHER-001', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 350.00)
+                    (:other_pid, :other, 1, 'POL-OTHER-001', 'active', datetime('now','-1 year'), datetime('now','+1 year'), 350.00)
             """), {
                 "expired_pid": self.expired_policy_id.hex,
                 "other_pid": self.other_policy_id.hex,
@@ -323,6 +326,62 @@ class ProfileAssetsApiTests(unittest.TestCase):
 
         self.assertEqual(self.client.get("/api/v1/orders").json(), [])
         self.assertEqual(self.client.get("/api/v1/claims").json(), [])
+
+    def test_policy_dates_override_stale_active_status_in_lists_drafts_and_submission(self):
+        service = ClaimService(self.session)
+        url = f'/api/v1/policies/{self.expired_policy_id}'
+        for start, end, status in [('2020-01-01', '2021-01-01', 'expired'), ('2099-01-01', None, 'pending')]:
+            with self.subTest(status=status):
+                with self.engine.begin() as c:
+                    c.execute(text("UPDATE policies SET status='active', effective_at=:start, expires_at=:end WHERE id=:id"),
+                              {'start': start, 'end': end, 'id': self.expired_policy_id.hex})
+                self.assertEqual(self.client.get(url).json()['status'], status)
+                self.assertEqual(self.client.get('/api/v1/policies').json()[0]['status'], status)
+                self.assertEqual(self.client.get('/api/v1/policies/page').json()['items'][0]['status'], status)
+                data = ClaimCreate(policy_id=self.expired_policy_id, description='出险测试')
+                with self.assertRaises(PolicyNotClaimableError):
+                    asyncio.run(service.validate_claim_draft(self.owner, data))
+                with self.assertRaises(PolicyNotClaimableError):
+                    asyncio.run(service.create_or_get_claim_from_draft(user_id=self.owner, thread_id=uuid4(),
+                                                                       draft_id=uuid4(), data=data))
+                self.assertEqual(self.client.post('/api/v1/claims', json=data.model_dump(mode='json')).status_code, 409)
+
+    def test_late_report_only_accepts_incidents_in_coverage_window(self):
+        data = {'policy_id': str(self.expired_policy_id), 'description': '住院补报'}
+        for incident in ['2024-01-01T07:59:59+08:00', '2025-01-01T08:00:00+08:00', '2099-01-01T00:00:00Z']:
+            response = self.client.post('/api/v1/claims', json={**data, 'incident_at': incident})
+            self.assertEqual(response.status_code, 409, response.text)
+        incident = '2024-01-01T08:00:00+08:00'
+        response = self.client.post('/api/v1/claims', json={**data, 'incident_at': incident})
+        self.assertEqual(response.status_code, 201, response.text)
+        result = self.client.get('/api/v1/claims/' + response.json()['id']).json()
+        self.assertEqual(result['incident_at'], '2024-01-01T00:00:00Z')
+        service = ClaimService(self.session)
+        draft = asyncio.run(service.validate_claim_draft(self.owner, ClaimCreate(**data, incident_at=incident)))
+        self.assertIsNotNone(draft.incident_at)
+        params = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=draft)
+        created = asyncio.run(service.create_or_get_claim_from_draft(**params))
+        self.assertEqual(created.incident_at, draft.incident_at)
+        self.assertEqual(asyncio.run(service.create_or_get_claim_from_draft(**params)).id, created.id)
+
+    def test_closed_policy_and_ambiguous_incident_time_are_not_accepted(self):
+        data = {'policy_id': str(self.expired_policy_id), 'description': '理赔测试'}
+        naive = self.client.post('/api/v1/claims', json={**data, 'incident_at': '2024-05-01T09:00:00'})
+        self.assertEqual(naive.status_code, 422)
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE policies SET status='terminated' WHERE id=:id"), {'id': self.expired_policy_id.hex})
+        closed = self.client.post('/api/v1/claims', json={**data, 'incident_at': '2024-05-01T09:00:00Z'})
+        self.assertEqual(closed.status_code, 409)
+        self.assertEqual(self.client.get('/api/v1/claims').json(), [])
+
+    def test_active_policy_rejects_incidents_before_start_and_in_the_future(self):
+        self._seed_existing_assets()
+        with self.engine.begin() as c:
+            c.exec_driver_sql("UPDATE policies SET effective_at='2022-01-01' WHERE policy_number='POL-EXIST-002'")
+        pid = next(p['id'] for p in self.client.get('/api/v1/policies').json() if p['policy_number']=='POL-EXIST-002')
+        for instant in ('2021-12-31T23:59:59Z', '2099-01-01T00:00:00Z'):
+            response = self.client.post('/api/v1/claims', json={'policy_id': pid, 'incident_at': instant, 'description': '住院'})
+            self.assertEqual(response.status_code, 409, response.text)
 
     def test_create_claim_validates_active_policy_ownership_and_persists(self):
         # 1. 到期保单禁止报案

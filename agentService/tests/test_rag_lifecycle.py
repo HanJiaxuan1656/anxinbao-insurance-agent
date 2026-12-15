@@ -362,7 +362,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
         class Connection:
             async def execute(self, query, parameters):
-                events.append("lock_acquired")
+                events.append("manifest_saved" if "INSERT INTO rag_ingestion_manifest" in query else "lock_acquired")
 
         class Engine:
             @asynccontextmanager
@@ -394,14 +394,90 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         ) as module:
             pipeline = module.RAGPipeline()
             pipeline._parse_and_optimize = Mock(return_value="body")
-            pipeline._chunk = Mock(return_value=(["parent"], ["child"]))
+            module.settings.rag = types.SimpleNamespace(embedding_model='test')
+            child = types.SimpleNamespace(metadata={'parent_id': 'parent'}, page_content='body')
+            pipeline._chunk = Mock(return_value=(["parent"], [child]))
+            pipeline._vectors_match = Mock(return_value=True)
             pipeline._save_parent_chunks = save_parents
             pipeline._save_child_chunks = save_children
             await pipeline.ingest(types.SimpleNamespace(id=1, clause_name="a.pdf"))
         self.assertEqual(events, [
             "lock_acquired", "store_opened", "parents_committed",
-            "children_saved", "store_closed", "lock_released",
+            "children_saved", "manifest_saved", "store_closed", "lock_released",
         ])
+
+    async def test_resume_after_partial_failure_checks_parents_vectors_and_source(self):
+        import json
+        from uuid import uuid4
+
+        parents, vectors, manifest, writes = set(), [], {}, []
+        source = ['first']
+
+        class Connection:
+            async def execute(self, statement, params):
+                if 'INSERT INTO rag_ingestion_manifest' in statement:
+                    manifest.update(content_hash=params['content_hash'], parent_counts=json.loads(params['counts']))
+                elif 'FROM rag_ingestion_manifest' in statement:
+                    return types.SimpleNamespace(mappings=lambda: types.SimpleNamespace(first=lambda: manifest or None))
+                elif 'FROM parent_chunks' in statement:
+                    return types.SimpleNamespace(scalar_one=lambda: len(parents.intersection(map(str, params['parent_ids']))))
+
+        @asynccontextmanager
+        async def begin():
+            yield Connection()
+
+        class Client:
+            def has_collection(self, _):
+                return bool(vectors)
+
+            def query(self, **kwargs):
+                if kwargs['output_fields'] == ['count(*)']:
+                    return [{'count(*)': len(vectors)}]
+                return [{'parent_id': pid} for pid in vectors]
+
+        @asynccontextmanager
+        async def store():
+            yield types.SimpleNamespace(client=Client(), collection_name='test')
+
+        def chunk(markdown, product):
+            parent = types.SimpleNamespace(id=uuid4())
+            child = types.SimpleNamespace(metadata={'parent_id': str(parent.id)}, page_content=markdown)
+            return [parent], [child, child]
+
+        async def save_parents(rows):
+            parents.update(str(row.id) for row in rows)
+
+        def save_children(pid, children, store):
+            writes.append(pid)
+            if len(writes) == 1:
+                raise RuntimeError('embedding failed')
+            vectors[:] = [child.metadata['parent_id'] for child in children]
+
+        deps = self.dependencies(types.SimpleNamespace(begin=begin), store)
+        with load_source('offline_resume', 'app/rag/pipeline.py', deps) as module:
+            module.settings.rag = types.SimpleNamespace(embedding_model='test')
+            pipeline = module.RAGPipeline()
+            pipeline._parse_and_optimize = lambda _: source[0]
+            pipeline._chunk = chunk
+            pipeline._save_parent_chunks = save_parents
+            pipeline._save_child_chunks = save_children
+            product = types.SimpleNamespace(id=1, clause_name='a.pdf')
+            with self.assertRaisesRegex(RuntimeError, 'embedding failed'):
+                await pipeline.ingest(product, resume=True)
+            self.assertTrue(parents)
+            self.assertFalse(manifest)
+            await pipeline.ingest(product, resume=True)
+            await pipeline.ingest(product, resume=True)
+            self.assertEqual(len(writes), 2)
+            for damage in (vectors.pop, lambda: vectors.__setitem__(0, str(uuid4())), parents.clear,
+                           vectors.clear, lambda: source.__setitem__(0, 'new')):
+                damage()
+                before = len(writes)
+                await pipeline.ingest(product, resume=True)
+                self.assertEqual(len(writes), before + 1)
+                self.assertEqual(set(vectors), set(manifest['parent_counts']))
+            await pipeline.ingest(product)
+            self.assertEqual(len(writes), 8)
 
     async def test_parse_failure_never_opens_a_database_or_vector_store(self):
         engine = types.SimpleNamespace(begin=Mock())

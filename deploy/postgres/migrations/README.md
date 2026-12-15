@@ -2,7 +2,7 @@
 
 首次初始化与存量升级走两条路径：
 
-- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。其中 `01` 已包含 V15 至 V18 的表结构。
+- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V19 的变更。
 - **已初始化的库**：`initdb.d` 不会再次执行，按版本号顺序执行本目录脚本补齐增量字段与索引。
 
 ## 脚本清单
@@ -13,6 +13,7 @@
 | [`V16__claim_review_and_agent_handoff.sql`](V16__claim_review_and_agent_handoff.sql) | `V16__claim_review_and_agent_handoff.sql` | `claims` 的 `thread_id` / `draft_id` / `review_note` / `reviewed_at`、幂等唯一索引与状态索引 |
 | [`V17__insurance_plan_confirmations.sql`](V17__insurance_plan_confirmations.sql) | `V17__insurance_plan_confirmations.sql` | 方案确认回执表，使用 `(thread_id, draft_id)` 复合主键，删除方案时保留回执 |
 | [`V18__plan_item_pending_payment.sql`](V18__plan_item_pending_payment.sql) | `V7__insurance_plans.sql` 的方案明细状态约束 | 允许 `applying`，根据待支付订单修复方案和明细状态 |
+| [`V19__catalogue_claims_rag.sql`](V19__catalogue_claims_rag.sql) | `01` 的产品模板与理赔表、`02` 的导入清单 | 修正 2、10 号标准计划和模拟定价配置，新增 `claims.incident_at` 和 `rag_ingestion_manifest` |
 
 ## 执行方式
 
@@ -27,6 +28,8 @@ docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-i
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V17__insurance_plan_confirmations.sql
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V18__plan_item_pending_payment.sql
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V19__catalogue_claims_rag.sql
 ```
 
 若 PostgreSQL 直接运行在本机，使用 `psql` 客户端依次指定文件路径即可：
@@ -40,11 +43,23 @@ psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAM
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V17__insurance_plan_confirmations.sql
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V18__plan_item_pending_payment.sql
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V19__catalogue_claims_rag.sql
 ```
 
 脚本可重复执行。V15 的状态约束新枚举是旧枚举的超集，重建不会与存量数据冲突。
 
-**已升级到 V17 的库只需执行 V18，V16 的库依次执行 V17 和 V18。** 先暂停方案和订单写入，等待旧进程完成在途请求，执行迁移并部署新版后端，再恢复写入。V18 重建方案明细状态约束，旧约束会拒绝写入 `applying`。
+**已升级到 V18 的库只需执行 V19。** 更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，执行迁移后再启动新版 `rag-init` 和后端。PowerShell 可从仓库根目录运行以下命令，连接参数按本地数据库设置填写。
+
+```powershell
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V19__catalogue_claims_rag.sql
+```
+
+V19 保留历史订单、报价、保单和理赔记录，旧理赔的出险时间留空。内置的 2、10 号模板升级到 `2026-12-15.v2`。旧报价或待支付订单如缺少当前必填字段、使用已停用的计划编号或不符合产品限制，需要重新试算，待支付订单可先取消。已完成订单仍返回原保单。
+
+V19 仅创建空的知识库导入清单。旧数据无法证明向量完整，首次运行 `--prefer-optimized --if-empty` 会重新向量化所选产品，可能产生 Embedding 费用。后续重启仅补导有变化或缺失的产品。可先用 `--product-ids` 在测试环境核对一款产品。
+
+V18 重建方案明细状态约束，旧约束会拒绝写入 `applying`。
 
 V18 仅在同一份订单明细或推荐快照中存在完整关联、其余编号无冲突，且用户和产品相符时，将对应的未投保明细更新为投保中。脚本保留已投保状态，不改动订单或保单。无法核实的关联由运行时拦截支付并保护相关方案。若旧版迁移曾将冲突明细置为投保中，重新执行脚本不会自动释放，需人工核对。重复待支付订单需在「我的订单」取消多余订单后再支付。已删除方案无法凭订单快照恢复，原订单可取消后重新试算。只有已投保标记而没有交易记录的历史数据需单独核对，查询接口不会自动补单。
 

@@ -40,6 +40,8 @@ class PricingSchemaRead(BaseSchema):
     product_id: int
     product_name: str
     category: str
+    health_disclosure_required: bool = True
+    guardian_required: bool = False
     insurer: str
     scenario: str = "premium_by_coverage"
     schema_id: UUID | None = None
@@ -73,6 +75,8 @@ class PremiumQuoteRead(BaseSchema):
     product_id: int
     product_name: str
     category: str
+    health_disclosure_required: bool = True
+    guardian_required: bool = False
     insurer: str
     pricing_mode: PricingMode
     schema_version: str | None = None

@@ -47,6 +47,7 @@ class Claim(Base):
     claim_number: Mapped[str | None] = mapped_column(String(60), unique=True)
     claim_type: Mapped[str] = mapped_column(String(50), nullable=False)
     amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    incident_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="submitted", server_default="submitted"

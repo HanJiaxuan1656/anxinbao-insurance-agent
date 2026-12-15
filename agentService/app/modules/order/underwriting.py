@@ -71,12 +71,19 @@ def evaluate_underwriting(
     *,
     today: date | None = None,
     age_limits: AgeLimits | None = None,
+    health_required: bool = True,
+    guardian_required: bool = False,
 ) -> dict[str, Any]:
     """执行投保规则与核保校验，返回用于快照存储的脱敏结构化信息。"""
     if not data.disclosures_accepted:
         raise UnderwritingRejectedError("请先阅读并确认客户告知及保险条款")
 
-    if data.health_disclosure.has_abnormal or data.health_disclosure.abnormal_items:
+    if guardian_required and (
+        data.insured.relation_to_holder != 'child' or data.holder.id_no == data.insured.id_no
+    ):
+        raise UnderwritingRejectedError('本产品须由父母或法定监护人为未成年人投保，请分别填写两人的证件信息')
+
+    if health_required and (data.health_disclosure.has_abnormal or data.health_disclosure.abnormal_items):
         items_text = "、".join(data.health_disclosure.abnormal_items)
         detail = f"（涉及：{items_text}）" if items_text else ""
         raise UnderwritingManualReviewError(

@@ -6,7 +6,6 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import select
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -17,7 +16,6 @@ from app.core.logging import configure_logging, get_logger
 from app.infra.database import AsyncSessionFactory, close_database
 from app.modules.product.models import Product
 from app.modules.product.repository import ProductRepository
-from app.rag.models import ParentChunk
 from app.rag.pipeline import RAGPipeline
 
 
@@ -75,7 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--if-empty",
         action="store_true",
-        help="仅当知识库 parent_chunks 表尚无记录时执行导入；已有数据时直接跳过并成功退出",
+        help="逐产品检查条款版本、父块和向量，跳过完整产品并修复缺失或中断的导入",
     )
     return parser
 
@@ -96,13 +94,6 @@ async def find_all_products(product_ids: list[int] | None = None) -> list[Produc
     return [product for product in products if product.id in selected]
 
 
-async def has_existing_knowledge() -> bool:
-    """检查知识库父块表中是否已存在导入记录。"""
-    async with AsyncSessionFactory() as session:
-        result = await session.execute(select(ParentChunk.id).limit(1))
-        return result.scalar_one_or_none() is not None
-
-
 async def main(
     product_ids: list[int] | None = None,
     *,
@@ -114,10 +105,6 @@ async def main(
     async with AsyncExitStack() as resources:
         # 逐一注册清理：初始化或任何关闭步骤失败时，其余资源仍会释放。
         resources.push_async_callback(close_database)
-        if if_empty and await has_existing_knowledge():
-            logger.info("知识库已有父块记录，按 --if-empty 跳过本次导入")
-            return
-
         pipeline = await resources.enter_async_context(
             RAGPipeline(prefer_optimized=prefer_optimized)
         )
@@ -137,7 +124,7 @@ async def main(
                 product_id=product.id,
                 product_name=product.name,
             )
-            await pipeline.ingest(product)
+            await pipeline.ingest(product, resume=if_empty)
 
         logger.info("RAG知识库构建完成", product_count=len(products))
 

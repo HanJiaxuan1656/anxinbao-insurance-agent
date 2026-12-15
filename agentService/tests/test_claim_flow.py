@@ -643,6 +643,7 @@ class AgentClaimApiTests(unittest.TestCase):
             """)
             connection.exec_driver_sql("""
                 CREATE TABLE claims (
+                    incident_at DATETIME,
                     id CHAR(32) PRIMARY KEY,
                     user_id BIGINT NOT NULL,
                     thread_id CHAR(32),
@@ -688,8 +689,8 @@ class AgentClaimApiTests(unittest.TestCase):
                     INSERT INTO policies
                         (id, user_id, product_id, policy_number, status, effective_at, expires_at, premium_amount)
                     VALUES
-                        (:p1, :owner, 1, 'POL-OWNER-001', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 350.00),
-                        (:p2, :other, 2, 'POL-OTHER-002', 'active', '2026-01-01 00:00:00', '2027-01-01 00:00:00', 136.00)
+                        (:p1, :owner, 1, 'POL-OWNER-001', 'active', datetime('now','-1 year'), datetime('now','+1 year'), 350.00),
+                        (:p2, :other, 2, 'POL-OTHER-002', 'active', datetime('now','-1 year'), datetime('now','+1 year'), 136.00)
                 """),
                 {
                     "p1": self.owner_policy_id.hex,

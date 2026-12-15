@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   canDeleteInsurancePlan,
+  incidentPayload,
   getPlanDeleteDisabledReason,
   insurancePlanStatusColor,
   insurancePlanStatusLabel,
@@ -133,6 +134,7 @@ export function ProfilePage({
   const [claimPolicyId, setClaimPolicyId] = useState('');
   const [claimAmount, setClaimAmount] = useState('');
   const [claimDescription, setClaimDescription] = useState('');
+  const [incidentTime, setIncidentTime] = useState('');
   const [claimFormError, setClaimFormError] = useState<string | null>(null);
   const [submittingClaim, setSubmittingClaim] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -142,6 +144,10 @@ export function ProfilePage({
     () => policyOptionsSource.filter((policy) => policy.status.toLowerCase() === 'active'),
     [policyOptionsSource],
   );
+  const claimPolicies = useMemo(() => [
+    ...activePolicies,
+    ...policyOptionsSource.filter((policy) => policy.status === 'expired' && policy.expires_at),
+  ], [activePolicies, policyOptionsSource]);
   const openTicketsCount = useMemo(
     () =>
       tickets.filter((ticket) => {
@@ -353,16 +359,21 @@ export function ProfilePage({
   }
 
   function openClaimModal(preferredPolicyId?: string) {
-    const fallbackId = preferredPolicyId || activePolicies[0]?.id || '';
+    const fallbackId = preferredPolicyId || claimPolicies[0]?.id || '';
     setClaimPolicyId(fallbackId);
     setClaimAmount('');
     setClaimDescription('');
+    setIncidentTime('');
     setClaimFormError(null);
     setClaimModalOpen(true);
   }
 
   async function handleSubmitClaim() {
     if (submittingClaim) return;
+    if (!incidentTime && claimPolicies.find((policy) => policy.id === claimPolicyId)?.status === 'expired') {
+      setClaimFormError('补报已到期保单时，请填写保障期内的出险时间');
+      return;
+    }
     const validated = validateClaimDraft({
       policyId: claimPolicyId,
       amount: claimAmount,
@@ -378,6 +389,7 @@ export function ProfilePage({
     try {
       const created = await createClaim(accessToken, {
         policy_id: claimPolicyId,
+        incident_at: incidentPayload(incidentTime),
         amount: validated.amount,
         description: validated.description,
       });
@@ -543,12 +555,12 @@ export function ProfilePage({
                             </p>
                           </div>
                           <div className="profile-card__ops">
-                            {policy.status.toLowerCase() === 'active' ? (
+                            {policy.status === 'active' || (policy.status === 'expired' && policy.expires_at) ? (
                               <Button
                                 size="small"
                                 onClick={() => openClaimModal(policy.id)}
                               >
-                                申请理赔
+                                {policy.status === 'expired' ? '补报理赔' : '申请理赔'}
                               </Button>
                             ) : null}
                             <Button
@@ -848,14 +860,14 @@ export function ProfilePage({
                   <>
                     <div className="profile-claims-toolbar">
                       <span>
-                        {activePolicies.length > 0
-                          ? `当前有 ${activePolicies.length} 份保障中保单可发起理赔演示`
+                        {claimPolicies.length > 0
+                          ? '已到期保单可补报保障期内的事故，请填写实际出险时间。'
                           : '暂无保障中保单，投保成功后可在此发起理赔演示'}
                       </span>
                       <Button
                         type="primary"
                         icon={<PlusOutlined />}
-                        disabled={activePolicies.length === 0}
+                        disabled={claimPolicies.length === 0}
                         onClick={() => openClaimModal()}
                       >
                         申请理赔（演示）
@@ -899,6 +911,10 @@ export function ProfilePage({
                                 <dt>承保公司</dt>
                                 <dd>{claim.insurer ?? '—'}</dd>
                               </div>
+                              {claim.incident_at && <div>
+                                <dt>出险时间</dt>
+                                <dd>{formatAgentTicketTime(claim.incident_at)}</dd>
+                              </div>}
                               <div>
                                 <dt>报案时间</dt>
                                 <dd>{formatAgentTicketTime(claim.submitted_at)}</dd>
@@ -1213,19 +1229,26 @@ export function ProfilePage({
         <div className="profile-claim-form">
           {claimFormError ? <Alert type="error" showIcon message={claimFormError} /> : null}
           <label>
-            <span>选择保障中保单</span>
+            <span>选择理赔保单</span>
             <Select
               value={claimPolicyId || undefined}
               placeholder="请选择保单"
-              options={activePolicies.map((policy) => ({
+              options={claimPolicies.map((policy) => ({
                 value: policy.id,
-                label: `${policy.product_name}（${policy.policy_number}）`,
+                label: `${policy.product_name}（${policy.policy_number}）${policy.status === 'expired' ? ' 已到期·补报' : ''}`,
               }))}
               onChange={(value) => {
                 setClaimPolicyId(value);
                 setClaimFormError(null);
               }}
             />
+          </label>
+          <label>
+            <span>出险时间（北京时间，补报必填）</span>
+            <Input type="datetime-local" step={1} value={incidentTime} onChange={(event) => {
+              setIncidentTime(event.target.value);
+              setClaimFormError(null);
+            }} />
           </label>
           <label>
             <span>申请理赔金额（元，可选）</span>

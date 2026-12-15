@@ -1347,7 +1347,7 @@ function ClaimConfirmCard({
     listPolicies(accessToken, controller.signal)
       .then((loaded) => {
         if (!controller.signal.aborted) {
-          setPolicies(loaded.filter((item) => item.status.toLowerCase() === 'active'));
+          setPolicies(loaded.filter((item) => item.status === 'active' || (item.status === 'expired' && item.expires_at)));
         }
       })
       .catch((reason) => {
@@ -1360,7 +1360,7 @@ function ClaimConfirmCard({
   const policyOptions = useMemo(() => {
     const options = policies.map((policy) => ({
       value: policy.id,
-      label: `${policy.product_name}（${policy.policy_number}）`,
+      label: `${policy.product_name}（${policy.policy_number}）${policy.status === 'expired' ? ' 已到期·补报' : ''}`,
     }));
     const currentId = form.policy_id.trim();
     if (currentId && !options.some((opt) => opt.value === currentId)) {
@@ -1378,6 +1378,10 @@ function ClaimConfirmCard({
   );
 
   function submit() {
+    if (selectedPolicy?.status === 'expired' && !form.incident_at) {
+      setFormError('补报已到期保单时，请填写保障期内的出险时间');
+      return;
+    }
     const validated = validateClaimDraftForm(form);
     if (validated.error || !validated.payload) {
       setFormError(validated.error ?? '请检查理赔申请信息');
@@ -1398,10 +1402,10 @@ function ClaimConfirmCard({
       <div className="handoff-form">
         {formError ? <Alert type="error" showIcon message={formError} /> : null}
         <label className="handoff-form__wide">
-          <span>关联保障中保单</span>
+          <span>关联保单</span>
           <Select
             value={form.policy_id || undefined}
-            placeholder="请选择保障中保单"
+            placeholder="请选择理赔保单"
             options={policyOptions}
             onChange={(value) => {
               setForm((current) => ({ ...current, policy_id: value }));
@@ -1416,6 +1420,13 @@ function ClaimConfirmCard({
                 : ''}
             </small>
           ) : null}
+        </label>
+        <label>
+          <span>出险时间（北京时间，补报必填）</span>
+          <Input type="datetime-local" step={1} value={form.incident_at ?? ''} onChange={(event) => {
+            setForm((current) => ({ ...current, incident_at: event.target.value }));
+            setFormError(null);
+          }} />
         </label>
         <label>
           <span>申请理赔金额（元，可选）</span>

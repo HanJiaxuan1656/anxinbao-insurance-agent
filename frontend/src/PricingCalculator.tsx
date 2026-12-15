@@ -8,7 +8,8 @@ import {
   formatQuoteCurrency,
   pricingModeMeta,
   quoteMatchesAnswers,
-  resolvePricingFieldOptions,
+  availablePricingOptions,
+  syncPricingPeriods,
   validatePricingAnswers,
 } from './pricingState';
 import type { PremiumQuote, PricingField, PricingSchema } from './types';
@@ -81,8 +82,8 @@ export function PricingCalculator({
   }, [initialQuote, insuredProfile, onQuoteChange, productId]);
 
   function updateField(key: string, value: unknown) {
-    if (answers[key] === value) return;
-    setAnswers((prev) => ({ ...prev, [key]: value }));
+    if (!schema || answers[key] === value) return;
+    setAnswers((prev) => syncPricingPeriods(schema, { ...prev, [key]: value }));
     setError(null);
     if (savedQuote || activeRequest.current) {
       activeRequest.current?.abort();
@@ -156,7 +157,7 @@ export function PricingCalculator({
       );
     }
 
-    const options = resolvePricingFieldOptions(field, schema?.plan_options ?? []);
+    const options = schema ? availablePricingOptions(schema, field, answers) : [];
     if (options.length <= 4) {
       return (
         <div className="pricing-field__control">
@@ -221,6 +222,12 @@ export function PricingCalculator({
         />
       ) : null}
 
+      {schema.health_disclosure_required === false && (
+        <Alert type="info" showIcon message="本产品免健康告知，确认客户告知后可直接填写保单信息。" />
+      )}
+      {schema.rules.some((rule) => rule.type === 'payment_matches_coverage') && (
+        <Alert type="info" showIcon message="本产品的缴费期限与保障期限一致，选择保障期限后自动同步。" />
+      )}
       <div className="pricing-form-grid">
         {schema.fields.map((field) => (
           <div key={field.key} className="pricing-field">

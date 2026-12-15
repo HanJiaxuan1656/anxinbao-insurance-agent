@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 CREATE TABLE IF NOT EXISTS claims (
+    incident_at TIMESTAMPTZ,
     id UUID PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id),
     product_id BIGINT REFERENCES products(id),
@@ -414,7 +415,7 @@ INSERT INTO product_pricing_schemas (
     id, product_id, scenario, schema_version, schema_json, schema_hash, status, activated_at
 )
 VALUES
-('40000000-0000-0000-0000-000000000001', 2, 'premium_by_coverage', '2026-06-09.v1',
+('40000000-0000-0000-0000-000000000001', 2, 'premium_by_coverage', '2026-12-15.v2',
  '{
    "title": "达尔文12号重大疾病保险试算",
    "fields": [
@@ -426,7 +427,7 @@ VALUES
      {"key": "coverage.coverage_period", "label": "保障期限", "type": "select", "required": true, "options": [{"value": "lifetime", "label": "终身"}]}
    ],
    "plan_options": [
-     {"value": "basic", "label": "基础责任"},
+     {"value": "standard", "label": "标准责任"},
      {"value": "classic", "label": "经典责任"},
      {"value": "premium", "label": "尊享责任"}
    ],
@@ -448,17 +449,17 @@ VALUES
    ],
    "rules": []
  }'::jsonb, NULL, 'active', CURRENT_TIMESTAMP),
-('40000000-0000-0000-0000-000000000003', 10, 'premium_by_coverage', '2026-06-09.v1',
+('40000000-0000-0000-0000-000000000003', 10, 'premium_by_coverage', '2026-12-15.v2',
  '{
    "title": "太平洋小蜜蜂6号综合意外险试算",
    "fields": [
      {"key": "plan_code", "label": "保障计划", "type": "plan_select", "required": true, "options_ref": "plan_options"},
      {"key": "insured.age", "label": "被保人年龄", "type": "integer", "required": true, "min": 18, "max": 65},
-     {"key": "insured.occupation_class", "label": "承保职业", "type": "select", "required": true, "options": [{"value": "1-4", "label": "1-4类"}, {"value": "5-6", "label": "5-6类"}]},
+     {"key": "insured.occupation_class", "label": "承保职业", "type": "select", "required": true, "options": [{"value": "1", "label": "1类"}, {"value": "2", "label": "2类"}, {"value": "3", "label": "3类"}]},
      {"key": "coverage.coverage_amount", "label": "意外身故/伤残保额", "type": "money", "required": true, "options": [300000, 500000, 1000000]}
    ],
    "plan_options": [
-     {"value": "basic", "label": "基础版", "description": "低保费基础保障"},
+     {"value": "standard", "label": "标准计划"},
      {"value": "classic", "label": "经典版", "description": "均衡保障"},
      {"value": "premium", "label": "尊享版", "description": "高额保障"}
    ],
@@ -479,7 +480,7 @@ VALUES
  'FOSUN_DW12', 'mock_premium_trial_v1',
  '{"plan_code":"packageCode","insured.age":"age","insured.gender":"gender","coverage.coverage_amount":"sumInsured","coverage.payment_period":"paymentPeriod","coverage.coverage_period":"coveragePeriod"}'::jsonb,
  '{}'::jsonb,
- '{"base_premium_by_plan":{"basic":500,"classic":700,"premium":950},"age_factor":[{"min":0,"max":17,"factor":0.8},{"min":18,"max":35,"factor":1.0}],"gender_factor":{"male":1.1,"female":1.0},"coverage_unit":500000,"coverage_factor_enabled":true}'::jsonb,
+ '{"base_premium_by_plan":{"standard":500,"classic":700,"premium":950},"age_factor":[{"min":0,"max":17,"factor":0.8},{"min":18,"max":35,"factor":1.0}],"gender_factor":{"male":1.1,"female":1.0},"coverage_unit":500000,"coverage_factor_enabled":true}'::jsonb,
  'active'),
 ('42000000-0000-0000-0000-000000000002', 6, '40000000-0000-0000-0000-000000000002', '41000000-0000-0000-0000-000000000002',
  'ZA_ZXES_2026', 'mock_premium_trial_v1',
@@ -491,7 +492,7 @@ VALUES
  'CPCI_XMF6', 'mock_premium_trial_v1',
  '{"plan_code":"packageCode","insured.age":"age","insured.occupation_class":"occupationClass","coverage.coverage_amount":"sumInsured"}'::jsonb,
  '{}'::jsonb,
- '{"base_premium_by_plan":{"basic":120,"classic":180,"premium":260},"age_factor":[{"min":18,"max":45,"factor":1.0},{"min":46,"max":65,"factor":1.4}],"occupation_factor":{"1-4":1.0,"5-6":1.8},"coverage_unit":500000,"coverage_factor_enabled":true}'::jsonb,
+ '{"base_premium_by_plan":{"standard":120,"classic":180,"premium":260},"age_factor":[{"min":18,"max":45,"factor":1.0},{"min":46,"max":65,"factor":1.4}],"occupation_factor":{"1":1.0,"2":1.0,"3":1.0},"coverage_unit":500000,"coverage_factor_enabled":true}'::jsonb,
  'active')
 ON CONFLICT (id) DO UPDATE
 SET pricing_schema_id = EXCLUDED.pricing_schema_id,

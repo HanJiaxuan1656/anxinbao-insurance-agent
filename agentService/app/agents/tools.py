@@ -347,6 +347,7 @@ async def list_my_policies(
                 "insurer": policy.insurer,
                 "status": policy.status,
                 "claimable": policy.status == "active",
+                "requires_incident_time": policy.status == "expired" and policy.expires_at is not None,
                 "effective_at": policy.effective_at,
                 "expires_at": policy.expires_at,
                 "coverage_amount": policy.coverage_amount,
@@ -376,7 +377,7 @@ async def save_claim_draft(
 ) -> Command:
     """
     生成自助理赔申请草稿，交由用户确认后再正式提交审核。
-    必须在明确用户保障中（active）的目标保单 policy_id 与出险说明 description 后调用；
+    必须先核实目标保单 policy_id 与出险说明 description。已到期保单仅支持补报保障期内事故，须由用户明确提供含时区的出险时间 incident_at；
     policy_id 必须是 list_my_policies 返回的 UUID 格式 id，严禁传入 POL-... 开头的保单号；
     严禁编造保单编号或猜测申请金额（未明确金额时请保留为空）。本工具不会立即建单，父图会暂停并展示理赔确认卡片。
     """

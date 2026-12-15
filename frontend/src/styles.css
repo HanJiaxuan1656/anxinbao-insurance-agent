@@ -1468,6 +1468,7 @@ a {
 
 .handoff-form label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
 }
@@ -2126,12 +2127,19 @@ a {
 
 .profile-claim-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding-top: 6px;
 }
 
+.profile-claim-form label:last-child {
+  padding-bottom: 14px;
+}
+
 .profile-claim-form label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
 }
 

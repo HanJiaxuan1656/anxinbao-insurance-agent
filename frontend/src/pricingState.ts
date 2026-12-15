@@ -140,6 +140,60 @@ export function quoteMatchesAnswers(
   return validatePricingAnswers(schema, answers) === null;
 }
 
+const COVERAGE = 'coverage.coverage_period';
+const PAYMENT = 'coverage.payment_period';
+
+function years(period: unknown, age: number): number {
+  if (period === 'lifetime') return Infinity;
+  if (typeof period !== 'string') return NaN;
+  if (/^to_\d+$/.test(period)) return Number(period.slice(3)) - age;
+  if (/^\d+y$/.test(period)) return Number(period.slice(0, -1));
+  return NaN;
+}
+
+export function availablePricingOptions(
+  schema: PricingSchema, field: PricingField, answers: Record<string, unknown>,
+): PricingFieldOption[] {
+  const options = resolvePricingFieldOptions(field, schema.plan_options);
+  const age = Number(answers['insured.age']);
+  if (!Number.isInteger(age)) return options;
+  const match = schema.rules.some((rule) => rule.type === 'payment_matches_coverage');
+  if (field.key === COVERAGE) {
+    const payment = schema.fields.find((item) => item.key === PAYMENT);
+    const choices = payment && resolvePricingFieldOptions(payment, schema.plan_options);
+    return options.filter(({ value }) => {
+      const term = years(value, age);
+      return term > 0 && (!choices?.length || choices.some((item) => {
+        const duration = years(item.value, age);
+        if (match) return duration === term;
+        return item.value === 'annual' || (duration > 0 && duration <= term);
+      }));
+    });
+  }
+  if (field.key !== PAYMENT || !answers[COVERAGE]) return options;
+  const term = years(answers[COVERAGE], age);
+  return options.filter(({ value }) => {
+    if (match) return years(value, age) === term && term > 0;
+    const duration = years(value, age);
+    return value === 'annual' || (duration > 0 && duration <= term);
+  });
+}
+
+export function syncPricingPeriods(schema: PricingSchema, input: Record<string, unknown>) {
+  const answers = { ...input };
+  for (const key of [COVERAGE, PAYMENT]) {
+    const field = schema.fields.find((item) => item.key === key);
+    if (!field?.options?.length) continue;
+    const options = availablePricingOptions(schema, field, answers);
+    if (!options.some((opt) => opt.value === answers[key])) {
+      const equivalent = key === PAYMENT && schema.rules.some((rule) => rule.type === 'payment_matches_coverage')
+        ? options.find((option) => option.value === answers[COVERAGE]) : undefined;
+      answers[key] = equivalent?.value ?? options[0]?.value;
+    }
+  }
+  return answers;
+}
+
 export function buildInitialPricingAnswers(
   schema: PricingSchema,
   insuredProfile?: Record<string, unknown> | null,
@@ -198,7 +252,7 @@ export function buildInitialPricingAnswers(
     }
   }
 
-  return { answers, prefilledLabels };
+  return { answers: restored ? answers : syncPricingPeriods(schema, answers), prefilledLabels };
 }
 
 export function validatePricingAnswers(
@@ -210,6 +264,10 @@ export function validatePricingAnswers(
     if (isMissingAnswer(raw)) {
       if (field.required) return `请填写或选择「${field.label}」`;
       continue;
+    }
+    if ((field.key === PAYMENT || field.key === COVERAGE) && field.options?.length &&
+        !availablePricingOptions(schema, field, answers).some((opt) => opt.value === raw)) {
+      return `「${field.label}」与年龄或保障期限不符，请重新选择`;
     }
     if (field.type === 'integer') {
       const num = numericAnswer(field.type, raw);

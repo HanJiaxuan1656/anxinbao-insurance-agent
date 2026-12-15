@@ -23,8 +23,10 @@ from app.modules.policy.models import Policy
 from app.modules.policy.repository import PolicyRepository
 from app.modules.pricing.engine import build_schema_read, validate_and_normalize_answers
 from app.modules.pricing.exceptions import InvalidPricingParamsError
+from app.modules.pricing.models import PremiumQuote
 from app.modules.pricing.repository import PricingRepository
-from app.modules.pricing.terms import BUSINESS_TZ, PERIOD_KEY, product_age_limits
+from app.modules.pricing.terms import BUSINESS_TZ, PERIOD_KEY, product_age_limits, product_terms
+from app.modules.product.models import Product
 
 from .issuance import original_answers, verify_application
 from .plan_refs import OrderPlanRefs
@@ -87,6 +89,20 @@ class OrderService:
             raise OrderConflictError("投保信息与原订单不一致或无法核对，请在“我的订单”中查看原订单")
         return OrderRead.model_validate(existing)
 
+    async def _validate_quote_terms(
+        self, product: Product, quote: PremiumQuote, quote_answers: dict[str, Any],
+    ) -> None:
+        """只复核可承保的条件。保留已受理订单的报价金额、有效期和已签发结果。"""
+        scenario = quote.request_params.get("scenario", "premium_by_coverage")
+        configured = await self.pricing_repository.get_active_pricing_schema(product.id, scenario)
+        try:
+            schema = build_schema_read(product, configured, scenario=scenario)
+            normalized = validate_and_normalize_answers(schema, quote_answers)
+        except InvalidPricingParamsError as exc:
+            raise InvalidOrderQuoteError(f"报价与产品投保条件不符，请重新试算。{exc.message}") from exc
+        if normalized != quote_answers:
+            raise InvalidOrderQuoteError("报价参数与当前产品不一致，请重新试算")
+
     async def create_order(self, user_id: int, data: OrderCreate) -> OrderRead:
         async with self._transaction():
             return await self._create_order(user_id, data)
@@ -126,20 +142,14 @@ class OrderService:
             raise InvalidOrderQuoteError("试算报价单已失效，请重新试算保费")
 
         quote_answers = original_answers(quote, product)
+        terms = product_terms(product)
         underwriting_parties = evaluate_underwriting(
             data, quote_answers, today=now.astimezone(BUSINESS_TZ).date(),
             age_limits=product_age_limits(product),
+            health_required=terms.health_required,
+            guardian_required=terms.guardian_required,
         )
-        # 报价后产品范围或模板可能已调整。仅新建订单时复核可选条件，不重算已受理订单。
-        scenario = quote.request_params.get("scenario", "premium_by_coverage")
-        configured = await self.pricing_repository.get_active_pricing_schema(product.id, scenario)
-        try:
-            schema = build_schema_read(product, configured, scenario=scenario)
-            normalized = validate_and_normalize_answers(schema, quote_answers)
-        except InvalidPricingParamsError as exc:
-            raise InvalidOrderQuoteError(f"报价与产品投保条件不符，请重新试算。{exc.message}") from exc
-        if normalized != quote_answers:
-            raise InvalidOrderQuoteError("报价参数与当前产品不一致，请重新试算")
+        await self._validate_quote_terms(product, quote, quote_answers)
 
         item_snapshot: dict[str, Any] = {
             "product_id": product.id,
@@ -160,6 +170,7 @@ class OrderService:
             "quote_answers": quote_answers,
             "pricing_mode": quote.pricing_mode,
             "disclosures_accepted": True,
+            "health_disclosure_required": terms.health_required,
         }
         if linked is not None:
             if linked.item.product_id != product.id:
@@ -256,6 +267,9 @@ class OrderService:
 
         quote_answers = original_answers(quote, product)
         application = verify_application(snapshot, first_item, quote, quote_answers)
+        if product_terms(product).guardian_required and application.insured.relation_to_holder != 'child':
+            raise InvalidOrderQuoteError('该订单缺少监护人投保信息，请取消后重新投保')
+        await self._validate_quote_terms(product, quote, quote_answers)
         expires_at = compute_policy_expiry(now, quote_answers)
 
         if plan_uuid is not None and item_uuid is not None:

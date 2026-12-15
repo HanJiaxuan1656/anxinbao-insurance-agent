@@ -35,3 +35,10 @@ COMMENT ON COLUMN parent_chunks.clause_name IS '条款文件名，包含 .pdf �
 COMMENT ON COLUMN parent_chunks.section_path IS 'Markdown 标题层级路径';
 COMMENT ON COLUMN parent_chunks.content IS '父块完整正文';
 COMMENT ON COLUMN parent_chunks.created_at IS '创建时间';
+
+CREATE TABLE IF NOT EXISTS rag_ingestion_manifest (
+    product_id BIGINT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+    content_hash CHAR(64) NOT NULL,
+    parent_counts JSONB NOT NULL CHECK (jsonb_typeof(parent_counts) = 'object'),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

@@ -209,3 +209,25 @@ test('非法数值不能通过试算校验，也不能让两个相同的非法�
   }
   assert.notEqual(validatePricingAnswers(SAMPLE_SCHEMA, { ...SAMPLE_SCHEMA.default_answers, 'insured.age': '8.5' }), null);
 });
+
+test('保障期限变更联动缴费期限，年龄预填后不允许缴费超过保障期', () => {
+  const schema: PricingSchema = {
+    ...SAMPLE_SCHEMA,
+    fields: [
+      { key: 'insured.age', type: 'integer', label: '年龄', required: true },
+      { key: 'coverage.coverage_period', type: 'select', label: '保障', required: true, options: ['20y','30y','to_60','to_70'] },
+      { key: 'coverage.payment_period', type: 'select', label: '缴费', required: true, options: ['10y','20y','30y','to_60','to_70'] },
+    ],
+    rules: [{ type: 'payment_matches_coverage' }],
+    default_answers: { 'insured.age': 40, 'coverage.payment_period': '20y', 'coverage.coverage_period': '30y' },
+  };
+  assert.match(validatePricingAnswers(schema, schema.default_answers) ?? '', /缴费/);
+  const aligned = buildInitialPricingAnswers(schema).answers;
+  assert.equal(aligned['coverage.payment_period'], '30y');
+  assert.equal(validatePricingAnswers(schema, aligned), null);
+  assert.equal(validatePricingAnswers(schema, { ...aligned, 'coverage.coverage_period': 'to_70' }), null);
+  schema.rules = [];
+  schema.default_answers['coverage.coverage_period'] = 'to_70';
+  const older = buildInitialPricingAnswers(schema, {age: 55}).answers;
+  assert.equal(older['coverage.payment_period'], '10y');
+});

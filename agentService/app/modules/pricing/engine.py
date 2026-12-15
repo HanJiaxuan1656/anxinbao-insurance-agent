@@ -17,10 +17,13 @@ from app.modules.pricing.schemas import (
     PricingSchemaRead,
     QuoteBreakdownItem,
 )
-from app.modules.pricing.terms import PERIOD_KEY, default_periods, period_years, product_age_limits
+from app.modules.pricing.terms import (
+    PERIOD_KEY, default_periods, occupation_options, period_years, product_age_limits, product_terms,
+)
 from app.modules.product.models import Product
 
 _DEFAULT_PAYMENT_PERIOD_FACTOR: dict[str, tuple[str, float]] = {
+    "3y": ("3年交系数", 4.00),
     "5y": ("5年交系数", 2.95),
     "10y": ("10年交系数", 1.65),
     "15y": ("15年交系数", 1.25),
@@ -52,9 +55,7 @@ def round_money(value: Decimal | float | int) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _coverage_field(product: Product) -> PricingField:
-    periods = default_periods(product)
-
+def _period_options(periods: tuple[str, ...]) -> list[dict[str, str]]:
     def label(value: str) -> str:
         if value == "lifetime":
             return "终身"
@@ -62,9 +63,13 @@ def _coverage_field(product: Product) -> PricingField:
             return f"至{value[3:]}周岁"
         return f"{value[:-1]}年"
 
+    return [{"value": value, "label": label(value)} for value in periods]
+
+
+def _coverage_field(product: Product) -> PricingField:
+    periods = default_periods(product)
     return PricingField(
-        key=PERIOD_KEY, label="保障期限", type="select",
-        options=[{"value": value, "label": label(value)} for value in periods],
+        key=PERIOD_KEY, label="保障期限", type="select", options=_period_options(periods),
         default=periods[0] if len(periods) == 1 else None,
     )
 
@@ -139,7 +144,74 @@ def compute_default_answers(
     return defaults
 
 
+def _apply_product_terms(product: Product, schema: PricingSchemaRead) -> PricingSchemaRead:
+    """展示和校验共用同一组字段。专属模板只能进一步缩小条款规定的范围。"""
+    terms = product_terms(product)
+    fields = {field.key: field for field in schema.fields}
+
+    def restrict(key: str, options: list[Any], label: str, field_type: str = 'select') -> None:
+        field = fields.get(key)
+        if field is None:
+            field = PricingField(key=key, label=label, type=field_type)
+            schema.fields.append(field)
+            fields[key] = field
+        elif schema.source == 'configured' and field.options:
+            allowed = _resolve_field_options(field, schema.plan_options)
+            if key == 'insured.occupation_class':
+                ranges = [_parse_occupation_range(str(opt.value)) for opt in allowed]
+                options = [o for o in options if any(
+                    r and r[0] <= int(o['value']) <= r[1] for r in ranges
+                )]
+            else:
+                values = {opt.value for opt in allowed}
+                options = [o for o in options if (o['value'] if isinstance(o, dict) else o) in values]
+        if not options:
+            raise InvalidPricingParamsError(f'产品条款与模板的{label}不一致，请联系客服核对')
+        field.options, field.required, field.label = options, True, label
+        field.options_ref = None
+        if field.default not in [o['value'] if isinstance(o, dict) else o for o in options]:
+            field.default = None
+
+    if terms.amounts:
+        amount = fields.get('coverage.coverage_amount')
+        label = terms.amount_label or (amount.label if amount else '基本保险金额')
+        restrict('coverage.coverage_amount', list(terms.amounts), label, 'money')
+    if terms.deductible is not None:
+        restrict('coverage.deductible', [terms.deductible], '免赔额', 'money')
+    if terms.payments:
+        restrict('coverage.payment_period', _period_options(terms.payments), '缴费年限')
+    if terms.periods:
+        restrict(PERIOD_KEY, _period_options(terms.periods), '保障期限')
+    classes = occupation_options(product)
+    if classes and all(c.isdigit() for c in classes):
+        restrict('insured.occupation_class', [{'value': c, 'label': f'{c}类'} for c in classes], '承保职业')
+    if terms.match_payment:
+        schema.rules.append({'type': 'payment_matches_coverage'})
+    schema.health_disclosure_required = terms.health_required
+    schema.guardian_required = terms.guardian_required
+    defaults = compute_default_answers(schema.fields, schema.plan_options)
+    pay_key = 'coverage.payment_period'
+    if terms.match_payment:
+        defaults[pay_key] = defaults[PERIOD_KEY]
+    elif pay_key in defaults and defaults.get(PERIOD_KEY) != 'lifetime':
+        years = period_years(defaults.get(PERIOD_KEY), defaults.get('insured.age'))
+        if years and defaults[pay_key] != 'annual' and period_years(defaults[pay_key], defaults['insured.age']) > years:
+            choices = _resolve_field_options(fields[pay_key], schema.plan_options)
+            defaults[pay_key] = next((o.value for o in choices if period_years(o.value, defaults['insured.age']) <= years), None)
+    schema.default_answers = defaults
+    return schema
+
+
 def build_schema_read(
+    product: Product, schema_orm: ProductPricingSchema | None, *, scenario: str = 'premium_by_coverage',
+) -> PricingSchemaRead:
+    if schema_orm is None and scenario != 'premium_by_coverage':
+        raise InvalidPricingParamsError('当前产品未配置该试算场景，请选择按保额试算')
+    schema = _build_schema(product, schema_orm, scenario=scenario)
+    return _apply_product_terms(product, schema)
+
+
+def _build_schema(
     product: Product,
     schema_orm: ProductPricingSchema | None,
     *,
@@ -170,7 +242,6 @@ def build_schema_read(
                     field.default = None
         if not any(field.key == PERIOD_KEY for field in fields):
             fields.append(_coverage_field(product))
-        defaults = compute_default_answers(fields, plan_options)
         return PricingSchemaRead(
             product_id=product.id,
             product_name=product.name,
@@ -184,7 +255,6 @@ def build_schema_read(
             fields=fields,
             plan_options=plan_options,
             rules=list(raw_json.get("rules") or []),
-            default_answers=defaults,
         )
 
     return _build_default_schema_for_product(product, scenario=scenario)
@@ -304,11 +374,7 @@ def _build_default_schema_for_product(
             PricingFieldOption(value="classic", label="经典版", description="均衡意外伤害与医疗"),
             PricingFieldOption(value="premium", label="尊享版", description="高保额全场景意外保障"),
         ]
-        occ_options = (
-            [{"value": "1-3", "label": "1-3类"}, {"value": "4", "label": "4类"}]
-            if product.target_group and "1-3" in product.target_group
-            else [{"value": "1-4", "label": "1-4类"}, {"value": "5-6", "label": "5-6类"}]
-        )
+        occ_options = [{'value': c, 'label': f'{c}类'} for c in occupation_options(product)]
         fields = [
             PricingField(key="plan_code", label="保障计划", type="plan_select", required=True, options_ref="plan_options"),
             PricingField(key="insured.age", label="被保人年龄", type="integer", required=True, min=age_min, max=age_max),
@@ -329,7 +395,6 @@ def _build_default_schema_for_product(
         ]
 
     fields.append(_coverage_field(product))
-    defaults = compute_default_answers(fields, plan_options)
     return PricingSchemaRead(
         product_id=product.id,
         product_name=product.name,
@@ -337,13 +402,12 @@ def _build_default_schema_for_product(
         insurer=product.insurer,
         scenario=scenario,
         schema_id=None,
-        schema_version="category_default.v2",
+        schema_version="category_default.v3",
         source="category_default",
         title=f"{product.name}保费试算",
         fields=fields,
         plan_options=plan_options,
         rules=[],
-        default_answers=defaults,
     )
 
 
@@ -432,7 +496,16 @@ def validate_and_normalize_answers(
 
     if errors:
         raise InvalidPricingParamsError("；".join(errors))
-    period_years(normalized.get(PERIOD_KEY), normalized.get("insured.age"))
+    age = normalized.get('insured.age')
+    years = period_years(normalized.get(PERIOD_KEY), age)
+    payment = normalized.get('coverage.payment_period')
+    if years is not None and payment and payment != 'annual':
+        pay_years = period_years(payment, age)
+        if any(rule.get('type') == 'payment_matches_coverage' for rule in schema.rules):
+            if pay_years != years:
+                raise InvalidPricingParamsError('该产品缴费期间必须与保障期间一致')
+        elif pay_years is None or pay_years > years:
+            raise InvalidPricingParamsError('缴费年限不能超过保障期间')
     return normalized
 
 
@@ -488,7 +561,7 @@ def _matches_rate_item(item: RateTableItem, answers: dict[str, Any]) -> tuple[bo
             occ_range = _parse_occupation_range(occ_str)
             if item_range is None or occ_range is None:
                 return False, 0
-            if max(item_range[0], occ_range[0]) > min(item_range[1], occ_range[1]):
+            if not (item_range[0] <= occ_range[0] <= occ_range[1] <= item_range[1]):
                 return False, 0
             score += 1
 
@@ -505,7 +578,7 @@ def _matches_rate_item(item: RateTableItem, answers: dict[str, Any]) -> tuple[bo
         score += 1
 
     cov_period = answers.get("coverage.coverage_period")
-    if item.coverage_period and item.coverage_period not in {"all", "1y"}:
+    if item.coverage_period and item.coverage_period != "all":
         if cov_period != item.coverage_period:
             return False, 0
         score += 1
@@ -627,12 +700,9 @@ def try_calculate_from_binding(
     cfg = dict(binding.mock_config or {})
     base_map: dict[str, Any] = cfg.get("base_premium_by_plan") or {}
     plan_code = str(answers.get("plan_code") or "")
-    if plan_code in base_map:
-        base_premium = float(base_map[plan_code])
-    elif base_map:
-        base_premium = float(next(iter(base_map.values())))
-    else:
+    if plan_code not in base_map:
         return None
+    base_premium = float(base_map[plan_code])
 
     breakdown: list[QuoteBreakdownItem] = [
         QuoteBreakdownItem(label="基础计划保费", value=plan_code or "标准计划", amount=round_money(base_premium)),
@@ -798,7 +868,7 @@ def calculate_demo_formula(
         breakdown.append(QuoteBreakdownItem(label="社保状态系数", value="有社保" if ss == "yes" else "无社保", factor=ss_factor))
 
     occ = answers.get("insured.occupation_class")
-    if occ is not None:
+    if occ is not None and product.category == "accident":
         occ_str = str(occ)
         occ_factor = 1.65 if ("5" in occ_str or "6" in occ_str) else (1.25 if occ_str == "4" else 1.00)
         total *= Decimal(str(occ_factor))
@@ -829,13 +899,15 @@ def calculate_demo_formula(
         breakdown.append(QuoteBreakdownItem(label="保额调节系数", value=_format_money_label(cov_amount), factor=cov_factor))
 
     pay_period = answers.get("coverage.payment_period")
+    if isinstance(pay_period, str) and pay_period.startswith('to_'):
+        pay_period = f'{period_years(pay_period, age)}y'
     if pay_period in _DEFAULT_PAYMENT_PERIOD_FACTOR:
         pay_label, pay_factor = _DEFAULT_PAYMENT_PERIOD_FACTOR[pay_period]
         total *= Decimal(str(pay_factor))
         breakdown.append(QuoteBreakdownItem(label="缴费年限折算", value=pay_label, factor=pay_factor))
 
     cov_period = answers.get("coverage.coverage_period")
-    if cov_period in _DEFAULT_COVERAGE_PERIOD_FACTOR:
+    if product.category == "critical_illness" and cov_period in _DEFAULT_COVERAGE_PERIOD_FACTOR:
         cp_label, cp_factor = _DEFAULT_COVERAGE_PERIOD_FACTOR[cov_period]
         if cp_factor != 1.0:
             total *= Decimal(str(cp_factor))

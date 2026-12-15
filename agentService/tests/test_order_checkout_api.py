@@ -508,6 +508,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
                     answers['coverage.payment_period'] = '5y'
                 else:
                     answers['coverage.coverage_period'] = term
+                    answers['coverage.payment_period'] = term
                 response = self.client.post('/api/v1/quotes', json={'product_id': pid, 'answers': answers})
                 self.assertEqual(response.status_code, 201, response.text)
                 order = self._create_order(self._checkout_payload(response.json()['id']))

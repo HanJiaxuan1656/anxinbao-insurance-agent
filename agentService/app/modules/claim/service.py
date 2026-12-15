@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, PaginationParams
 from app.core.exceptions import ApplicationError
+from app.modules.policy.coverage import can_report
 from app.modules.policy.repository import PolicyRepository
 from app.modules.policy.service import PolicyNotFoundError
 
@@ -28,7 +29,7 @@ class ClaimNotFoundError(ApplicationError):
 class PolicyNotClaimableError(ApplicationError):
     status_code = 409
     code = "POLICY_NOT_CLAIMABLE"
-    message = "仅保障中的有效保单支持发起理赔申请"
+    message = "请核对保单状态及出险时间。已到期保单仅可补报保障期内的事故，须填写出险时间"
 
 
 class ClaimConflictError(ApplicationError):
@@ -95,12 +96,13 @@ class ClaimService:
         if owned is None:
             raise PolicyNotFoundError
         policy, product = owned
-        if policy.status != "active":
+        if not can_report(policy, data.incident_at):
             raise PolicyNotClaimableError
         return ClaimDraft(
             policy_id=policy.id,
             amount=data.amount,
             description=data.description,
+            incident_at=data.incident_at,
             policy_number=policy.policy_number,
             product_name=product.name,
             insurer=product.insurer,
@@ -112,7 +114,7 @@ class ClaimService:
         if owned is None:
             raise PolicyNotFoundError
         policy, product = owned
-        if policy.status != "active":
+        if not can_report(policy, data.incident_at):
             raise PolicyNotClaimableError
 
         try:
@@ -122,6 +124,7 @@ class ClaimService:
                 product=product,
                 amount=data.amount,
                 description=data.description,
+                incident_at=data.incident_at,
             )
             await self.session.commit()
             return created
@@ -149,7 +152,7 @@ class ClaimService:
         if owned is None:
             raise PolicyNotFoundError
         policy, product = owned
-        if policy.status != "active":
+        if not can_report(policy, data.incident_at):
             raise PolicyNotClaimableError
 
         try:
@@ -159,6 +162,7 @@ class ClaimService:
                 product=product,
                 amount=data.amount,
                 description=data.description,
+                incident_at=data.incident_at,
                 thread_id=thread_id,
                 draft_id=draft_id,
             )

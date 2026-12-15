@@ -181,6 +181,11 @@ export function ApplicationPage({
 
   const handleQuoteChange = useCallback((nextQuote: PremiumQuote | null) => {
     setQuote(nextQuote);
+    if (nextQuote?.guardian_required) {
+      setPartyForm((prev) => prev.relationToHolder === 'child' ? prev : {
+        ...prev, relationToHolder: 'child', insuredName: '', insuredIdNo: '', insuredPhone: '', insuredBirthDate: '',
+      });
+    }
     setError(null);
   }, []);
 
@@ -217,7 +222,7 @@ export function ApplicationPage({
         planItemId: itemId,
         clientRequestId: clientRequestIdRef.current,
         disclosuresAccepted,
-        healthAbnormal,
+        healthAbnormal: !skipHealth && healthAbnormal,
         abnormalItems,
         healthNote,
         form: partyForm,
@@ -294,6 +299,9 @@ export function ApplicationPage({
     parsedIdAge !== quotedAge;
 
   const orderSnapshot = (createdOrder?.recommendation_snapshot ?? {}) as Record<string, unknown>;
+  const skipHealth = (quote?.health_disclosure_required ?? orderSnapshot.health_disclosure_required) === false;
+  const visibleSteps = skipHealth ? APPLICATION_STEPS.filter((_, index) => index !== 2) : APPLICATION_STEPS;
+  const visibleStep = skipHealth && currentStep > 2 ? currentStep - 1 : currentStep;
   const snapHolder = (orderSnapshot.holder ?? {}) as Record<string, unknown>;
   const snapInsured = (orderSnapshot.insured ?? {}) as Record<string, unknown>;
   const snapBeneficiary = (orderSnapshot.beneficiary ?? {}) as Record<string, unknown>;
@@ -333,7 +341,7 @@ export function ApplicationPage({
         </section>
 
         <section className="application-flow">
-          <Steps current={paid ? APPLICATION_STEPS.length : currentStep} items={APPLICATION_STEPS} />
+          <Steps current={paid ? visibleSteps.length : visibleStep} items={visibleSteps} />
           {error ? (
             <Alert
               showIcon
@@ -529,6 +537,9 @@ export function ApplicationPage({
 
               {currentStep === 3 ? (
                 <div className="application-party-form">
+                  {quote?.guardian_required && (
+                    <Alert type="info" showIcon message="请由父母或法定监护人投保，并分别填写监护人与孩子的证件信息。" />
+                  )}
                   <div className="application-party-block">
                     <h3>投保人信息</h3>
                     <div className="pricing-form-grid">
@@ -560,7 +571,8 @@ export function ApplicationPage({
                         <span className="pricing-field__label">被保人与投保人关系 <span aria-hidden="true">*</span></span>
                         <Select
                           value={partyForm.relationToHolder}
-                          options={RELATION_OPTIONS.map((opt) => ({
+                          disabled={quote?.guardian_required}
+                          options={quote?.guardian_required ? [{value: 'child', label: '子女或被监护人'}] : RELATION_OPTIONS.map((opt) => ({
                             value: opt.value,
                             label: opt.label,
                           }))}
@@ -727,7 +739,7 @@ export function ApplicationPage({
                     onClick={() => {
                       setError(null);
                       setManualReviewRequired(false);
-                      setCurrentStep((step) => step - 1);
+                      setCurrentStep((step) => skipHealth && step === 3 ? 1 : step - 1);
                     }}
                   >
                     上一步
@@ -738,7 +750,7 @@ export function ApplicationPage({
                   <Button
                     type="primary"
                     disabled={!disclosuresAccepted}
-                    onClick={() => setCurrentStep(2)}
+                    onClick={() => setCurrentStep(skipHealth ? 3 : 2)}
                   >
                     下一步
                   </Button>

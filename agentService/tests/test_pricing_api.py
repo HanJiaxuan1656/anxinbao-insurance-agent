@@ -437,6 +437,7 @@ class PricingApiTests(unittest.TestCase):
                 "plan_code": "standard",
                 "insured.age": 30,
                 "insured.gender": "female",
+                "insured.occupation_class": "1",
                 "coverage.coverage_amount": 500000,
                 "coverage.payment_period": "20y",
                 "coverage.coverage_period": "lifetime",
@@ -540,7 +541,7 @@ class PricingApiTests(unittest.TestCase):
         self.assertEqual(out_of_range.status_code, 422)
         self.assertIn("不能小于 50", out_of_range.json()["message"])
 
-    def test_rate_item_matches_bidirectional_occupation_ranges(self):
+    def test_rate_item_must_cover_the_whole_requested_occupation_range(self):
         from app.modules.pricing.engine import _matches_rate_item
         from app.modules.pricing.models import RateTableItem
 
@@ -567,7 +568,7 @@ class PricingApiTests(unittest.TestCase):
         )
         self.assertTrue(_matches_rate_item(range_item, {"insured.occupation_class": "2"})[0])
         self.assertTrue(_matches_rate_item(range_item, {"insured.occupation_class": "1-3"})[0])
-        self.assertTrue(_matches_rate_item(single_item, {"insured.occupation_class": "1-4"})[0])
+        self.assertFalse(_matches_rate_item(single_item, {"insured.occupation_class": "1-4"})[0])
         self.assertFalse(_matches_rate_item(high_risk_item, {"insured.occupation_class": "1-4"})[0])
 
 

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.pagination import paginate_rows
 from app.common.schemas import PaginationParams
 from app.modules.auth.models import User
+from app.modules.policy.coverage import as_utc
 from app.modules.policy.models import Policy
 from app.modules.product.models import Product
 
@@ -36,6 +37,7 @@ class ClaimRepository:
             claim_number=claim.claim_number,
             claim_type=claim.claim_type,
             amount=claim.amount,
+            incident_at=as_utc(claim.incident_at) if claim.incident_at else None,
             description=claim.description,
             status=claim.status,
             review_note=claim.review_note,
@@ -106,6 +108,7 @@ class ClaimRepository:
         product: Product,
         amount: Decimal | None,
         description: str,
+        incident_at: datetime | None = None,
         thread_id: UUID | None = None,
         draft_id: UUID | None = None,
     ) -> ClaimRead:
@@ -121,6 +124,7 @@ class ClaimRepository:
             claim_type=product.category,
             amount=amount,
             description=description,
+            incident_at=as_utc(incident_at) if incident_at else None,
             status="submitted",
             submitted_at=now,
             updated_at=now,

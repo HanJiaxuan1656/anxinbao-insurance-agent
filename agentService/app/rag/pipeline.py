@@ -1,10 +1,13 @@
 from __future__ import annotations
-from app.core.llm import build_chat_model, finish_reason_of, register_client_cleanup
+
+import hashlib
 import json
+from collections import Counter
 from contextlib import AsyncExitStack
 from pathlib import Path
 from types import TracebackType
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from langchain_core.documents import Document
 from langchain_milvus import Milvus
@@ -16,6 +19,7 @@ from mineru import MinerU
 from sqlalchemy import text
 
 from app.core.config import APP_ROOT, settings
+from app.core.llm import build_chat_model, finish_reason_of, register_client_cleanup
 from app.infra.database import AsyncSessionFactory, engine
 from app.modules.product.models import Product
 from app.rag.models import ParentChunk
@@ -134,12 +138,57 @@ class RAGPipeline:
         self._model = model
         return model
 
-    async def ingest(self, product: Product) -> None:
+    async def _is_complete(self, connection, store: Milvus, product: Product, digest: str) -> bool:
+        result = await connection.execute(text("""
+            SELECT content_hash, parent_counts FROM rag_ingestion_manifest WHERE product_id = :pid
+        """), {'pid': product.id})
+        record = result.mappings().first()
+        if not record or record['content_hash'] != digest:
+            return False
+        counts = record['parent_counts']
+        if not isinstance(counts, dict) or not counts or any(type(n) is not int or n <= 0 for n in counts.values()):
+            return False
+        try:
+            parent_ids = [UUID(key) for key in counts]
+        except ValueError:
+            return False
+        existing = await connection.execute(text("""
+            SELECT count(*) FROM parent_chunks WHERE product_id = :pid AND clause_name = :name
+              AND id = ANY(CAST(:parent_ids AS uuid[]))
+        """), {'pid': product.id, 'name': product.clause_name, 'parent_ids': parent_ids})
+        if existing.scalar_one() != len(parent_ids) or not store.client.has_collection(store.collection_name):
+            return False
+        return self._vectors_match(product.id, counts, store)
+
+    def _vectors_match(self, product_id: int, counts: dict[str, int], store: Milvus) -> bool:
+        # 总数相同也可能是新旧批次混杂，逐个核对父块的向量数量。
+        expr = f'product_id == {product_id}'
+        if self._count_vectors(expr, store) != sum(counts.values()):
+            return False
+        actual: Counter[str] = Counter()
+        ids = list(counts)
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset:offset + 100]
+            rows = store.client.query(
+                collection_name=store.collection_name,
+                filter=f'{expr} and parent_id in {json.dumps(batch)}',
+                output_fields=['parent_id'], consistency_level='Strong',
+            )
+            actual.update(row['parent_id'] for row in rows)
+        return actual == counts
+
+    async def ingest(self, product: Product, *, resume: bool = False) -> None:
         # 解析、优化和切分均通过检查之后，才允许写数据库。
         markdown = self._parse_and_optimize(product.clause_name)
         parent_chunks, child_chunks = self._chunk(markdown, product)
         if not parent_chunks or not child_chunks:
             raise ValueError(f"产品 {product.id} 的条款未产生有效知识块，停止入库")
+
+        # 仅哈希实际用于嵌入的内容，不含每次切分新生成的随机父块编号。
+        fingerprint = [product.clause_name, settings.rag.embedding_model, markdown,
+                       [chunk.page_content for chunk in child_chunks]]
+        digest = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False).encode('utf-8')).hexdigest()
+        counts = Counter(chunk.metadata['parent_id'] for chunk in child_chunks)
 
         # 锁连接与父块写入使用不同连接，父块先提交且不删除历史快照。
         # 事务锁退出时自动释放，避免 session 锁随连接回到连接池。
@@ -151,8 +200,20 @@ class RAGPipeline:
             # Construct after acquiring the lock. Another importer may have
             # created the collection while this process was parsing/waiting.
             async with open_vector_store() as vector_store:
+                if resume and await self._is_complete(lock_connection, vector_store, product, digest):
+                    logger.info('产品条款和向量已完整，跳过导入', product_id=product.id)
+                    return
                 await self._save_parent_chunks(parent_chunks)
                 self._save_child_chunks(product.id, child_chunks, vector_store)
+                if not self._vectors_match(product.id, counts, vector_store):
+                    raise RuntimeError(f'产品 {product.id} 的父块与向量不匹配，未标记完成')
+                # 只在两侧校验完成后更新清单，清单写入与事务锁一起提交。
+                await lock_connection.execute(text("""
+                    INSERT INTO rag_ingestion_manifest (product_id, content_hash, parent_counts)
+                    VALUES (:pid, :content_hash, CAST(:counts AS jsonb))
+                    ON CONFLICT (product_id) DO UPDATE SET content_hash = EXCLUDED.content_hash,
+                        parent_counts = EXCLUDED.parent_counts, updated_at = CURRENT_TIMESTAMP
+                """), {'pid': product.id, 'content_hash': digest, 'counts': json.dumps(counts)})
 
         logger.info(
             "保险产品入库完成",

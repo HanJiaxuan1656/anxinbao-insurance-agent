@@ -98,9 +98,19 @@ export function isClaimInterrupt(
 }
 
 export interface ClaimDraftFormState {
+  incident_at?: string;
   policy_id: string;
   amount: string;
   description: string;
+}
+
+export function incidentPayload(localTime: string): string | null {
+  return localTime ? `${localTime}+08:00` : null;
+}
+
+function beijingInput(instant: string): string {
+  const timestamp = Date.parse(instant);
+  return Number.isFinite(timestamp) ? new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19) : '';
 }
 
 export function normalizeClaimDraftForm(draft: ClaimDraft): ClaimDraftFormState {
@@ -110,6 +120,7 @@ export function normalizeClaimDraftForm(draft: ClaimDraft): ClaimDraftFormState 
       : String(draft.amount).trim();
   return {
     policy_id: draft.policy_id.trim(),
+    ...(draft.incident_at ? { incident_at: beijingInput(draft.incident_at) } : {}),
     amount,
     description: draft.description.trim(),
   };
@@ -124,7 +135,7 @@ export function validateClaimDraftForm(form: ClaimDraftFormState): {
   const description = form.description.trim();
 
   if (!policyId) {
-    return { error: '请选择需要理赔的保障中保单' };
+    return { error: '请选择需要理赔的保单' };
   }
 
   let parsedAmount: number | null = null;
@@ -149,6 +160,7 @@ export function validateClaimDraftForm(form: ClaimDraftFormState): {
     error: null,
     payload: {
       policy_id: policyId,
+      ...(form.incident_at !== undefined ? { incident_at: incidentPayload(form.incident_at) } : {}),
       amount: parsedAmount,
       description,
     },

@@ -35,12 +35,6 @@ def load_ingest_script(products):
 
     dependencies = {
         "dotenv": fake_module("dotenv", load_dotenv=Mock()),
-        "sqlalchemy": fake_module(
-            "sqlalchemy",
-            select=lambda *columns: types.SimpleNamespace(
-                limit=lambda n: ("SELECT", columns, n)
-            ),
-        ),
         "app.core.config": fake_module(
             "app.core.config",
             settings=types.SimpleNamespace(
@@ -62,10 +56,6 @@ def load_ingest_script(products):
         ),
         "app.modules.product.repository": fake_module(
             "app.modules.product.repository", ProductRepository=Repository
-        ),
-        "app.rag.models": fake_module(
-            "app.rag.models",
-            ParentChunk=types.SimpleNamespace(id="parent_chunk_id"),
         ),
         "app.rag.pipeline": fake_module("app.rag.pipeline", RAGPipeline=object),
     }
@@ -141,65 +131,27 @@ class MainPipelineWiringTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(created_options, [True])
 
-    async def test_has_existing_knowledge_checks_parent_chunk_presence(self):
-        @asynccontextmanager
-        async def nonempty_session():
-            yield types.SimpleNamespace(
-                execute=AsyncMock(
-                    return_value=types.SimpleNamespace(scalar_one_or_none=lambda: "uuid-1")
-                )
-            )
+    async def test_resume_verifies_each_requested_product_even_when_parents_exist(self):
+        products = [types.SimpleNamespace(id=i, name='product') for i in (13, 14, 15)]
+        attempts = []
 
-        @asynccontextmanager
-        async def empty_session():
-            yield types.SimpleNamespace(
-                execute=AsyncMock(
-                    return_value=types.SimpleNamespace(scalar_one_or_none=lambda: None)
-                )
-            )
+        class Pipeline:
+            def __init__(self, *, prefer_optimized):
+                self.prefer_optimized = prefer_optimized
 
-        with load_ingest_script([]) as module:
-            with patch.object(module, "AsyncSessionFactory", nonempty_session):
-                self.assertTrue(await module.has_existing_knowledge())
-            with patch.object(module, "AsyncSessionFactory", empty_session):
-                self.assertFalse(await module.has_existing_knowledge())
-
-    async def test_main_skips_pipeline_when_if_empty_and_data_exists(self):
-        pipeline_cls = Mock()
-        with load_ingest_script([types.SimpleNamespace(id=13, name="a")]) as module:
-            with (
-                patch.object(module, "has_existing_knowledge", AsyncMock(return_value=True)),
-                patch.object(module, "RAGPipeline", pipeline_cls),
-            ):
-                await module.main(None, prefer_optimized=True, if_empty=True)
-
-        pipeline_cls.assert_not_called()
-
-    async def test_main_runs_pipeline_when_if_empty_and_database_is_empty(self):
-        products = [types.SimpleNamespace(id=13, name="a")]
-        ingested_ids = []
-
-        class FakePipeline:
-            def __init__(self, *, prefer_optimized=None):
-                self.prefer_optimized = bool(prefer_optimized)
-
-            async def ingest(self, product):
-                ingested_ids.append(product.id)
+            async def ingest(self, product, *, resume=False):
+                attempts.append((product.id, resume))
 
             async def __aenter__(self):
                 return self
 
-            async def __aexit__(self, exc_type, exc, tb):
+            async def __aexit__(self, *args):
                 return None
 
-        with load_ingest_script(products) as module:
-            with (
-                patch.object(module, "has_existing_knowledge", AsyncMock(return_value=False)),
-                patch.object(module, "RAGPipeline", FakePipeline),
-            ):
-                await module.main(None, prefer_optimized=True, if_empty=True)
-
-        self.assertEqual(ingested_ids, [13])
+        with load_ingest_script(products) as module, patch.object(module, 'RAGPipeline', Pipeline):
+            await module.main([13, 15], prefer_optimized=True, if_empty=True)
+            await module.main([14], prefer_optimized=True, if_empty=False)
+        self.assertEqual(attempts, [(13, True), (15, True), (14, False)])
 
 
 class FindAllProductsTests(unittest.IsolatedAsyncioTestCase):

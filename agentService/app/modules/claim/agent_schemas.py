@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.policy.coverage import as_utc
+
 ClaimStatus = Literal["submitted", "reviewing", "approved", "rejected", "paid"]
 
 CLAIM_STATUSES: tuple[str, ...] = (
@@ -52,6 +54,7 @@ class AgentClaimRead(BaseModel):
     claim_number: str | None = None
     claim_type: str
     amount: Decimal | None = None
+    incident_at: datetime | None = None
     description: str | None = None
     status: str
     review_note: str | None = None
@@ -81,6 +84,7 @@ class AgentClaimRead(BaseModel):
             claim_number=claim.claim_number,
             claim_type=claim.claim_type,
             amount=claim.amount,
+            incident_at=as_utc(claim.incident_at) if claim.incident_at else None,
             description=claim.description,
             status=claim.status,
             review_note=getattr(claim, "review_note", None),
