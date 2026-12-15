@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.policy.schemas import PolicyRead
+from app.modules.pricing.terms import BUSINESS_TZ
 
 _PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 _ID_NO_RE = re.compile(r"^[0-9A-Za-z]{6,24}$")
@@ -87,7 +88,7 @@ class InsuredPartyInput(BaseModel):
 
     @model_validator(mode="after")
     def check_birth_date_requirement(self):
-        if self.birth_date is not None and self.birth_date > date.today():
+        if self.birth_date is not None and self.birth_date > datetime.now(BUSINESS_TZ).date():
             raise ValueError("被保人出生日期不能晚于当前日期")
         if not _CN_ID_18_RE.fullmatch(self.id_no) and self.birth_date is None:
             raise ValueError("非 18 位居民身份证请提供被保人出生日期")

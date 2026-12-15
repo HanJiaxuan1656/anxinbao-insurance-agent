@@ -21,8 +21,12 @@ from app.modules.order.underwriting import (
 )
 from app.modules.policy.models import Policy
 from app.modules.policy.repository import PolicyRepository
+from app.modules.pricing.engine import build_schema_read, validate_and_normalize_answers
+from app.modules.pricing.exceptions import InvalidPricingParamsError
 from app.modules.pricing.repository import PricingRepository
+from app.modules.pricing.terms import BUSINESS_TZ, PERIOD_KEY, product_age_limits
 
+from .issuance import original_answers, verify_application
 from .plan_refs import OrderPlanRefs
 from .repository import OrderRepository
 from .schemas import OrderCreate, OrderPaymentResult, OrderRead
@@ -121,18 +125,21 @@ class OrderService:
         if now >= _normalize_dt(quote.expires_at):
             raise InvalidOrderQuoteError("试算报价单已失效，请重新试算保费")
 
-        quote_answers = dict(
-            quote.answers or (quote.request_params or {}).get("answers") or {}
+        quote_answers = original_answers(quote, product)
+        underwriting_parties = evaluate_underwriting(
+            data, quote_answers, today=now.astimezone(BUSINESS_TZ).date(),
+            age_limits=product_age_limits(product),
         )
-
-        underwriting_parties = evaluate_underwriting(data, quote_answers)
-
-        coverage_amount_raw = quote_answers.get("coverage.coverage_amount")
-        coverage_amount = (
-            float(Decimal(str(coverage_amount_raw)))
-            if coverage_amount_raw is not None
-            else None
-        )
+        # 报价后产品范围或模板可能已调整。仅新建订单时复核可选条件，不重算已受理订单。
+        scenario = quote.request_params.get("scenario", "premium_by_coverage")
+        configured = await self.pricing_repository.get_active_pricing_schema(product.id, scenario)
+        try:
+            schema = build_schema_read(product, configured, scenario=scenario)
+            normalized = validate_and_normalize_answers(schema, quote_answers)
+        except InvalidPricingParamsError as exc:
+            raise InvalidOrderQuoteError(f"报价与产品投保条件不符，请重新试算。{exc.message}") from exc
+        if normalized != quote_answers:
+            raise InvalidOrderQuoteError("报价参数与当前产品不一致，请重新试算")
 
         item_snapshot: dict[str, Any] = {
             "product_id": product.id,
@@ -141,9 +148,9 @@ class OrderService:
             "insurer": product.insurer,
             "quote_id": str(quote.id),
             "plan_code": quote_answers.get("plan_code"),
-            "coverage_amount": coverage_amount,
+            "coverage_amount": quote_answers["coverage.coverage_amount"],
             "payment_period": quote_answers.get("coverage.payment_period"),
-            "coverage_period": quote_answers.get("coverage.coverage_period"),
+            "coverage_period": quote_answers[PERIOD_KEY],
             "premium_amount": float(quote.total_premium),
         }
         rec_snapshot: dict[str, Any] = {
@@ -237,7 +244,7 @@ class OrderService:
 
         if len(order.quote_ids) != 1 or first_item.get("quote_id") != str(order.quote_ids[0]):
             raise InvalidOrderQuoteError("订单缺少匹配的试算报价，请取消订单后重新试算")
-        # 报价有效期在下单时校验。续付只核对原报价归属、产品和金额，不按当前价格重算。
+        # 报价有效期在下单时校验。续付核对原报价和核保快照，不按当前价格重算。
         quoted = await self.pricing_repository.find_owned_quote(user_id, order.quote_ids[0])
         if quoted is None:
             raise InvalidOrderQuoteError("原试算报价不存在或不属于当前用户，请取消订单后重新试算")
@@ -246,6 +253,10 @@ class OrderService:
             raise InvalidOrderQuoteError("订单产品或金额与原试算报价不一致，请取消订单后重新试算")
         if product.status != "active":
             raise InvalidOrderQuoteError("订单关联产品已下架，暂无法承保出单")
+
+        quote_answers = original_answers(quote, product)
+        application = verify_application(snapshot, first_item, quote, quote_answers)
+        expires_at = compute_policy_expiry(now, quote_answers)
 
         if plan_uuid is not None and item_uuid is not None:
             linked = await self.repository.lock_plan_item(user_id, plan_uuid, item_uuid)
@@ -262,24 +273,14 @@ class OrderService:
         if await self.repository.find_policy_by_application_no(user_id, application_no):
             raise OrderConflictError("该投保单号已有保单，无法重复支付")
 
-        quote_answers = dict(snapshot.get("quote_answers") or {})
-        holder_info = dict(snapshot.get("holder") or {})
-        insured_info = dict(snapshot.get("insured") or {})
-        beneficiary_info = snapshot.get("beneficiary")
-
-        raw_cov = first_item.get("coverage_amount") or quote_answers.get("coverage.coverage_amount")
-        coverage_amount = (
-            Decimal(str(raw_cov)) if raw_cov is not None else None
-        )
-        expires_at = compute_policy_expiry(now, quote_answers)
         policy_id = uuid4()
 
         policy_snapshot: dict[str, Any] = {
             "order_number": order.order_number,
             "quote_ids": [str(q) for q in (order.quote_ids or [])],
             "quote_answers": quote_answers,
-            "pricing_mode": snapshot.get("pricing_mode"),
-            "insured_relation": insured_info.get("relation_to_holder"),
+            "pricing_mode": quote.pricing_mode,
+            "insured_relation": application.insured.relation_to_holder,
         }
         if plan_uuid is not None and item_uuid is not None:
             policy_snapshot.update(
@@ -299,7 +300,7 @@ class OrderService:
             "highlights": product.highlights if isinstance(product.highlights, list) else [],
             "plan_code": quote_answers.get("plan_code"),
             "payment_period": quote_answers.get("coverage.payment_period"),
-            "coverage_period": quote_answers.get("coverage.coverage_period"),
+            "coverage_period": quote_answers[PERIOD_KEY],
         }
 
         policy_orm = Policy(
@@ -311,14 +312,14 @@ class OrderService:
             status="active",
             effective_at=now,
             expires_at=expires_at,
-            holder_name=holder_info.get("name"),
-            insured_name=insured_info.get("name"),
-            insured_id_no_masked=insured_info.get("id_no_masked"),
-            insured_phone=insured_info.get("phone"),
-            coverage_amount=coverage_amount,
+            holder_name=application.holder.name,
+            insured_name=application.insured.name,
+            insured_id_no_masked=application.insured.id_no_masked,
+            insured_phone=application.insured.phone,
+            coverage_amount=Decimal(str(quote_answers["coverage.coverage_amount"])),
             premium_amount=order.total_premium,
             payment_frequency="annual",
-            beneficiary=beneficiary_info if isinstance(beneficiary_info, dict) else None,
+            beneficiary=snapshot["beneficiary"],
             policy_snapshot=policy_snapshot,
             coverage_snapshot=coverage_snapshot,
             paid_at=now,

@@ -25,6 +25,7 @@ import {
   buildOrderCreatePayload,
   createInitialPartyForm,
   CUSTOMER_DISCLOSURES,
+  formatCoveragePeriod,
   HEALTH_DISCLOSURE_QUESTIONS,
   isPendingPlanOrder,
   isStandardCnId18,
@@ -290,7 +291,7 @@ export function ApplicationPage({
   const idAgeMismatch =
     parsedIdAge !== null &&
     typeof quotedAge === 'number' &&
-    Math.abs(parsedIdAge - quotedAge) > 1;
+    parsedIdAge !== quotedAge;
 
   const orderSnapshot = (createdOrder?.recommendation_snapshot ?? {}) as Record<string, unknown>;
   const snapHolder = (orderSnapshot.holder ?? {}) as Record<string, unknown>;
@@ -404,7 +405,7 @@ export function ApplicationPage({
                     <dd>
                       {paymentResult.policy.expires_at
                         ? formatDateOnly(paymentResult.policy.expires_at)
-                        : '长期有效'}
+                        : formatCoveragePeriod(paymentResult.policy.coverage_snapshot?.coverage_period)}
                     </dd>
                   </div>
                 </dl>
@@ -702,8 +703,12 @@ export function ApplicationPage({
                       <dd>
                         {snapBeneficiary.type === 'designated'
                           ? `${String(snapBeneficiary.name ?? '')}（${String(snapBeneficiary.relation ?? '')} · ${String(snapBeneficiary.ratio ?? 100)}%）`
-                          : '法定受益人'}
+                          : snapBeneficiary.type === 'legal' ? '法定受益人' : '待核对'}
                       </dd>
+                    </div>
+                    <div>
+                      <dt>保障期限</dt>
+                      <dd>{formatCoveragePeriod(createdOrder.items[0]?.coverage_period)}</dd>
                     </div>
                     <div>
                       <dt>应付年缴保费</dt>

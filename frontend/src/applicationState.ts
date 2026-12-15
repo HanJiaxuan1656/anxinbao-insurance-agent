@@ -98,18 +98,19 @@ export function parseAgeFromBirthDate(birthDateStr: string, referenceDate = new 
   const year = Number(yearStr);
   const month = Number(monthStr);
   const day = Number(dayStr);
-  const birth = new Date(year, month - 1, day);
+  const birth = new Date(Date.UTC(year, month - 1, day));
   if (
-    birth.getFullYear() !== year ||
-    birth.getMonth() !== month - 1 ||
-    birth.getDate() !== day
+    birth.getUTCFullYear() !== year ||
+    birth.getUTCMonth() !== month - 1 ||
+    birth.getUTCDate() !== day
   ) {
     return null;
   }
-  if (birth.getTime() > referenceDate.getTime()) return null;
-  let age = referenceDate.getFullYear() - year;
-  const mDiff = referenceDate.getMonth() + 1 - month;
-  if (mDiff < 0 || (mDiff === 0 && referenceDate.getDate() < day)) {
+  // 与承保端统一使用北京时间的自然日，避免浏览器所在时区改变生日边界。
+  const today = new Date(referenceDate.getTime() + 8 * 60 * 60 * 1000);
+  let age = today.getUTCFullYear() - year;
+  const mDiff = today.getUTCMonth() + 1 - month;
+  if (mDiff < 0 || (mDiff === 0 && today.getUTCDate() < day)) {
     age -= 1;
   }
   return age >= 0 ? age : null;
@@ -190,10 +191,11 @@ export function validateApplicationPartyForm(
     }
   }
 
-  if (typeof quotedAge === 'number' && Number.isInteger(quotedAge)) {
-    if (Math.abs(resolvedAge - quotedAge) > 1) {
-      return `被保人实际周岁（${resolvedAge} 周岁）与第 1 步试算年龄（${quotedAge} 周岁）不一致，请核对或返回重新试算`;
-    }
+  if (typeof quotedAge !== 'number' || !Number.isInteger(quotedAge) || quotedAge < 0 || quotedAge > 105) {
+    return '报价缺少有效的被保人年龄，请返回第 1 步重新试算';
+  }
+  if (resolvedAge !== quotedAge) {
+    return `被保人实际周岁（${resolvedAge} 周岁）与第 1 步试算年龄（${quotedAge} 周岁）不一致，请核对或返回重新试算`;
   }
 
   if (effective.beneficiaryType === 'designated') {
@@ -206,6 +208,14 @@ export function validateApplicationPartyForm(
   }
 
   return null;
+}
+
+export function formatCoveragePeriod(value: unknown): string {
+  if (value === 'lifetime') return '终身';
+  if (typeof value !== 'string') return '待核对';
+  if (/^[1-9]\d?y$/.test(value)) return `${value.slice(0, -1)}年`;
+  if (/^to_[1-9]\d?$/.test(value)) return `至${value.slice(3)}周岁`;
+  return '待核对';
 }
 
 export function isPendingPlanOrder(

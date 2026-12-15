@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
-import re
 from typing import Any
 
 from app.modules.pricing.exceptions import InvalidPricingParamsError
@@ -18,11 +17,8 @@ from app.modules.pricing.schemas import (
     PricingSchemaRead,
     QuoteBreakdownItem,
 )
+from app.modules.pricing.terms import PERIOD_KEY, default_periods, period_years, product_age_limits
 from app.modules.product.models import Product
-
-_AGE_RANGE_RE = re.compile(
-    r"(\d+)\s*(天|个月|月|周岁|岁)?\s*[-~至到]\s*(\d+)\s*(周岁|岁)?"
-)
 
 _DEFAULT_PAYMENT_PERIOD_FACTOR: dict[str, tuple[str, float]] = {
     "5y": ("5年交系数", 2.95),
@@ -56,20 +52,21 @@ def round_money(value: Decimal | float | int) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _parse_age_bounds(target_group: str | None, category: str) -> tuple[int, int]:
-    if target_group:
-        match = _AGE_RANGE_RE.search(target_group)
-        if match:
-            low_raw, low_unit, high_raw, _ = match.groups()
-            age_min = 0 if low_unit in {"天", "个月", "月"} else int(low_raw)
-            age_max = int(high_raw)
-            if 0 <= age_min <= age_max <= 105:
-                return age_min, age_max
-    if category == "accident":
-        return 18, 65
-    if category == "critical_illness":
-        return 0, 55
-    return 0, 70
+def _coverage_field(product: Product) -> PricingField:
+    periods = default_periods(product)
+
+    def label(value: str) -> str:
+        if value == "lifetime":
+            return "终身"
+        if value.startswith("to_"):
+            return f"至{value[3:]}周岁"
+        return f"{value[:-1]}年"
+
+    return PricingField(
+        key=PERIOD_KEY, label="保障期限", type="select",
+        options=[{"value": value, "label": label(value)} for value in periods],
+        default=periods[0] if len(periods) == 1 else None,
+    )
 
 
 def _pick_default_age(age_min: int, age_max: int) -> int:
@@ -161,6 +158,18 @@ def build_schema_read(
             for field in (raw_json.get("fields") or [])
             if isinstance(field, dict) and "key" in field
         ]
+        # 专属模板可能比产品投保范围更宽，页面和报价接口都只接受交集。
+        limits = product_age_limits(product)
+        for field in fields:
+            if field.key == "insured.age":
+                field.min = max(limits.minimum, field.min if field.min is not None else 0)
+                field.max = min(limits.maximum, field.max if field.max is not None else 105)
+                if field.min > field.max:
+                    raise InvalidPricingParamsError("试算模板与产品投保年龄范围不符，请联系客服核对")
+                if field.default is not None and not field.min <= field.default <= field.max:
+                    field.default = None
+        if not any(field.key == PERIOD_KEY for field in fields):
+            fields.append(_coverage_field(product))
         defaults = compute_default_answers(fields, plan_options)
         return PricingSchemaRead(
             product_id=product.id,
@@ -186,7 +195,8 @@ def _build_default_schema_for_product(
     *,
     scenario: str,
 ) -> PricingSchemaRead:
-    age_min, age_max = _parse_age_bounds(product.target_group, product.category)
+    limits = product_age_limits(product)
+    age_min, age_max = limits.minimum, limits.maximum
     category = product.category
 
     if category == "medical":
@@ -251,16 +261,6 @@ def _build_default_schema_for_product(
                     {"value": "10y", "label": "10年"},
                     {"value": "20y", "label": "20年"},
                     {"value": "30y", "label": "30年"},
-                ],
-            ),
-            PricingField(
-                key="coverage.coverage_period",
-                label="保障期限",
-                type="select",
-                required=True,
-                options=[
-                    {"value": "to_70", "label": "至70周岁"},
-                    {"value": "lifetime", "label": "终身"},
                 ],
             ),
         ]
@@ -328,6 +328,7 @@ def _build_default_schema_for_product(
             ),
         ]
 
+    fields.append(_coverage_field(product))
     defaults = compute_default_answers(fields, plan_options)
     return PricingSchemaRead(
         product_id=product.id,
@@ -336,7 +337,7 @@ def _build_default_schema_for_product(
         insurer=product.insurer,
         scenario=scenario,
         schema_id=None,
-        schema_version="category_default.v1",
+        schema_version="category_default.v2",
         source="category_default",
         title=f"{product.name}保费试算",
         fields=fields,
@@ -358,6 +359,9 @@ def validate_and_normalize_answers(
 
     for field in schema.fields:
         raw_val = raw_answers.get(field.key)
+        # 旧版一年期试算请求未传保障期限，仅单一固定期限允许自动补齐。
+        if field.key == PERIOD_KEY and field.key not in raw_answers and len(field.options or []) == 1:
+            raw_val = field.default
         is_missing = raw_val is None or (isinstance(raw_val, str) and not raw_val.strip())
         if is_missing:
             if field.required:
@@ -428,6 +432,7 @@ def validate_and_normalize_answers(
 
     if errors:
         raise InvalidPricingParamsError("；".join(errors))
+    period_years(normalized.get(PERIOD_KEY), normalized.get("insured.age"))
     return normalized
 
 

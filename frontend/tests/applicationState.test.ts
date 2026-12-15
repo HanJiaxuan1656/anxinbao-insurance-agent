@@ -5,6 +5,7 @@ import {
   buildManualUnderwritingPrefill,
   buildOrderCreatePayload,
   createInitialPartyForm,
+  formatCoveragePeriod,
   isPendingPlanOrder,
   isStandardCnId18,
   maskIdNoPreview,
@@ -89,6 +90,30 @@ test('validateApplicationPartyForm 校验手机、证件号、出生年龄匹配
   const passportValid = { ...passportMissing, insuredBirthDate: `${yearMinus30}-01-01` };
   assert.equal(validateApplicationPartyForm(passportValid, 30), null);
   assert.equal(parseAgeFromBirthDate(`${yearMinus30}-01-01`, new Date(new Date().getFullYear(), 11, 1)), 30);
+});
+
+test('核保按北京时间核算周岁，差一岁、越过少儿上限或缺少报价年龄都不能提交', () => {
+  const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(new Date()));
+  const form = {
+    ...createInitialPartyForm('林小安'), holderPhone: '13800138000', holderIdNo: idNoForBirth(year - 31),
+  };
+  assert.match(validateApplicationPartyForm(form, 30) ?? '', /不一致/);
+  assert.match(validateApplicationPartyForm(form, 32) ?? '', /不一致/);
+  assert.match(validateApplicationPartyForm(form, undefined) ?? '', /试算/);
+  assert.match(validateApplicationPartyForm({ ...form, holderIdNo: idNoForBirth(year - 18) }, 17) ?? '', /不一致/);
+  const passport = { ...form, holderIdNo: 'PASS123456', insuredBirthDate: `${year - 31}-01-01` };
+  assert.match(validateApplicationPartyForm(passport, 30) ?? '', /不一致/);
+  assert.equal(parseAgeFromBirthDate('1996-06-09', new Date('2026-06-08T15:59:59Z')), 29);
+  assert.equal(parseAgeFromBirthDate('1996-06-09', new Date('2026-06-08T16:00:00Z')), 30);
+});
+
+test('确认支付展示原订单保障期限，缺失或未知值不猜测为一年或终身', () => {
+  assert.equal(formatCoveragePeriod('lifetime'), '终身');
+  assert.equal(formatCoveragePeriod('to_70'), '至70周岁');
+  assert.equal(formatCoveragePeriod('30y'), '30年');
+  assert.equal(formatCoveragePeriod('1y'), '1年');
+  assert.equal(formatCoveragePeriod(null), '待核对');
+  assert.equal(formatCoveragePeriod('unknown'), '待核对');
 });
 
 test('buildOrderCreatePayload 规范化下单请求载荷', () => {

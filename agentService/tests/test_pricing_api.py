@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from langchain.tools import ToolRuntime
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -360,7 +360,7 @@ class PricingApiTests(unittest.TestCase):
         cfg_data = configured.json()
         self.assertEqual(cfg_data["source"], "configured")
         self.assertEqual(cfg_data["schema_version"], "2026-06-09.v1")
-        self.assertEqual(len(cfg_data["fields"]), 5)
+        self.assertEqual(cfg_data['default_answers']['coverage.coverage_period'], '1y')
 
         fallback = self.client.get("/api/v1/products/23/pricing-schema")
         self.assertEqual(fallback.status_code, 200)
@@ -388,6 +388,29 @@ class PricingApiTests(unittest.TestCase):
                 })
                 self.assertEqual(quote_res.status_code, 201)
                 self.assertGreater(Decimal(quote_res.json()["total_premium"]), Decimal("0"))
+
+    def test_age_and_term_must_fit_both_product_and_schema(self):
+        self.db_session.execute(text("UPDATE products SET target_group='18-50周岁' WHERE id=6"))
+        self.db_session.commit()
+        schema = self.client.get('/api/v1/products/6/pricing-schema').json()
+        age = next(field for field in schema['fields'] if field['key'] == 'insured.age')
+        self.assertEqual((age['min'], age['max']), (18, 50))
+        for change in ({'insured.age': 17}, {'insured.age': 51}, {'coverage.coverage_period': 'lifetime'}):
+            response = self.client.post('/api/v1/quotes', json={
+                'product_id': 6, 'answers': {**schema['default_answers'], **change},
+            })
+            self.assertEqual(response.status_code, 422, response.text)
+
+    def test_whole_life_and_unconfigured_life_cannot_default_to_one_year(self):
+        schema = self.client.get('/api/v1/products/19/pricing-schema').json()
+        self.assertEqual(schema['default_answers'].get('coverage.coverage_period'), 'lifetime')
+        response = self.client.post('/api/v1/quotes', json={
+            'product_id': 19, 'answers': {**schema['default_answers'], 'coverage.coverage_period': '1y'},
+        })
+        self.assertEqual(response.status_code, 422)
+        self.db_session.execute(text("UPDATE products SET name='未知保障期限产品' WHERE id=19"))
+        self.db_session.commit()
+        self.assertEqual(self.client.get('/api/v1/products/19/pricing-schema').status_code, 422)
 
     def test_three_tier_pricing_modes_persistence_and_isolation(self):
         # 1. table 模式：众安尊享e生 35 岁有社保 1万免赔 100万保额命中 600 元

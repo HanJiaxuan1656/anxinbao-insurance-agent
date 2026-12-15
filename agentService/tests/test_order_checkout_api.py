@@ -26,6 +26,8 @@ from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.order.router import get_order_service, router as order_router
 from app.modules.order.schemas import OrderCreate
 from app.modules.order.service import OrderService
+from app.modules.order.exceptions import InvalidOrderQuoteError
+from app.modules.order.underwriting import compute_policy_expiry
 from app.modules.policy.router import get_policy_service, router as policy_router
 from app.modules.policy.service import PolicyService
 from app.modules.pricing.router import get_pricing_service, router as pricing_router
@@ -65,7 +67,7 @@ class AsyncSessionFacade:
 
 
 def _cn_id_for_age(age: int) -> str:
-    birth_year = datetime.now(timezone.utc).year - age
+    birth_year = datetime.now(timezone(timedelta(hours=8))).year - age
     return f"110101{birth_year:04d}01011234"
 
 
@@ -285,7 +287,9 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 INSERT INTO products (id, name, clause_name, category, insurer, min_premium, target_group, status)
                 VALUES
                 (13, '康护一生2026重大疾病保险', 'p13.md', 'critical_illness', '安和人寿', 620.00, '28天-50周岁', 'active'),
-                (16, '安心百万医疗险2026', 'p16.md', 'medical', '安和财险', 210.00, '30天-70周岁', 'active')
+                (16, '安心百万医疗险2026', 'p16.md', 'medical', '安和财险', 210.00, '30天-70周岁', 'active'),
+                (19, '安和传世2026增额终身寿险', 'p19.md', 'life', '安和人寿', 5000.00, '30天-60周岁', 'active'),
+                (20, '恒安福寿定期寿险B款', '恒安人寿恒安福寿定期寿险B款条款.md', 'life', '恒安人寿', 600.00, '18-60周岁', 'active')
             """)
             connection.execute(
                 text("""
@@ -467,6 +471,69 @@ class OrderCheckoutApiTests(unittest.TestCase):
         self.assertEqual(denied.json()["code"], "INVALID_ORDER_QUOTE")
         self.assertEqual(self.client.get(url).json()["status"], "pending_payment")
         self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+    def test_checkout_rejects_one_year_difference_and_rechecks_product_age(self):
+        quote = self._create_quote(age=30)
+        for age in (29, 31):
+            with self.subTest(age=age):
+                response = self.client.post('/api/v1/orders', json=self._checkout_payload(quote['id'], age))
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()['code'], 'UNDERWRITING_REJECTED')
+        self.db_session.execute(text("UPDATE products SET target_group='0-17周岁' WHERE id=16"))
+        self.db_session.commit()
+        for original, actual_age in ((quote, 30), (self._create_quote(age=17), 18)):
+            response = self.client.post('/api/v1/orders', json=self._checkout_payload(original['id'], actual_age))
+            self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get('/api/v1/orders').json(), [])
+
+    def test_checkout_respects_minimum_days_even_when_quoted_age_is_zero(self):
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        quote = self._create_quote(age=0)
+        for days, status in ((29, 422), (30, 201)):
+            with self.subTest(days=days):
+                payload = self._checkout_payload(quote['id'])
+                payload['insured'].update(relation_to_holder='child', id_no='PASS123456',
+                                          birth_date=(today - timedelta(days=days)).isoformat())
+                response = self.client.post('/api/v1/orders', json=payload)
+                self.assertEqual(response.status_code, status, response.text)
+
+    def test_lifetime_and_term_life_periods_survive_quote_checkout_and_payment(self):
+        for pid, term in ((19, 'lifetime'), (20, '30y')):
+            with self.subTest(product=pid):
+                schema = self.client.get(f'/api/v1/products/{pid}/pricing-schema').json()
+                answers = schema['default_answers']
+                self.assertIn('coverage.coverage_period', answers)
+                if pid == 19:
+                    self.assertEqual(answers['coverage.coverage_period'], 'lifetime')
+                    answers['coverage.payment_period'] = '5y'
+                else:
+                    answers['coverage.coverage_period'] = term
+                response = self.client.post('/api/v1/quotes', json={'product_id': pid, 'answers': answers})
+                self.assertEqual(response.status_code, 201, response.text)
+                order = self._create_order(self._checkout_payload(response.json()['id']))
+                self.assertEqual(order['items'][0]['coverage_period'], term)
+                paid = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+                self.assertEqual(paid.status_code, 200, paid.text)
+                policy = paid.json()['policy']
+                self.assertEqual(policy['coverage_snapshot']['coverage_period'], term)
+                if pid == 19:
+                    self.assertIsNone(policy['expires_at'])
+                else:
+                    start = datetime.fromisoformat(policy['effective_at'])
+                    self.assertEqual(datetime.fromisoformat(policy['expires_at']).year, start.year + 30)
+
+    def test_policy_expiry_uses_calendar_anniversaries_and_rejects_unknown_terms(self):
+        start = datetime(2023, 7, 1, 10, tzinfo=timezone.utc)
+        for term, year in (('1y', 2024), ('20y', 2043), ('to_70', 2063)):
+            with self.subTest(period=term):
+                self.assertEqual(compute_policy_expiry(start, {'coverage.coverage_period': term, 'insured.age': 30}),
+                                 start.replace(year=year))
+        self.assertEqual(compute_policy_expiry(datetime(2024, 2, 29), {'coverage.coverage_period': '1y'}),
+                         datetime(2025, 2, 28))
+        for answers in ({}, {'coverage.coverage_period': 'bad'}, {'coverage.coverage_period': 'to_70'},
+                        {'coverage.coverage_period': 'to_70', 'insured.age': 70}):
+            with self.subTest(answers=answers), self.assertRaises(InvalidOrderQuoteError):
+                compute_policy_expiry(start, answers)
 
     def test_pending_checkout_protects_plan_until_payment_and_issues_once(self):
         payload = self._plan_payload()
@@ -822,6 +889,32 @@ class OrderCheckoutApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/v1/orders/{order['id']}").json()["status"], "pending_payment")
         self.assertEqual(self.client.get("/api/v1/policies").json(), [])
 
+    def test_incomplete_application_never_issues_and_cancellation_releases_plan(self):
+        for mutation in (
+            'recommendation_snapshot=NULL',
+            "recommendation_snapshot=json_remove(recommendation_snapshot, '$.holder')",
+            "recommendation_snapshot=json_set(recommendation_snapshot, '$.insured.name', '  ')",
+            "recommendation_snapshot=json_set(recommendation_snapshot, '$.insured', 'invalid')",
+            "recommendation_snapshot=json_remove(recommendation_snapshot, '$.insured.id_no_masked')",
+            "recommendation_snapshot=json_set(recommendation_snapshot, '$.insured.id_age', 31)",
+            "recommendation_snapshot=json_remove(recommendation_snapshot, '$.beneficiary')",
+            "recommendation_snapshot=json_set(recommendation_snapshot, '$.beneficiary.type', 'designated')",
+            "recommendation_snapshot=json_remove(recommendation_snapshot, '$.disclosures_accepted')",
+            "recommendation_snapshot=json_remove(recommendation_snapshot, '$.quote_answers')",
+            "recommendation_snapshot=json_set(recommendation_snapshot, '$.quote_answers.\"insured.age\"', 32)",
+            "items=json_set(items, '$[0].coverage_amount', 1000000)",
+            "items=json_set(items, '$[0].coverage_period', '1y')",
+            "items=json_set(items, '$[0].premium_amount', 0)",
+        ):
+            with self.subTest(mutation=mutation):
+                order = self._create_order(self._plan_payload())
+                self.db_session.execute(text(f"UPDATE orders SET {mutation} WHERE status='pending_payment'"))
+                self.db_session.commit()
+                self._assert_rejected_payment(order)
+                self._assert_plan('applying', 'applying')
+                self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+                self._assert_plan('uninsured', 'uninsured')
+
     def test_legacy_pending_order_without_matching_quote_cannot_issue_but_can_cancel(self):
         for change in (
             "UPDATE orders SET quote_ids='[]' WHERE status='pending_payment'",
@@ -829,6 +922,9 @@ class OrderCheckoutApiTests(unittest.TestCase):
             "UPDATE premium_quotes SET user_id=22",
             "UPDATE premium_quotes SET product_id=16",
             "UPDATE premium_quotes SET total_premium=1",
+            "UPDATE premium_quotes SET answers=json_set(answers, '$.\"coverage.coverage_amount\"', 750000)",
+            "UPDATE premium_quotes SET answers=json_remove(answers, '$.\"coverage.coverage_period\"')",
+            "UPDATE premium_quotes SET answers='[]'",
         ):
             with self.subTest(change=change):
                 order = self._create_order(self._plan_payload())
@@ -842,6 +938,68 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 self._assert_plan("applying", "applying")
                 self.assertEqual(self.client.post(url + "/cancel").status_code, 200)
                 self._assert_plan("uninsured", "uninsured")
+
+    def test_unexpired_old_annual_quote_can_be_used_for_a_new_order_and_paid(self):
+        quote = self._create_quote()
+        self.db_session.execute(text("""
+            UPDATE premium_quotes SET schema_version='category_default.v1',
+              answers=json_remove(answers, '$."coverage.coverage_period"'),
+              request_params=json_remove(request_params, '$.answers."coverage.coverage_period"')
+        """))
+        self.db_session.commit()
+        order = self._create_order(self._checkout_payload(quote['id']))
+        self.assertEqual(order['items'][0]['coverage_period'], '1y')
+        paid = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()['policy']['coverage_snapshot']['coverage_period'], '1y')
+
+    def test_unknown_template_cannot_fill_missing_period_on_payment(self):
+        order = self._create_order(self._checkout_payload(self._create_quote()['id']))
+        self.db_session.execute(text("""
+            UPDATE premium_quotes SET schema_version='unknown',
+              answers=json_remove(answers, '$."coverage.coverage_period"'),
+              request_params=json_remove(request_params, '$.answers."coverage.coverage_period"')
+        """))
+        self.db_session.execute(text("""
+            UPDATE orders SET items=json_set(items, '$[0].coverage_period', NULL),
+              recommendation_snapshot=json_remove(recommendation_snapshot, '$.quote_answers."coverage.coverage_period"')
+        """))
+        self.db_session.commit()
+        self._assert_rejected_payment(order)
+
+    def test_old_annual_order_with_complete_application_can_still_pay_after_quote_expiry(self):
+        order = self._create_order(self._checkout_payload(self._create_quote()['id']))
+        self.db_session.execute(text("""
+            UPDATE premium_quotes SET schema_version='category_default.v1', expires_at='2020-01-01 00:00:00',
+              answers=json_remove(answers, '$."coverage.coverage_period"'),
+              request_params=json_remove(request_params, '$.answers."coverage.coverage_period"')
+        """))
+        self.db_session.execute(text("""
+            UPDATE orders SET items=json_set(items, '$[0].coverage_period', NULL),
+              recommendation_snapshot=json_remove(recommendation_snapshot, '$.quote_answers."coverage.coverage_period"')
+        """))
+        self.db_session.commit()
+        paid = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()['policy']['coverage_snapshot']['coverage_period'], '1y')
+
+    def test_missing_or_unknown_life_period_does_not_create_an_order(self):
+        schema = self.client.get('/api/v1/products/19/pricing-schema').json()
+        for period in (None, 'bad', '1y'):
+            with self.subTest(period=period):
+                quote = self.client.post('/api/v1/quotes', json={'product_id': 19, 'answers': schema['default_answers']}).json()
+                answers = dict(quote['answers'])
+                if period is None:
+                    answers.pop('coverage.coverage_period', None)
+                else:
+                    answers['coverage.coverage_period'] = period
+                self.db_session.execute(text('UPDATE premium_quotes SET answers=:a, request_params=:p WHERE id=:id'), {
+                    'a': json.dumps(answers), 'p': json.dumps({'answers': answers}), 'id': UUID(quote['id']).hex,
+                })
+                self.db_session.commit()
+                result = self.client.post('/api/v1/orders', json=self._checkout_payload(quote['id']))
+                self.assertEqual(result.status_code, 422, result.text)
+        self.assertEqual(self.client.get('/api/v1/orders').json(), [])
 
     def test_replaying_a_plan_checkout_after_expiry_returns_only_the_accepted_order(self):
         payload = self._plan_payload(client_request_id="accepted-plan-order")
@@ -1005,8 +1163,9 @@ class OrderCheckoutApiTests(unittest.TestCase):
 
     def test_non_18_digit_id_requires_matching_birth_date(self):
         quote = self._create_quote(product_id=16, age=30)
-        birth_year_30 = datetime.now(timezone.utc).year - 30
-        birth_year_50 = datetime.now(timezone.utc).year - 50
+        year = datetime.now(timezone(timedelta(hours=8))).year
+        birth_year_30 = year - 30
+        birth_year_50 = year - 50
 
         # 非 18 位证件缺失出生日期 -> 422
         missing_bd = self._checkout_payload(quote["id"], age=30)

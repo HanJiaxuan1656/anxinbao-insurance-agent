@@ -1,14 +1,18 @@
-from datetime import date, datetime, timedelta
+from calendar import monthrange
+from datetime import date, datetime
 import hashlib
 import json
 import re
 from typing import Any
 
 from app.modules.order.exceptions import (
+    InvalidOrderQuoteError,
     UnderwritingManualReviewError,
     UnderwritingRejectedError,
 )
 from app.modules.order.schemas import OrderCreate
+from app.modules.pricing.exceptions import InvalidPricingParamsError
+from app.modules.pricing.terms import BUSINESS_TZ, PERIOD_KEY, AgeLimits, period_years
 
 _CN_ID_18_RE = re.compile(r"^\d{17}[\dXx]$")
 
@@ -41,14 +45,14 @@ def parse_birth_date_from_cn_id(id_no: str, *, today: date | None = None) -> dat
     except ValueError as exc:
         raise UnderwritingRejectedError("被保人身份证出生日期格式无效，请核对后重试") from exc
 
-    ref = today or date.today()
+    ref = today or datetime.now(BUSINESS_TZ).date()
     if birth > ref:
         raise UnderwritingRejectedError("被保人身份证出生日期不能晚于当前日期")
     return birth
 
 
 def calculate_age_on_date(birth: date, *, today: date | None = None) -> int:
-    ref = today or date.today()
+    ref = today or datetime.now(BUSINESS_TZ).date()
     if birth > ref:
         raise UnderwritingRejectedError("被保人出生日期不能晚于当前日期")
     return ref.year - birth.year - ((ref.month, ref.day) < (birth.month, birth.day))
@@ -66,6 +70,7 @@ def evaluate_underwriting(
     quote_answers: dict[str, Any],
     *,
     today: date | None = None,
+    age_limits: AgeLimits | None = None,
 ) -> dict[str, Any]:
     """执行投保规则与核保校验，返回用于快照存储的脱敏结构化信息。"""
     if not data.disclosures_accepted:
@@ -79,7 +84,10 @@ def evaluate_underwriting(
         )
 
     # 统一由 18 位身份证或必填出生日期核算被保人年龄，防止非身份证件号绕过试算年龄校验
+    today = today or datetime.now(BUSINESS_TZ).date()
     quoted_age = quote_answers.get("insured.age")
+    if type(quoted_age) is not int or not 0 <= quoted_age <= 105:
+        raise InvalidOrderQuoteError("报价缺少有效的被保人年龄，请重新试算")
     id_birth = parse_birth_date_from_cn_id(data.insured.id_no, today=today)
     if id_birth is not None and data.insured.birth_date is not None and id_birth != data.insured.birth_date:
         raise UnderwritingRejectedError("被保人填写的出生日期与身份证出生日期不一致，请核对")
@@ -87,10 +95,15 @@ def evaluate_underwriting(
     if effective_birth is None:
         raise UnderwritingRejectedError("非 18 位居民身份证请填写被保人出生日期以核对投保年龄")
     actual_age = calculate_age_on_date(effective_birth, today=today)
-    if isinstance(quoted_age, int) and abs(actual_age - quoted_age) > 1:
+    if actual_age != quoted_age:
         raise UnderwritingRejectedError(
             f"被保人实际周岁（{actual_age} 周岁）与试算年龄（{quoted_age} 周岁）不一致，请返回第 1 步重新试算保费"
         )
+    if age_limits and (
+        not age_limits.minimum <= actual_age <= age_limits.maximum
+        or not age_limits.old_enough(effective_birth, today)
+    ):
+        raise UnderwritingRejectedError("被保人出生日期不符合产品投保年龄范围，请核对投保条件")
 
     holder_id_masked = mask_id_no(data.holder.id_no)
     insured_id_masked = mask_id_no(data.insured.id_no)
@@ -131,14 +144,17 @@ def compute_policy_expiry(
     effective_at: datetime,
     quote_answers: dict[str, Any],
 ) -> datetime | None:
-    coverage_period = str(quote_answers.get("coverage.coverage_period") or "").strip().lower()
-    if coverage_period == "lifetime":
+    try:
+        years = period_years(quote_answers.get(PERIOD_KEY), quote_answers.get("insured.age"))
+    except InvalidPricingParamsError as exc:
+        raise InvalidOrderQuoteError("无法核对保障期限，请取消订单后重新试算") from exc
+    if years is None:
         return None
-    if coverage_period == "to_70":
-        age = quote_answers.get("insured.age")
-        years = max(1, 70 - int(age)) if isinstance(age, int) and age < 70 else 20
-        return effective_at + timedelta(days=365 * years)
-    return effective_at + timedelta(days=365)
+    # 按北京时间计算保单周年日，2 月 29 日在平年取 2 月末，返回原时区。
+    start = effective_at.astimezone(BUSINESS_TZ) if effective_at.tzinfo else effective_at
+    year = start.year + years
+    expiry = start.replace(year=year, day=min(start.day, monthrange(year, start.month)[1]))
+    return expiry.astimezone(effective_at.tzinfo) if effective_at.tzinfo else expiry
 
 
 def build_order_fingerprint(user_id: int, data: OrderCreate) -> str:
