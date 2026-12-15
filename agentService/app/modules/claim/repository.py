@@ -36,6 +36,8 @@ class ClaimRepository:
             insurer=product.insurer if product else None,
             claim_number=claim.claim_number,
             claim_type=claim.claim_type,
+            requested_amount=claim.requested_amount,
+            approved_amount=claim.approved_amount,
             amount=claim.amount,
             incident_at=as_utc(claim.incident_at) if claim.incident_at else None,
             description=claim.description,
@@ -122,7 +124,7 @@ class ClaimRepository:
             product_id=product.id,
             claim_number=f"CLM-{now:%Y%m%d}-{uuid4().hex[:8].upper()}",
             claim_type=product.category,
-            amount=amount,
+            requested_amount=amount,
             description=description,
             incident_at=as_utc(incident_at) if incident_at else None,
             status="submitted",
@@ -170,7 +172,7 @@ class ClaimRepository:
         ], total
 
     async def update_review_if_current(
-        self, claim: Claim, data: AgentClaimUpdate, now: datetime
+        self, claim: Claim, data: AgentClaimUpdate, now: datetime, approved_amount: Decimal | None
     ) -> Claim | None:
         """状态校验和写入之间若另有审核提交，不覆盖对方的金额、备注或终态。"""
         statement = (
@@ -182,7 +184,7 @@ class ClaimRepository:
             )
             .values(
                 status=data.status,
-                amount=data.amount if data.amount is not None else claim.amount,
+                approved_amount=approved_amount,
                 review_note=data.review_note,
                 reviewed_at=now,
                 updated_at=now,

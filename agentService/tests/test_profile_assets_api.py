@@ -192,7 +192,8 @@ class ProfileAssetsApiTests(unittest.TestCase):
                     product_id BIGINT REFERENCES products(id),
                     claim_number VARCHAR(60) UNIQUE,
                     claim_type VARCHAR(50) NOT NULL,
-                    amount NUMERIC(14,2),
+                    requested_amount NUMERIC(14,2),
+                    approved_amount NUMERIC(14,2),
                     description TEXT,
                     status VARCHAR(30) NOT NULL,
                     review_note TEXT,
@@ -241,7 +242,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
             """), {"other_oid": self.other_order_id.hex, "other": self.other_user})
             connection.execute(text("""
                 INSERT INTO claims
-                    (id, user_id, policy_id, product_id, claim_number, claim_type, amount, description, status)
+                    (id, user_id, policy_id, product_id, claim_number, claim_type, requested_amount, description, status)
                 VALUES
                     (:other_cid, :other, :other_pid, 1, 'CLM-OTHER-001', 'medical', 500.00, '他人案件', 'reviewing')
             """), {

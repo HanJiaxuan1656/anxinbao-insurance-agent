@@ -20,6 +20,10 @@ class _Party(BaseModel):
     phone: str = Field(pattern=r'^1[3-9]\d\*{4}\d{4}$')
 
 
+class _Holder(_Party):
+    id_age: int | None = Field(default=None, ge=0)
+
+
 class _Insured(_Party):
     relation_to_holder: Literal['self', 'spouse', 'child', 'parent']
     id_age: int = Field(ge=0, le=105)
@@ -41,10 +45,11 @@ class _DesignatedBeneficiary(BaseModel):
 class ApplicationSnapshot(BaseModel):
     model_config = ConfigDict(strict=True)
 
-    holder: _Party
+    holder: _Holder
     insured: _Insured
     beneficiary: _LegalBeneficiary | _DesignatedBeneficiary = Field(discriminator='type')
     disclosures_accepted: bool
+    health_abnormal: bool | None = None
     quote_answers: dict[str, Any]
 
 
@@ -94,6 +99,12 @@ def verify_application(
         raise InvalidOrderQuoteError('投保资料缺失或格式异常，请取消订单后重新投保') from exc
     if not application.disclosures_accepted:
         raise InvalidOrderQuoteError('订单缺少客户告知确认，请取消订单后重新投保')
+
+    if application.insured.relation_to_holder == "self" and (
+        application.holder.name != application.insured.name
+        or application.holder.id_no_masked != application.insured.id_no_masked
+    ):
+        raise InvalidOrderQuoteError("本人投保的身份资料不一致，请取消后重新投保")
 
     # 老报价在升级前建单时保存原值，升级后建单时则明确记录已核对的一年期。
     # 两者只允许这一处差异，且订单明细和建单快照中的期间必须相同。

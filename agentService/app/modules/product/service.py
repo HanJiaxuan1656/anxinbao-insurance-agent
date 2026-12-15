@@ -35,11 +35,13 @@ class ProductService:
             categories: list[str],
             premium_min: Decimal | None,
             limit_per_category: int,
+            insured_age: int | None = None,
     ) -> list[Product]:
         query = CandidateProductQuery(
             categories=categories,
             premium_min=premium_min,
             limit_per_category=limit_per_category,
+            insured_age=insured_age,
         )
         candidate_products: list[Product] = []
 
@@ -48,6 +50,7 @@ class ProductService:
                 category=category,
                 premium_min=query.premium_min,
                 limit=query.limit_per_category,
+                insured_age=query.insured_age,
             )
             candidate_products.extend(products)
 

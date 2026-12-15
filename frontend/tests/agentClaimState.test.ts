@@ -24,6 +24,8 @@ function sampleClaim(status: string, id: string, amount: string | null = '1200.0
     claim_number: `CLM-${id}`,
     claim_type: 'medical',
     amount,
+    requested_amount: amount,
+    approved_amount: null,
     description: '急性阑尾炎住院治疗',
     status,
     review_note: null,
@@ -85,7 +87,7 @@ test('理赔审核校验：驳回必填原因、通过/赔付必填金额、终�
       nextStatus: 'approved',
       amountInput: '',
       reviewNote: '材料齐全',
-      existingAmount: null,
+      approvedAmount: null,
     }).error,
     '审核通过或完成赔付时，请填写核定赔付金额',
   );
@@ -129,4 +131,15 @@ test('理赔审核校验：驳回必填原因、通过/赔付必填金额、终�
   assert.equal(ok.error, null);
   assert.equal(ok.amount, 1580.5);
   assert.equal(ok.reviewNote, '材料核验无误');
+});
+
+test('申请金额不代替核定，赔付只能使用已通过的金额', () => {
+  const base = { currentStatus: 'reviewing', nextStatus: 'approved', amountInput: '', reviewNote: '', existingAmount: '1200.00' };
+  assert.match(validateAgentClaimUpdate(base).error ?? '', /核定/);
+  const paid = { ...base, currentStatus: 'approved', nextStatus: 'paid', approvedAmount: '860.50' };
+  assert.match(validateAgentClaimUpdate({ ...paid, amountInput: '900' }).error ?? '', /一致/);
+  assert.equal(validateAgentClaimUpdate(paid).amount, 860.5);
+  assert.equal(validateAgentClaimUpdate({ ...paid, approvedAmount: '0.00' }).amount, 0);
+  assert.match(validateAgentClaimUpdate({ ...paid, approvedAmount: null }).error ?? '', /核定/);
+  assert.equal(validateAgentClaimUpdate({ ...paid, nextStatus: 'reviewing', amountInput: '860.50' }).amount, null);
 });

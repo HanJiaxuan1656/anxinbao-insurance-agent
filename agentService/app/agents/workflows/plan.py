@@ -75,7 +75,7 @@ async def validate_plan_node(
                     "messages": [
                         internal_instruction_message(
                             f"刚才生成的方案草稿校验未通过（{error}）。"
-                            "请重新调用 query_candidate_products 核对产品编号、名称和险种，"
+                            "请保留已知被保人周岁并以 insured_age 重新调用 query_candidate_products，核对年龄、产品编号、名称和险种，"
                             "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
                         )
                     ],

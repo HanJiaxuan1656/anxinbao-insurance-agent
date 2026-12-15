@@ -106,7 +106,7 @@ export function ApplicationPage({
   const [quote, setQuote] = useState<PremiumQuote | null>(null);
 
   const [disclosuresAccepted, setDisclosuresAccepted] = useState(false);
-  const [healthAbnormal, setHealthAbnormal] = useState(false);
+  const [healthAbnormal, setHealthAbnormal] = useState<boolean | null>(null);
   const [abnormalItems, setAbnormalItems] = useState<string[]>([]);
   const [healthNote, setHealthNote] = useState('');
 
@@ -181,6 +181,9 @@ export function ApplicationPage({
 
   const handleQuoteChange = useCallback((nextQuote: PremiumQuote | null) => {
     setQuote(nextQuote);
+    setHealthAbnormal(null);
+    setAbnormalItems([]);
+    setHealthNote('');
     if (nextQuote?.guardian_required) {
       setPartyForm((prev) => prev.relationToHolder === 'child' ? prev : {
         ...prev, relationToHolder: 'child', insuredName: '', insuredIdNo: '', insuredPhone: '', insuredBirthDate: '',
@@ -197,15 +200,23 @@ export function ApplicationPage({
 
   function goManualUnderwriting() {
     const productName = summary?.productName ?? (productId ? `产品 #${productId}` : '目标保险产品');
-    const prefill = buildManualUnderwritingPrefill(productName, abnormalItems, healthNote);
+    const prefill = quote?.guardian_required && !healthAbnormal
+      ? `我想申请《${productName}》的人工核保复议，请转人工客服协助核实监护人投保资料。`
+      : buildManualUnderwritingPrefill(productName, abnormalItems, healthNote);
     onNavigate?.(`/advisor?prefill=${encodeURIComponent(prefill)}`);
   }
 
   async function submitUnderwritingAndCreateOrder() {
     if (!quote || submittingOrder) return;
+    if (!skipHealth && healthAbnormal !== false) {
+      setCurrentStep(2);
+      setError('请先完成健康告知');
+      return;
+    }
     const validationError = validateApplicationPartyForm(
       partyForm,
       quote.answers['insured.age'],
+      quote.guardian_required,
     );
     if (validationError) {
       setError(validationError);
@@ -222,7 +233,7 @@ export function ApplicationPage({
         planItemId: itemId,
         clientRequestId: clientRequestIdRef.current,
         disclosuresAccepted,
-        healthAbnormal: !skipHealth && healthAbnormal,
+        healthAbnormal: skipHealth ? null : healthAbnormal,
         abnormalItems,
         healthNote,
         form: partyForm,
@@ -555,7 +566,7 @@ export function ApplicationPage({
                         <span className="pricing-field__label">投保人证件号 <span aria-hidden="true">*</span></span>
                         <Input
                           value={partyForm.holderIdNo}
-                          placeholder="18位身份证号或6-24位证件号"
+                          placeholder={quote?.guardian_required ? '监护人须满18周岁，其他证件转人工核实' : '18位身份证号或6-24位证件号'}
                           onChange={(e) => updatePartyForm({ holderIdNo: e.target.value })}
                         />
                       </label>
@@ -759,7 +770,7 @@ export function ApplicationPage({
                 {currentStep === 2 ? (
                   <Button
                     type="primary"
-                    disabled={healthAbnormal}
+                    disabled={healthAbnormal !== false}
                     onClick={() => setCurrentStep(3)}
                   >
                     下一步

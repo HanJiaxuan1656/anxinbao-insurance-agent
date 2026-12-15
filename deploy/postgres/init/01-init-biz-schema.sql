@@ -148,7 +148,9 @@ CREATE TABLE IF NOT EXISTS claims (
     user_id BIGINT NOT NULL REFERENCES users(id),
     product_id BIGINT REFERENCES products(id),
     claim_type VARCHAR(50) NOT NULL,
-    amount DECIMAL(14,2),
+    requested_amount DECIMAL(14,2),
+    approved_amount DECIMAL(14,2),
+    legacy_amount DECIMAL(14,2),
     description TEXT,
     status VARCHAR(30) NOT NULL DEFAULT 'submitted',
     submitted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -165,6 +167,10 @@ CREATE INDEX IF NOT EXISTS idx_rate_items_dimensions ON rate_table_items USING G
 CREATE INDEX IF NOT EXISTS idx_premium_quotes_user ON premium_quotes(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_idempotency ON orders(idempotency_key);
+-- V21：一个单产品报价只能有一笔未取消订单，包含已经支付的订单。
+CREATE UNIQUE INDEX IF NOT EXISTS uk_orders_active_quote
+    ON orders (user_id, quote_ids)
+    WHERE status <> 'cancelled' AND cardinality(quote_ids) = 1;
 CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
 
 -- ==== V3__seed_products.sql ====
@@ -601,7 +607,7 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO claims (
     id, user_id, policy_id, product_id, claim_number, claim_type,
-    amount, description, status, submitted_at, updated_at
+    approved_amount, description, status, submitted_at, updated_at
 )
 VALUES
 (
@@ -821,7 +827,9 @@ COMMENT ON COLUMN claims.policy_id IS '关联保单';
 COMMENT ON COLUMN claims.product_id IS '关联保险产品';
 COMMENT ON COLUMN claims.claim_number IS '保险公司理赔案件号';
 COMMENT ON COLUMN claims.claim_type IS '理赔险种类型';
-COMMENT ON COLUMN claims.amount IS '案件已申请或已赔付金额，可为空';
+COMMENT ON COLUMN claims.requested_amount IS '原始申请金额，未提供或历史值不可还原时为空';
+COMMENT ON COLUMN claims.approved_amount IS '审核核定金额，赔付沿用该值，退回重审时清空';
+COMMENT ON COLUMN claims.legacy_amount IS '来源待核对的旧版金额，仅作历史留存，不作为原申请额或核定额';
 COMMENT ON COLUMN claims.description IS '案件说明';
 COMMENT ON COLUMN claims.status IS '理赔处理状态';
 COMMENT ON COLUMN claims.submitted_at IS '理赔申请时间';

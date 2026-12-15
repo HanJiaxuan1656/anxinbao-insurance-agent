@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 from uuid import UUID
 
@@ -21,11 +22,26 @@ from app.modules.insurance_plan.schemas import (
 )
 from app.modules.order.repository import OrderRepository
 from app.modules.product.models import Product
+from app.modules.pricing.repository import PricingRepository
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanNotDeletableError,
     InsurancePlanNotFoundError,
     InvalidPlanProductsError,
 )
+
+
+def _profile_age(profile: dict) -> int | None:
+    """只识别明确的单人周岁，不把月龄、天数或年龄段当作周岁。"""
+    ages = set()
+    for key in ("age", "insured_age", "年龄", "被保人年龄", "被保险人年龄"):
+        raw = profile.get(key)
+        if type(raw) is int or (type(raw) is float and raw.is_integer()):
+            ages.add(int(raw))
+        elif isinstance(raw, str) and (match := re.fullmatch(r"([+-]?\d{1,4})\s*(?:周?岁)?", raw.strip())):
+            ages.add(int(match.group(1)))
+    if len(ages) > 1 or any(not 0 <= age <= 105 for age in ages):
+        raise InvalidPlanProductsError("被保人年龄信息冲突或超出范围，请确认实际周岁")
+    return next(iter(ages), None)
 
 
 class InsurancePlanRepository:
@@ -81,6 +97,14 @@ class InsurancePlanRepository:
             raise InvalidPlanProductsError(
                 "；".join(errors) + "。请重新查询候选产品后修正方案。"
             )
+        age = _profile_age(data.insured_profile)
+        if age is not None:
+            eligible = await PricingRepository(self.session).age_eligible_ids(products, age)
+            excluded = [p.name for p in products if p.id not in eligible]
+            if excluded:
+                raise InvalidPlanProductsError(
+                    f"被保人年龄为 {age} 周岁，不符合以下产品的投保条件：{'、'.join(excluded)}。请按原年龄重新推荐。"
+                )
         return products_by_id
 
     async def get_or_create_confirmation(

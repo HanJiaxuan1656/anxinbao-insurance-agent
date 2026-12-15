@@ -56,7 +56,7 @@ import {
   listPoliciesPage,
   payOrder,
 } from './api';
-import { DEFAULT_PAGE } from './paginationState';
+import { DEFAULT_PAGE, loadValidPage } from './paginationState';
 import { formatCategoryLabel } from './categoryLabels';
 import {
   claimStatusColor,
@@ -69,6 +69,7 @@ import {
   orderStatusColor,
   orderStatusLabel,
   parseProfileTab,
+  policyProfileLabel,
   policyStatusColor,
   policyStatusLabel,
   type ProfileTab,
@@ -80,6 +81,8 @@ import type {
   HumanTicket,
   InsurancePlan,
   OrderRecord,
+  PageResult,
+  PaginationParams,
   PolicyRecord,
 } from './types';
 
@@ -172,54 +175,30 @@ export function ProfilePage({
 
   const loadTab = useCallback(
     async (tab: ProfileTab, targetPage: number, controller: AbortController) => {
-      const pagination = { page: targetPage, page_size: DEFAULT_PAGE_SIZE };
+      const { signal } = controller;
+      async function load<T>(
+        fetchPage: (token: string, params: PaginationParams, signal: AbortSignal) => Promise<PageResult<T>>,
+        setItems: (items: T[]) => void,
+      ) {
+        const result = await loadValidPage(targetPage, (page) =>
+          fetchPage(accessToken, { page, page_size: DEFAULT_PAGE_SIZE }, signal), signal);
+        if (signal.aborted) return;
+        setItems(result.items);
+        setPage((current) => ({ ...current, [tab]: result.page }));
+        setTotals((current) => ({ ...current, [tab]: result.total }));
+      }
       switch (tab) {
-        case 'policies': {
-          const result = await listPoliciesPage(accessToken, pagination, controller.signal);
-          if (!controller.signal.aborted) {
-            setPolicies(result.items);
-            setTotals((current) => ({ ...current, policies: result.total }));
-          }
-          break;
-        }
-        case 'orders': {
-          const result = await listOrdersPage(accessToken, pagination, controller.signal);
-          if (!controller.signal.aborted) {
-            setOrders(result.items);
-            setTotals((current) => ({ ...current, orders: result.total }));
-          }
-          break;
-        }
-        case 'plans': {
-          const result = await listInsurancePlansPage(accessToken, pagination, controller.signal);
-          if (!controller.signal.aborted) {
-            setPlans(result.items);
-            setTotals((current) => ({ ...current, plans: result.total }));
-          }
-          break;
-        }
-        case 'claims': {
-          const result = await listClaimsPage(accessToken, pagination, controller.signal);
-          if (!controller.signal.aborted) {
-            setClaims(result.items);
-            setTotals((current) => ({ ...current, claims: result.total }));
-          }
-          break;
-        }
-        case 'tickets': {
-          const result = await listHumanTicketsPage(accessToken, pagination, controller.signal);
-          if (!controller.signal.aborted) {
-            setTickets(result.items);
-            setTotals((current) => ({ ...current, tickets: result.total }));
-          }
-          break;
-        }
+        case 'policies': return load(listPoliciesPage, setPolicies);
+        case 'orders': return load(listOrdersPage, setOrders);
+        case 'plans': return load(listInsurancePlansPage, setPlans);
+        case 'claims': return load(listClaimsPage, setClaims);
+        case 'tickets': return load(listHumanTicketsPage, setTickets);
       }
     },
     [accessToken],
   );
 
-  const loadAllAssets = useCallback(async () => {
+  const loadAllAssets = useCallback(async (pages?: Record<ProfileTab, number>) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -229,7 +208,7 @@ export function ProfilePage({
     try {
       await Promise.all(
         (['policies', 'orders', 'plans', 'claims', 'tickets'] as ProfileTab[]).map((tab) =>
-          loadTab(tab, 1, controller),
+          loadTab(tab, pages?.[tab] ?? DEFAULT_PAGE, controller),
         ),
       );
       // 理赔保单下拉需要全量 active 保单，单独加载一次。
@@ -274,7 +253,7 @@ export function ProfilePage({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setPage((current) => ({ ...current, [tab]: nextPage }));
+    setError(null);
     setLoading(true);
     void loadTab(tab, nextPage, controller)
       .catch((reason) => handleLoadError(reason, controller))
@@ -292,14 +271,14 @@ export function ProfilePage({
     setPlanError(null);
     try {
       await deleteInsurancePlan(accessToken, planId);
-      setPlans((current) => current.filter((plan) => plan.id !== planId));
+      changePage('plans', page.plans);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
         onSessionExpired();
         return;
       }
       setPlanError(reason instanceof Error ? reason.message : '删除保险方案失败');
-      void loadAllAssets();
+      void loadAllAssets(page);
     } finally {
       setDeletingPlanId((current) => (current === planId ? null : current));
     }
@@ -387,13 +366,13 @@ export function ProfilePage({
     setSubmittingClaim(true);
     setClaimFormError(null);
     try {
-      const created = await createClaim(accessToken, {
+      await createClaim(accessToken, {
         policy_id: claimPolicyId,
         incident_at: incidentPayload(incidentTime),
         amount: validated.amount,
         description: validated.description,
       });
-      setClaims((current) => [created, ...current]);
+      changePage('claims', DEFAULT_PAGE);
       setClaimModalOpen(false);
       switchTab('claims');
     } catch (reason) {
@@ -442,7 +421,7 @@ export function ProfilePage({
             <Button
               icon={<ReloadOutlined />}
               loading={loading}
-              onClick={() => void loadAllAssets()}
+              onClick={() => void loadAllAssets(page)}
             >
               刷新数据
             </Button>
@@ -511,7 +490,7 @@ export function ProfilePage({
             showIcon
             message="加载个人中心数据失败"
             description={error}
-            action={<Button onClick={() => void loadAllAssets()}>重试</Button>}
+            action={<Button onClick={() => void loadAllAssets(page)}>重试</Button>}
           />
         ) : null}
 
@@ -595,7 +574,7 @@ export function ProfilePage({
                           </div>
                         </dl>
                         {insuredSummary ? (
-                          <p className="profile-card__desc">被保险人信息：{insuredSummary}</p>
+                          <p className="profile-card__desc">{policyProfileLabel(policy.policy_snapshot)}：{insuredSummary}</p>
                         ) : null}
                       </article>
                       );
@@ -898,9 +877,8 @@ export function ProfilePage({
                                 </p>
                               </div>
                               <strong className="profile-claim-amount">
-                                {claim.amount !== null && claim.amount !== undefined
-                                  ? formatMoney(claim.amount)
-                                  : '金额待核定'}
+                                {claim.approved_amount != null ? `核定 ${formatMoney(claim.approved_amount)}`
+                                  : claim.status === 'rejected' ? '未获赔付' : '金额待核定'}
                               </strong>
                             </div>
                             {claim.description ? (
@@ -910,6 +888,10 @@ export function ProfilePage({
                               <div>
                                 <dt>承保公司</dt>
                                 <dd>{claim.insurer ?? '—'}</dd>
+                              </div>
+                              <div>
+                                <dt>申请金额</dt>
+                                <dd>{claim.requested_amount == null ? '未记录' : formatMoney(claim.requested_amount)}</dd>
                               </div>
                               {claim.incident_at && <div>
                                 <dt>出险时间</dt>
@@ -1127,7 +1109,7 @@ export function ProfilePage({
               if (profileEntries.length === 0) return null;
               return (
                 <div className="profile-detail__block">
-                  <h4>被保险人信息</h4>
+                  <h4>{policyProfileLabel(selectedPolicy.policy_snapshot)}</h4>
                   <dl className="profile-kv">
                     {profileEntries.map((entry) => (
                       <div key={entry.key}>

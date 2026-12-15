@@ -3,6 +3,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.pricing.engine import build_schema_read
+from app.modules.pricing.exceptions import InvalidPricingParamsError
+from app.modules.pricing.terms import product_age_limits
 from app.modules.pricing.models import (
     InsurerApiAdapter,
     PremiumQuote,
@@ -44,6 +47,42 @@ class PricingRepository:
             )
             .limit(1)
         )
+
+    async def age_eligible_ids(self, products: list[Product], age: int) -> set[int]:
+        """与试算共用年龄范围，按批次读取模板。出生天数和月数留到核保核对。"""
+        eligible = set()
+        for product in products:
+            limits = product_age_limits(product)
+            if limits.minimum <= age <= limits.maximum:
+                eligible.add(product.id)
+        if not eligible:
+            return eligible
+
+        schemas = await self.session.scalars(
+            select(ProductPricingSchema)
+            .where(
+                ProductPricingSchema.product_id.in_(eligible),
+                ProductPricingSchema.scenario == "premium_by_coverage",
+                ProductPricingSchema.status == "active",
+            )
+            .order_by(ProductPricingSchema.activated_at.desc(), ProductPricingSchema.created_at.desc())
+        )
+        by_id = {p.id: p for p in products}
+        seen = set()
+        for configured in schemas.all():
+            pid = configured.product_id
+            if pid in seen:
+                continue
+            seen.add(pid)
+            try:
+                schema = build_schema_read(by_id[pid], configured)
+            except InvalidPricingParamsError:
+                eligible.discard(pid)
+                continue
+            field = next((f for f in schema.fields if f.key == "insured.age"), None)
+            if field is None or not field.min <= age <= field.max:
+                eligible.discard(pid)
+        return eligible
 
     async def list_active_rate_plans(self, product_id: int) -> list[RatePlan]:
         return list(
@@ -111,17 +150,18 @@ class PricingRepository:
         self,
         user_id: int,
         quote_id: UUID,
+        *,
+        for_update: bool = False,
     ) -> tuple[PremiumQuote, Product] | None:
-        row = (
-            await self.session.execute(
-                select(PremiumQuote, Product)
-                .join(Product, Product.id == PremiumQuote.product_id)
-                .where(
-                    PremiumQuote.id == quote_id,
-                    PremiumQuote.user_id == user_id,
-                )
-            )
-        ).first()
+        statement = (
+            select(PremiumQuote, Product)
+            .join(Product, Product.id == PremiumQuote.product_id)
+            .where(PremiumQuote.id == quote_id, PremiumQuote.user_id == user_id)
+        )
+        if for_update:
+            # 仅锁这一份报价，不阻塞其他用户试算同一产品。
+            statement = statement.with_for_update(of=PremiumQuote).execution_options(populate_existing=True)
+        row = (await self.session.execute(statement)).first()
         if row is None:
             return None
         return row[0], row[1]

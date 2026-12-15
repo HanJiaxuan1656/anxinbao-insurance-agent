@@ -65,11 +65,11 @@ export function resolvePricingFieldOptions(
 }
 
 function readProfileAge(profile: Record<string, unknown>): number | null {
-  for (const key of ['age', 'insured_age', '年龄', '被保人年龄']) {
+  for (const key of ['age', 'insured_age', '年龄', '被保人年龄', '被保险人年龄']) {
     const raw = profile[key];
     if (typeof raw === 'number' && Number.isInteger(raw)) return raw;
     if (typeof raw === 'string') {
-      const match = raw.trim().match(/^(\d{1,3})/);
+      const match = raw.trim().match(/^(\d{1,3})\s*(?:周?岁)?$/);
       if (match) return Number(match[1]);
     }
   }

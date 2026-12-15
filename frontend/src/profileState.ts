@@ -171,7 +171,7 @@ const PROFILE_FIELD_SPECS: ReadonlyArray<{
   { keys: ['father_age', '父亲年龄', '爸爸年龄'], label: '父亲年龄' },
   { keys: ['mother_age', '母亲年龄', '妈妈年龄'], label: '母亲年龄' },
   { keys: ['gender', 'sex', '性别'], label: '性别' },
-  { keys: ['occupation', 'identity', '身份', '职业'], label: '职业 / 身份' },
+  { keys: ['occupation_class', 'occupation', 'identity', '身份', '职业'], label: '职业 / 身份' },
   { keys: ['social_insurance', 'social_security', 'existing_coverage', '已有保障', '社保'], label: '社保 / 已有保障' },
   { keys: ['health_note', '健康状况'], label: '健康状况' },
   { keys: ['annual_budget', 'annual_premium_budget', 'total_annual_budget', '年预算', '年度总预算', '总预算'], label: '年缴预算' },
@@ -209,6 +209,15 @@ function formatProfileValue(key: string, raw: unknown): string | null {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return null;
+    if (key === 'gender' || key === 'sex') {
+      if (trimmed === 'male') return '男';
+      if (trimmed === 'female') return '女';
+    }
+    if (key === 'social_security' || key === 'social_insurance') {
+      if (trimmed === 'yes') return '有社保';
+      if (trimmed === 'no') return '无社保';
+    }
+    if (key === 'occupation_class' && /^\d+(?:-\d+)?$/.test(trimmed)) return `${trimmed}类`;
     if (isAgeKey(key) && /^\d+$/.test(trimmed)) {
       return `${trimmed}岁`;
     }
@@ -217,11 +226,27 @@ function formatProfileValue(key: string, raw: unknown): string | null {
   return null;
 }
 
+// 旧快照的 insured_profile 是推荐时的画像。只要存在出单资料，就不混入原画像。
+function issuedProfile(snapshot: Record<string, unknown> | null | undefined) {
+  const answers = snapshot?.quote_answers;
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return null;
+  const profile: Record<string, unknown> = {};
+  for (const key of ['age', 'gender', 'social_security', 'occupation_class']) {
+    const value = (answers as Record<string, unknown>)[`insured.${key}`];
+    if (value != null && value !== '') profile[key] = value;
+  }
+  return Object.keys(profile).length > 0 ? profile : null;
+}
+
+export function policyProfileLabel(snapshot: Record<string, unknown> | null | undefined): string {
+  return issuedProfile(snapshot) ? '投保时被保险人信息' : '历史方案画像（仅供参考）';
+}
+
 function resolveRawInsuredProfile(
   policySnapshot: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null {
   if (!policySnapshot || typeof policySnapshot !== 'object') return null;
-  const raw = policySnapshot.insured_profile;
+  const raw = issuedProfile(policySnapshot) ?? policySnapshot.insured_profile;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return raw as Record<string, unknown>;
 }

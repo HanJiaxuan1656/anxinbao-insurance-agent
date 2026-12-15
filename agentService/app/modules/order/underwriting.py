@@ -33,7 +33,9 @@ def mask_phone(raw: str) -> str:
     return cleaned
 
 
-def parse_birth_date_from_cn_id(id_no: str, *, today: date | None = None) -> date | None:
+def parse_birth_date_from_cn_id(
+    id_no: str, *, today: date | None = None, party: str = "被保人",
+) -> date | None:
     cleaned = id_no.strip()
     if not _CN_ID_18_RE.fullmatch(cleaned):
         return None
@@ -43,11 +45,11 @@ def parse_birth_date_from_cn_id(id_no: str, *, today: date | None = None) -> dat
     try:
         birth = date(year, month, day)
     except ValueError as exc:
-        raise UnderwritingRejectedError("被保人身份证出生日期格式无效，请核对后重试") from exc
+        raise UnderwritingRejectedError(f"{party}身份证出生日期格式无效，请核对后重试") from exc
 
     ref = today or datetime.now(BUSINESS_TZ).date()
     if birth > ref:
-        raise UnderwritingRejectedError("被保人身份证出生日期不能晚于当前日期")
+        raise UnderwritingRejectedError(f"{party}身份证出生日期不能晚于当前日期")
     return birth
 
 
@@ -78,10 +80,24 @@ def evaluate_underwriting(
     if not data.disclosures_accepted:
         raise UnderwritingRejectedError("请先阅读并确认客户告知及保险条款")
 
-    if guardian_required and (
-        data.insured.relation_to_holder != 'child' or data.holder.id_no == data.insured.id_no
-    ):
-        raise UnderwritingRejectedError('本产品须由父母或法定监护人为未成年人投保，请分别填写两人的证件信息')
+    today = today or datetime.now(BUSINESS_TZ).date()
+    same_id = data.holder.id_no == data.insured.id_no
+    if data.insured.relation_to_holder == "self":
+        if not same_id or data.holder.name != data.insured.name:
+            raise UnderwritingRejectedError("本人投保时，投保人与被保人的姓名和证件号必须一致")
+    elif same_id:
+        raise UnderwritingRejectedError("为他人投保时，请分别填写投保人和被保人的证件号")
+
+    holder_age = None
+    if guardian_required:
+        if data.insured.relation_to_holder != "child":
+            raise UnderwritingRejectedError("本产品须由父母或法定监护人为未成年人投保")
+        birth = parse_birth_date_from_cn_id(data.holder.id_no, today=today, party="投保人")
+        if birth is None:
+            raise UnderwritingManualReviewError("无法从证件核对监护人年龄，请转人工核保复议")
+        holder_age = calculate_age_on_date(birth, today=today)
+        if holder_age < 18:
+            raise UnderwritingRejectedError("本产品要求投保监护人年满 18 周岁")
 
     if health_required and (data.health_disclosure.has_abnormal or data.health_disclosure.abnormal_items):
         items_text = "、".join(data.health_disclosure.abnormal_items)
@@ -90,8 +106,10 @@ def evaluate_underwriting(
             f"健康告知存在异常{detail}，不支持在线直接标准承保，建议转人工核保复议。"
         )
 
-    # 统一由 18 位身份证或必填出生日期核算被保人年龄，防止非身份证件号绕过试算年龄校验
-    today = today or datetime.now(BUSINESS_TZ).date()
+    if health_required and data.health_disclosure.has_abnormal is None:
+        raise UnderwritingRejectedError("请先明确回答健康告知问题")
+
+    # 按证件或必填出生日期核算被保人年龄。
     quoted_age = quote_answers.get("insured.age")
     if type(quoted_age) is not int or not 0 <= quoted_age <= 105:
         raise InvalidOrderQuoteError("报价缺少有效的被保人年龄，请重新试算")
@@ -135,6 +153,7 @@ def evaluate_underwriting(
             "name": data.holder.name,
             "id_no_masked": holder_id_masked,
             "phone": holder_phone_masked,
+            **({"id_age": holder_age} if guardian_required else {}),
         },
         "insured": {
             "relation_to_holder": data.insured.relation_to_holder,

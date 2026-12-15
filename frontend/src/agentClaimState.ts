@@ -42,7 +42,7 @@ export function validateAgentClaimUpdate(params: {
   nextStatus: string;
   amountInput: string;
   reviewNote: string;
-  existingAmount?: string | number | null;
+  approvedAmount?: string | number | null;
 }): {
   error: string | null;
   amount?: number | null;
@@ -73,19 +73,20 @@ export function validateAgentClaimUpdate(params: {
     }
   }
 
-  const existingNum =
-    params.existingAmount !== null &&
-    params.existingAmount !== undefined &&
-    params.existingAmount !== ''
-      ? Number(params.existingAmount)
-      : null;
-
-  if (
-    (next === 'approved' || next === 'paid') &&
-    parsedAmount === null &&
-    (existingNum === null || !Number.isFinite(existingNum))
-  ) {
+  if (next === 'approved' && parsedAmount === null) {
     return { error: '审核通过或完成赔付时，请填写核定赔付金额' };
+  }
+  if (next === 'paid') {
+    const approved = params.approvedAmount;
+    if (approved == null || approved === '' || !Number.isFinite(Number(approved))) {
+      return { error: '缺少核定金额，请先重新审核' };
+    }
+    if (parsedAmount !== null && parsedAmount !== Number(approved)) {
+      return { error: '赔付金额必须与已核定金额一致，请先重新审核' };
+    }
+    parsedAmount = Number(approved);
+  } else if (next !== 'approved') {
+    parsedAmount = null;
   }
 
   const trimmedNote = params.reviewNote.trim();

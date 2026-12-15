@@ -155,6 +155,7 @@ export function buildManualUnderwritingPrefill(
 export function validateApplicationPartyForm(
   form: ApplicationPartyForm,
   quotedAge?: unknown,
+  guardianRequired = false,
 ): string | null {
   const effective = syncSelfInsuredFields(form);
 
@@ -175,6 +176,18 @@ export function validateApplicationPartyForm(
   }
 
   const trimmedInsuredId = effective.insuredIdNo.trim();
+  if (effective.relationToHolder !== 'self' &&
+      effective.holderIdNo.trim().toUpperCase() === trimmedInsuredId.toUpperCase()) {
+    return '为他人投保时，请分别填写投保人和被保人的证件号';
+  }
+  if (guardianRequired) {
+    if (effective.relationToHolder !== 'child') return '请由父母或法定监护人投保';
+    if (isStandardCnId18(effective.holderIdNo)) {
+      const holderAge = parseAgeFromIdNo(effective.holderIdNo);
+      if (holderAge === null) return '投保人身份证中的出生日期无效，请核对';
+      if (holderAge < 18) return '本产品要求投保监护人年满 18 周岁';
+    }
+  }
   let resolvedAge: number | null = null;
   if (CN_ID_18_RE.test(trimmedInsuredId)) {
     resolvedAge = parseAgeFromIdNo(trimmedInsuredId);
@@ -243,7 +256,7 @@ export function buildOrderCreatePayload(input: {
   planItemId?: string | null;
   clientRequestId?: string | null;
   disclosuresAccepted: boolean;
-  healthAbnormal: boolean;
+  healthAbnormal: boolean | null;
   abnormalItems: string[];
   healthNote: string;
   form: ApplicationPartyForm;
@@ -265,7 +278,7 @@ export function buildOrderCreatePayload(input: {
     plan_item_id: input.planItemId || undefined,
     client_request_id: input.clientRequestId || undefined,
     disclosures_accepted: input.disclosuresAccepted,
-    health_disclosure: {
+    health_disclosure: input.healthAbnormal === null ? undefined : {
       has_abnormal: input.healthAbnormal,
       abnormal_items: input.healthAbnormal ? input.abnormalItems : [],
       note: input.healthAbnormal && input.healthNote.trim() ? input.healthNote.trim() : undefined,

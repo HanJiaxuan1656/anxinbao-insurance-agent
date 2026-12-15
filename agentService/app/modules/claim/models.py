@@ -46,7 +46,8 @@ class Claim(Base):
     )
     claim_number: Mapped[str | None] = mapped_column(String(60), unique=True)
     claim_type: Mapped[str] = mapped_column(String(50), nullable=False)
-    amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    requested_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    approved_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     incident_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(
@@ -65,3 +66,8 @@ class Claim(Base):
         server_default=func.now(),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+    @property
+    def amount(self) -> Decimal | None:
+        """旧版只读展示字段，不能用作审核或赔付依据。"""
+        return self.approved_amount if self.status in ("approved", "paid") else self.requested_amount

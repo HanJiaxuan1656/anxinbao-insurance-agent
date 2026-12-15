@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from app.common.pagination import paginate_scalars
 from app.common.schemas import PaginationParams
+from app.modules.pricing.repository import PricingRepository
 from app.modules.product.models import Product
 
 
@@ -48,6 +49,7 @@ class ProductRepository:
             category: str,
             premium_min: Decimal | None,
             limit: int,
+            insured_age: int | None = None,
     ) -> list[Product]:
         conditions = [
             Product.status == "active",
@@ -56,13 +58,11 @@ class ProductRepository:
         if premium_min is not None:
             conditions.append(Product.min_premium < premium_min)
 
-        products = await self.session.scalars(
-            select(Product)
-            .where(*conditions)
-            .order_by(
-                Product.min_premium.asc().nullslast(),
-                Product.id.asc(),
-            )
-            .limit(limit)
+        statement = select(Product).where(*conditions).order_by(
+            Product.min_premium.asc().nullslast(), Product.id.asc(),
         )
-        return products.all()
+        if insured_age is None:
+            return list((await self.session.scalars(statement.limit(limit))).all())
+        products = list((await self.session.scalars(statement)).all())
+        eligible = await PricingRepository(self.session).age_eligible_ids(products, insured_age)
+        return [p for p in products if p.id in eligible][:limit]

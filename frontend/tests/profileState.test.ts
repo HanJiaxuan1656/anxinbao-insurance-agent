@@ -12,6 +12,7 @@ import {
   orderStatusColor,
   orderStatusLabel,
   parseProfileTab,
+  policyProfileLabel,
   policyStatusColor,
   policyStatusLabel,
   validateClaimDraft,
@@ -92,6 +93,35 @@ test('validateClaimDraft 校验保单、金额格式与情况说明长度', () =
   });
   assert.equal(noAmount.error, null);
   assert.equal(noAmount.amount, null);
+});
+
+test('历史保单资料单独标注来源，避免与出单时资料混淆', () => {
+  const profile = { insured_profile: { age: 30 } };
+  assert.equal(policyProfileLabel(profile), '历史方案画像（仅供参考）');
+  assert.equal(policyProfileLabel({ ...profile, quote_answers: {} }), '历史方案画像（仅供参考）');
+  assert.equal(policyProfileLabel({ ...profile, quote_answers: { 'insured.age': 0 } }), '投保时被保险人信息');
+});
+
+test('保单展示以实际试算为准，不混用原方案中的年龄、社保和职业', () => {
+  const previous = { 年龄: '30岁', gender: 'male', 社保: '有', occupation: '旧职业' };
+  const snapshot = {
+    insured_profile: previous,
+    quote_answers: { 'insured.age': 40, 'insured.social_security': 'no', 'insured.gender': 'female' },
+  };
+  assert.equal(formatInsuredProfileSummary(snapshot), '年龄：40岁 · 性别：女 · 社保 / 已有保障：无社保');
+  assert.deepEqual(extractInsuredProfileEntries(snapshot).map(({ value }) => value), ['40岁', '女', '无社保']);
+  assert.equal(snapshot.insured_profile.年龄, '30岁');
+});
+
+test('直投可展示零岁和职业类别，只有部分报价时不补入旧画像', () => {
+  const snapshot = { quote_answers: {
+    'insured.age': 0, 'insured.occupation_class': '1-4', 'insured.social_security': 'yes',
+  } };
+  assert.equal(formatInsuredProfileSummary(snapshot), '年龄：0岁 · 职业 / 身份：1-4类 · 社保 / 已有保障：有社保');
+  assert.equal(formatInsuredProfileSummary({ insured_profile: { age: 28 }, quote_answers: {
+    'insured.gender': 'male',
+  } }), '性别：男');
+  assert.equal(formatInsuredProfileSummary({ insured_profile: { social_security: 'no' } }), '社保 / 已有保障：无社保');
 });
 
 test('extractInsuredProfileEntries 与 formatInsuredProfileSummary 兼容中英文方案画像', () => {

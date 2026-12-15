@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.policy.coverage import as_utc
 
@@ -53,7 +53,9 @@ class AgentClaimRead(BaseModel):
     insurer: str | None = None
     claim_number: str | None = None
     claim_type: str
-    amount: Decimal | None = None
+    requested_amount: Decimal | None = None
+    approved_amount: Decimal | None = None
+    amount: Decimal | None = None  # 兼容旧版列表
     incident_at: datetime | None = None
     description: str | None = None
     status: str
@@ -83,6 +85,8 @@ class AgentClaimRead(BaseModel):
             insurer=product.insurer if product else None,
             claim_number=claim.claim_number,
             claim_type=claim.claim_type,
+            requested_amount=claim.requested_amount,
+            approved_amount=claim.approved_amount,
             amount=claim.amount,
             incident_at=as_utc(claim.incident_at) if claim.incident_at else None,
             description=claim.description,
@@ -101,12 +105,13 @@ class AgentClaimUpdate(BaseModel):
     expected_updated_at: datetime | None = Field(
         default=None, description="打开审核表单时案件的 updated_at，防止旧表单覆盖新审核"
     )
-    amount: Decimal | None = Field(
-        default=None, ge=Decimal("0"), max_digits=14, decimal_places=2
+    approved_amount: Decimal | None = Field(
+        default=None, ge=Decimal("0"), max_digits=14, decimal_places=2,
+        validation_alias=AliasChoices("approved_amount", "amount"),
     )
     review_note: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("amount", mode="before")
+    @field_validator("approved_amount", mode="before")
     @classmethod
     def normalize_amount(cls, value: Any) -> Any:
         if value is None:

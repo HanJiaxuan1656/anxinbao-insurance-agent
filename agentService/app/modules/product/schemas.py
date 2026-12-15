@@ -9,6 +9,7 @@ from app.common.schemas import BaseSchema
 ProductCategory = Literal["medical", "critical_illness", "life", "accident"]
 CandidateCategories = Annotated[list[ProductCategory], Field(min_length=1)]
 CandidateLimit = Annotated[int, Field(ge=1, le=100)]
+InsuredAge = Annotated[int, Field(ge=0, le=105)]
 PremiumThreshold = Annotated[
     Decimal, Field(ge=0, max_digits=14, decimal_places=2)
 ]
@@ -20,6 +21,7 @@ class CandidateProductQuery(BaseModel):
     categories: CandidateCategories
     premium_min: PremiumThreshold | None = None
     limit_per_category: CandidateLimit = 5
+    insured_age: InsuredAge | None = None
 
 
 class ProductResponse(BaseSchema):

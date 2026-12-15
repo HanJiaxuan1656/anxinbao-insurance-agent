@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 CLAIM_EDITABLE_FIELDS: tuple[str, ...] = (
     "policy_id",
@@ -35,7 +35,8 @@ class ClaimCreate(BaseModel):
     policy_id: UUID
     incident_at: AwareDatetime | None = Field(default=None, description="出险时间，含时区。已到期保单补报时必填")
     amount: Decimal | None = Field(
-        default=None, ge=Decimal("0"), max_digits=14, decimal_places=2
+        default=None, ge=Decimal("0"), max_digits=14, decimal_places=2,
+        validation_alias=AliasChoices("amount", "requested_amount"),
     )
     description: str = Field(min_length=2, max_length=1000)
 
@@ -106,7 +107,9 @@ class ClaimRead(BaseModel):
     insurer: str | None = None
     claim_number: str | None = None
     claim_type: str
-    amount: Decimal | None = None
+    requested_amount: Decimal | None = None
+    approved_amount: Decimal | None = None
+    amount: Decimal | None = None  # 兼容旧版列表
     incident_at: datetime | None = None
     description: str | None = None
     status: str

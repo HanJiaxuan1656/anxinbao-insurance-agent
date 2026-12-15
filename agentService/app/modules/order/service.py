@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, PaginationParams
@@ -21,6 +22,7 @@ from app.modules.order.underwriting import (
 )
 from app.modules.policy.models import Policy
 from app.modules.policy.repository import PolicyRepository
+from app.modules.policy.snapshot import issued_profile
 from app.modules.pricing.engine import build_schema_read, validate_and_normalize_answers
 from app.modules.pricing.exceptions import InvalidPricingParamsError
 from app.modules.pricing.models import PremiumQuote
@@ -32,6 +34,9 @@ from .issuance import original_answers, verify_application
 from .plan_refs import OrderPlanRefs
 from .repository import OrderRepository
 from .schemas import OrderCreate, OrderPaymentResult, OrderRead
+
+
+_QUOTE_RESERVED = "该报价已有订单，请在“我的订单”中查看。重新投保请先取消待支付订单或重新试算"
 
 
 class OrderNotFoundError(ApplicationError):
@@ -104,8 +109,19 @@ class OrderService:
             raise InvalidOrderQuoteError("报价参数与当前产品不一致，请重新试算")
 
     async def create_order(self, user_id: int, data: OrderCreate) -> OrderRead:
-        async with self._transaction():
-            return await self._create_order(user_id, data)
+        try:
+            async with self._transaction():
+                return await self._create_order(user_id, data)
+        except IntegrityError as exc:
+            # 兼容未锁报价的旧写入端。事务已回滚，只转换 V21 报价索引的冲突。
+            # psycopg 将约束名放在 diag 中，asyncpg 在原始驱动异常上提供它。
+            original = exc.orig
+            constraint = getattr(getattr(original, "diag", None), "constraint_name", None)
+            if constraint is None:
+                constraint = getattr(original.__cause__, "constraint_name", None)
+            if constraint != "uk_orders_active_quote":
+                raise
+            raise OrderConflictError(_QUOTE_RESERVED) from exc
 
     async def _create_order(self, user_id: int, data: OrderCreate) -> OrderRead:
         idempotency_key = (
@@ -130,11 +146,17 @@ class OrderService:
             existing.idempotency_key = None
             await self.session.flush()
 
-        now = datetime.now(timezone.utc)
-        found_quote = await self.pricing_repository.find_owned_quote(user_id, data.quote_id)
+        # 同一报价的不同请求编号也必须串行。锁后用新语句看到等待期间提交的订单。
+        found_quote = await self.pricing_repository.find_owned_quote(user_id, data.quote_id, for_update=True)
         if found_quote is None:
             raise InvalidOrderQuoteError("试算报价单不存在或不属于当前用户，请重新试算")
+        reserved = await self.repository.find_other_checkout(user_id, data.quote_id)
+        if reserved is not None:
+            if reserved.idempotency_key == idempotency_key:
+                return self._replay_order(reserved, user_id, fingerprint)
+            raise OrderConflictError(_QUOTE_RESERVED)
 
+        now = datetime.now(timezone.utc)
         quote, product = found_quote
         if product.status != "active":
             raise InvalidOrderQuoteError("对应保险产品已下架，暂无法投保")
@@ -171,6 +193,7 @@ class OrderService:
             "pricing_mode": quote.pricing_mode,
             "disclosures_accepted": True,
             "health_disclosure_required": terms.health_required,
+            "health_abnormal": data.health_disclosure.has_abnormal if terms.health_required else None,
         }
         if linked is not None:
             if linked.item.product_id != product.id:
@@ -255,6 +278,9 @@ class OrderService:
 
         if len(order.quote_ids) != 1 or first_item.get("quote_id") != str(order.quote_ids[0]):
             raise InvalidOrderQuoteError("订单缺少匹配的试算报价，请取消订单后重新试算")
+        # 旧库可能已有多笔直投订单。既有保单仍可重放，重复待支付单只允许取消。
+        if await self.repository.find_other_checkout(user_id, order.quote_ids[0], exclude_order_id=order.id):
+            raise OrderConflictError("该报价关联多笔订单，请在“我的订单”中核对并取消多余的待支付订单")
         # 报价有效期在下单时校验。续付核对原报价和核保快照，不按当前价格重算。
         quoted = await self.pricing_repository.find_owned_quote(user_id, order.quote_ids[0])
         if quoted is None:
@@ -267,8 +293,14 @@ class OrderService:
 
         quote_answers = original_answers(quote, product)
         application = verify_application(snapshot, first_item, quote, quote_answers)
-        if product_terms(product).guardian_required and application.insured.relation_to_holder != 'child':
-            raise InvalidOrderQuoteError('该订单缺少监护人投保信息，请取消后重新投保')
+        terms = product_terms(product)
+        if terms.health_required and application.health_abnormal is not False:
+            raise InvalidOrderQuoteError("该订单缺少有效的健康告知，请取消后重新投保")
+        if terms.guardian_required and (
+            application.insured.relation_to_holder != "child"
+            or application.holder.id_age is None or application.holder.id_age < 18
+        ):
+            raise InvalidOrderQuoteError("该订单缺少有效的成年监护人信息，请取消后重新投保")
         await self._validate_quote_terms(product, quote, quote_answers)
         expires_at = compute_policy_expiry(now, quote_answers)
 
@@ -295,6 +327,7 @@ class OrderService:
             "quote_answers": quote_answers,
             "pricing_mode": quote.pricing_mode,
             "insured_relation": application.insured.relation_to_holder,
+            "insured_profile": issued_profile(quote_answers),
         }
         if plan_uuid is not None and item_uuid is not None:
             policy_snapshot.update(
@@ -303,7 +336,7 @@ class OrderService:
                     "plan_item_id": str(item_uuid),
                     "plan_name": snapshot.get("plan_name"),
                     "recommendation_reason": snapshot.get("recommendation_reason"),
-                    "insured_profile": snapshot.get("insured_profile") or {},
+                    "recommendation_profile": snapshot.get("insured_profile") or {},
                 }
             )
 

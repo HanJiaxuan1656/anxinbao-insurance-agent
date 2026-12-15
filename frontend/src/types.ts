@@ -296,6 +296,8 @@ export interface OrderRecord {
 export type ClaimStatus = 'submitted' | 'reviewing' | 'approved' | 'rejected' | 'paid';
 
 export interface ClaimRecord {
+  requested_amount: string | number | null;
+  approved_amount: string | number | null;
   incident_at?: string | null;
   id: string;
   policy_id: string | null;
@@ -322,6 +324,8 @@ export interface ClaimCreatePayload {
 }
 
 export interface AgentClaim {
+  requested_amount: string | number | null;
+  approved_amount: string | number | null;
   incident_at?: string | null;
   id: string;
   user_id: number;
@@ -346,7 +350,7 @@ export interface AgentClaim {
 export interface AgentClaimUpdatePayload {
   status: ClaimStatus;
   expected_updated_at: string;
-  amount?: number | null;
+  approved_amount?: number | null;
   review_note?: string | null;
 }
 
@@ -470,7 +474,7 @@ export interface OrderCreatePayload {
   plan_item_id?: string | null;
   client_request_id?: string | null;
   disclosures_accepted: boolean;
-  health_disclosure: HealthDisclosurePayload;
+  health_disclosure?: HealthDisclosurePayload;
   holder: ApplicantPartyPayload;
   insured: InsuredPartyPayload;
   beneficiary: BeneficiaryPayload;

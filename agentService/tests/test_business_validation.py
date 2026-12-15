@@ -112,6 +112,8 @@ class ProductHttpTests(unittest.TestCase):
             {"limit_per_category": -1},
             {"limit_per_category": 0},
             {"limit_per_category": 101},
+            {"insured_age": -1},
+            {"insured_age": 106},
             {"premium_min": "-1"},
             {"premium_min": "1.005"},
             {"categories": "unknown"},
@@ -358,8 +360,9 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         ):
             candidates = await query_candidate_products.ainvoke({
                 "type": "tool_call", "name": query_candidate_products.name, "id": "cand",
-                "args": {"categories": ["medical"]},
+                "args": {"categories": ["medical"], "insured_age": 75},
             })
+            self.assertEqual(product_service.list_candidates.await_args.kwargs["insured_age"], 75)
             plans = await find_insurance_plan.ainvoke({
                 "type": "tool_call", "name": find_insurance_plan.name, "id": "find",
                 "args": {"runtime": runtime},

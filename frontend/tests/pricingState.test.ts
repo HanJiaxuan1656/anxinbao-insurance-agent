@@ -231,3 +231,10 @@ test('保障期限变更联动缴费期限，年龄预填后不允许缴费超�
   const older = buildInitialPricingAnswers(schema, {age: 55}).answers;
   assert.equal(older['coverage.payment_period'], '10y');
 });
+
+test('方案年龄预填识别被保险人周岁，不把月龄或年龄段当成周岁', () => {
+  const age = (profile: Record<string, unknown>) => buildInitialPricingAnswers(SAMPLE_SCHEMA, profile).answers['insured.age'];
+  assert.equal(age({ 被保险人年龄: '8 周岁' }), 8);
+  assert.equal(age({ age: '8个月' }), SAMPLE_SCHEMA.default_answers['insured.age']);
+  assert.equal(age({ 年龄: '8-10岁' }), SAMPLE_SCHEMA.default_answers['insured.age']);
+});

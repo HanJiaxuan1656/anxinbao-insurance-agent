@@ -220,7 +220,7 @@ async def confirm_claim_node(
         }
 
     amount_text = (
-        f"¥{created.amount:,.2f}" if created.amount is not None else "待核定"
+        f"¥{created.requested_amount:,.2f}" if created.requested_amount is not None else "未填写"
     )
     lines = [
         f"已为您提交理赔申请，案件号：`{created.claim_number or created.id}`",

@@ -62,6 +62,12 @@ class ClaimAmountRequiredError(ApplicationError):
     message = "审核通过或完成赔付时必须明确理赔核定金额"
 
 
+class ClaimAmountMismatchError(ApplicationError):
+    status_code = 422
+    code = "CLAIM_AMOUNT_MISMATCH"
+    message = "赔付金额必须与已核定金额一致，请先重新审核"
+
+
 class ClaimService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -218,9 +224,18 @@ class ClaimService:
                 f"当前状态「{current_label}」不允许变更为「{target_label}」"
             )
 
-        next_amount = data.amount if data.amount is not None else claim.amount
-        if data.status in ("approved", "paid") and next_amount is None:
-            raise ClaimAmountRequiredError
+        # 申请金额只作展示。退回重审时撤销旧核定，下一次通过必须重新核定。
+        approved_amount = None
+        if data.status == "approved":
+            if data.approved_amount is None:
+                raise ClaimAmountRequiredError
+            approved_amount = data.approved_amount
+        elif data.status == "paid":
+            approved_amount = claim.approved_amount
+            if approved_amount is None:
+                raise ClaimAmountRequiredError
+            if data.approved_amount is not None and data.approved_amount != approved_amount:
+                raise ClaimAmountMismatchError
 
         # 即使同一时刻连续审核、状态未变，也必须推进版本时间。
         previous = claim.updated_at
@@ -228,7 +243,7 @@ class ClaimService:
             previous = previous.replace(tzinfo=timezone.utc)
         now = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
         try:
-            updated = await self.repository.update_review_if_current(claim, data, now)
+            updated = await self.repository.update_review_if_current(claim, data, now, approved_amount)
             if updated is None:
                 raise ClaimReviewConflictError
             result = AgentClaimRead.from_parts(updated, policy, product, user)

@@ -13,6 +13,7 @@ from app.modules.product.models import Product
 from .coverage import current_status
 from .models import Policy
 from .schemas import PolicyRead
+from .snapshot import readable_snapshot
 
 
 class PolicyRepository:
@@ -42,7 +43,7 @@ class PolicyRepository:
             premium_amount=policy.premium_amount,
             payment_frequency=policy.payment_frequency,
             beneficiary=policy.beneficiary,
-            policy_snapshot=policy.policy_snapshot,
+            policy_snapshot=readable_snapshot(policy.policy_snapshot),
             coverage_snapshot=policy.coverage_snapshot,
             paid_at=policy.paid_at,
             issued_at=policy.issued_at,

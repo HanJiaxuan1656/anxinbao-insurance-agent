@@ -1002,6 +1002,116 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 422, result.text)
         self.assertEqual(self.client.get('/api/v1/orders').json(), [])
 
+    def test_same_quote_cannot_issue_twice_with_different_request_ids(self):
+        quote = self._create_quote()
+        first = self._checkout_payload(quote["id"], client_request_id="web-original")
+        order = self._create_order(first)
+        for paid in (False, True):
+            if paid:
+                url = f"/api/v1/orders/{order['id']}/pay"
+                policy = self.client.post(url).json()["policy"]
+                self.assertEqual(self.client.post(url).json()["policy"]["id"], policy["id"])
+            self.assertEqual(self._create_order(first)["id"], order["id"])
+            for key in ("mobile-retry", None):
+                response = self.client.post("/api/v1/orders", json={**first, "client_request_id": key})
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["code"], "ORDER_CONFLICT")
+        self.assertEqual(len(self.client.get("/api/v1/orders").json()), 1)
+        self.assertEqual(len(self.client.get("/api/v1/policies").json()), 1)
+
+    def test_quote_index_conflict_returns_409_without_hiding_unrelated_database_errors(self):
+        from types import SimpleNamespace
+        from sqlalchemy.exc import IntegrityError
+        from app.modules.order.exceptions import OrderConflictError
+
+        data = OrderCreate.model_validate(self._plan_payload())
+        service = OrderService(self.facade)
+        for index_name, expected in (("uk_orders_active_quote", OrderConflictError),
+                                     ("orders_order_number_key", IntegrityError)):
+            error = Exception("duplicate key")
+            error.diag = SimpleNamespace(constraint_name=index_name)
+            with self.subTest(index_name=index_name), patch.object(
+                service.repository, "insert_order_if_absent", side_effect=IntegrityError(None, None, error),
+            ):
+                with self.assertRaises(expected):
+                    asyncio.run(service.create_order(self.owner, data))
+                self.assertFalse(self.db_session.in_transaction())
+        self._assert_plan("uninsured", "uninsured")
+
+    def test_quote_reservation_is_shared_by_direct_and_plan_checkout_until_cancelled(self):
+        plan = self._plan_payload(client_request_id="plan-first")
+        direct = self._checkout_payload(plan["quote_id"])
+        original = self._create_order(direct)
+        self.assertEqual(self.client.post("/api/v1/orders", json=plan).status_code, 409)
+        self._assert_plan("uninsured", "uninsured")
+        self.assertEqual(self.client.post(f"/api/v1/orders/{original['id']}/cancel").status_code, 200)
+        linked = self._create_order(plan)
+        self.assertNotEqual(linked["id"], original["id"])
+        self.assertEqual(self.client.post("/api/v1/orders", json=direct).status_code, 409)
+        self._assert_plan("applying", "applying")
+
+    def test_legacy_duplicate_direct_orders_must_be_resolved_before_payment(self):
+        data = self._checkout_payload(self._create_quote()["id"], client_request_id="first-order")
+        order = self._create_order(data)
+        pay_url = f"/api/v1/orders/{order['id']}/pay"
+        def legacy_copy():
+            duplicate = uuid4()
+            self.db_session.execute(text("""
+                INSERT INTO orders (id, user_id, order_number, items, quote_ids, total_premium,
+                                    recommendation_snapshot, status)
+                SELECT :new, user_id, :number, items, quote_ids, total_premium,
+                       recommendation_snapshot, 'pending_payment' FROM orders WHERE id=:original
+            """), {"new": duplicate.hex, "number": str(duplicate), "original": UUID(order["id"]).hex})
+            self.db_session.commit()
+            return f"/api/v1/orders/{duplicate}"
+
+        duplicate = legacy_copy()
+        self.assertEqual(self.client.post(pay_url).status_code, 409)
+        self.assertEqual(self.client.post(duplicate + "/pay").status_code, 409)
+        self.assertEqual(self.client.post(duplicate + "/cancel").status_code, 200)
+        paid = self.client.post(pay_url).json()["policy"]
+        leftover = legacy_copy()
+        self.assertEqual(self.client.post(leftover + "/pay").status_code, 409)
+        self.assertEqual(self.client.post(pay_url).json()["policy"]["id"], paid["id"])
+        self.assertEqual(self.client.post(leftover + "/cancel").status_code, 200)
+        self.assertEqual(len(self.client.get("/api/v1/policies").json()), 1)
+
+    def test_policy_profile_uses_issued_answers_and_preserves_plan_separately(self):
+        original = {"age": 30, "gender": "male", "年龄": "30岁", "social_security": "yes"}
+        self.db_session.execute(text("UPDATE insurance_plans SET insured_profile=:profile"),
+                                {"profile": json.dumps(original)})
+        self.db_session.commit()
+        quote = self._create_quote(13, age=40)
+        order = self._create_order(self._checkout_payload(
+            quote["id"], 40, plan_id=str(self.plan_id), plan_item_id=str(self.item_id)))
+        url = f"/api/v1/orders/{order['id']}/pay"
+        policy = self.client.post(url).json()["policy"]
+        expected = {"age": 40, "gender": "female"}
+        snapshot = policy["policy_snapshot"]
+        self.assertEqual(snapshot["insured_profile"], expected)
+        self.assertEqual(snapshot["recommendation_profile"], original)
+        self.assertEqual(self.client.get(f"/api/v1/insurance-plans/{self.plan_id}").json()["insured_profile"], original)
+        # 历史快照只有原画像和报价，读取时同样以实际报价为准，数据库原值不变。
+        legacy = {**snapshot, "insured_profile": original}
+        legacy.pop("recommendation_profile")
+        self.db_session.execute(text("UPDATE policies SET policy_snapshot=:legacy"), {"legacy": json.dumps(legacy)})
+        self.db_session.commit()
+        self.db_session.expire_all()
+        for result in (self.client.get("/api/v1/policies").json()[0],
+                       self.client.get("/api/v1/policies/page").json()["items"][0],
+                       self.client.get(f"/api/v1/policies/{policy['id']}").json(),
+                       self.client.post(url).json()["policy"]):
+            self.assertEqual(result["policy_snapshot"]["insured_profile"], expected)
+            self.assertEqual(result["policy_snapshot"]["recommendation_profile"], original)
+        self.assertEqual(json.loads(self.db_session.scalar(text("SELECT policy_snapshot FROM policies"))), legacy)
+
+    def test_direct_policy_includes_actual_social_security_even_without_a_plan(self):
+        quote = self._create_quote(16, age=40, extra_answers={"insured.social_security": "no"})
+        order = self._create_order(self._checkout_payload(quote["id"], age=40))
+        paid = self.client.post(f"/api/v1/orders/{order['id']}/pay").json()["policy"]
+        self.assertEqual(paid["policy_snapshot"].get("insured_profile"), {"age": 40, "social_security": "no"})
+        self.assertNotIn("recommendation_profile", paid["policy_snapshot"])
+
     def test_replaying_a_plan_checkout_after_expiry_returns_only_the_accepted_order(self):
         payload = self._plan_payload(client_request_id="accepted-plan-order")
         order = self._create_order(payload)
@@ -1132,9 +1242,10 @@ class OrderCheckoutApiTests(unittest.TestCase):
             "/api/v1/orders",
             json=self._checkout_payload(quote["id"], age=30, client_request_id="req-refresh-pay"),
         ).json()
+        other_quote = self._create_quote(product_id=16, age=30)
         order_to_cancel = self.client.post(
             "/api/v1/orders",
-            json=self._checkout_payload(quote["id"], age=30, client_request_id="req-refresh-cancel"),
+            json=self._checkout_payload(other_quote["id"], age=30, client_request_id="req-refresh-cancel"),
         ).json()
 
         original_flush = self.facade.flush

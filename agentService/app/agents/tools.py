@@ -36,7 +36,7 @@ from app.modules.pricing.exceptions import (
 )
 from app.modules.pricing.schemas import QuoteCreate
 from app.modules.pricing.service import PricingService
-from app.modules.product.schemas import CandidateCategories, CandidateLimit, PremiumThreshold
+from app.modules.product.schemas import CandidateCategories, CandidateLimit, InsuredAge, PremiumThreshold
 
 ClauseTopK = Annotated[int, Field(ge=1, le=10)]
 PositiveProductId = Annotated[int, Field(gt=0)]
@@ -151,7 +151,8 @@ def emit_additional_info(data: dict[str, Any]) -> None:
 async def query_candidate_products(
     categories: CandidateCategories,
     premium_min: PremiumThreshold | None = None,
-    limit_per_category: CandidateLimit = 5
+    limit_per_category: CandidateLimit = 5,
+    insured_age: InsuredAge | None = None,
 ):
     """
     根据险种和保费条件查询可用于推荐的候选保险产品。当用户咨询具体保险产品或需要保险产品推荐时使用。
@@ -160,6 +161,7 @@ async def query_candidate_products(
         categories: 产品分类列表，可选值为 medical、critical_illness、life、accident。
         premium_min: 最低保费上限，可选参数，只返回最低保费小于该值的产品。
         limit_per_category: 每个险种最多返回的产品数量，范围1至100，可选参数，默认5。
+        insured_age: 被保人实际周岁（0 到 105），已知时必须传入，先筛选投保年龄再按价格取候选。
     """
 
     async with AsyncSessionFactory() as session:
@@ -169,7 +171,8 @@ async def query_candidate_products(
         products: list[Product] = await service.list_candidates(
             categories,
             premium_min,
-            limit_per_category
+            limit_per_category,
+            insured_age=insured_age,
         )
         # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
         return jsonable_encoder(products)

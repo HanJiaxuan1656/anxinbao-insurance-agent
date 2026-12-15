@@ -70,6 +70,19 @@ class OrderRepository:
             .execution_options(populate_existing=True)
         )
 
+    async def find_other_checkout(
+        self, user_id: int, quote_id: UUID, *, exclude_order_id: UUID | None = None,
+    ) -> Order | None:
+        """直投和方案共用单产品报价，已成交订单继续占用，取消后释放。"""
+        statement = select(Order).where(
+            Order.user_id == user_id,
+            Order.status != "cancelled",
+            Order.quote_ids == [quote_id],
+        )
+        if exclude_order_id is not None:
+            statement = statement.where(Order.id != exclude_order_id)
+        return await self.session.scalar(statement.limit(1).execution_options(populate_existing=True))
+
     async def lock_plan_item(
         self, user_id: int, plan_id: UUID, item_id: UUID
     ) -> LockedPlanItem | None:

@@ -1,5 +1,6 @@
 """Use the real deployment catalogue, plans and adapters in the offline checkout API."""
 
+import asyncio
 import json
 import re
 import unittest
@@ -7,6 +8,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import text
+
+from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
+from app.modules.insurance_plan.schemas import InsurancePlanCreate
+from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.product.service import ProductService
 
 import test_order_checkout_api as checkout
 
@@ -105,6 +111,44 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(*amounts)
         self.quote(20, {'insured.age': 40, 'coverage.coverage_period': 'to_70', 'coverage.payment_period': '30y'})
 
+    def test_recommendation_filters_age_before_limit_and_honours_template(self):
+        service = ProductService(self.app.facade)
+
+        def candidates(category, age, limit=5):
+            rows = asyncio.run(service.list_candidates([category], None, limit, insured_age=age))
+            return [row.id for row in rows]
+
+        self.assertEqual(candidates("medical", 75), [29, 33])
+        self.assertEqual(candidates("medical", 75, 1), [29])
+        self.assertEqual(candidates("critical_illness", 65), [45])
+        self.assertIn(14, candidates("critical_illness", 0))
+        self.assertNotIn(14, candidates("critical_illness", 18))
+        self.assertEqual(candidates("life", 75), [])
+        self.assertIn(2, candidates("critical_illness", 30))
+        self.app.db_session.execute(text("""UPDATE product_pricing_schemas SET schema_json =
+            json_set(schema_json, '$.fields[1].max', 28) WHERE product_id = 2"""))
+        self.app.db_session.commit()
+        self.assertNotIn(2, candidates("critical_illness", 30))
+        self.assertIn(2, candidates("critical_illness", 28))
+        self.assertIn(2, candidates("critical_illness", None))
+
+    def test_age_mismatch_prevents_confirmation_and_save(self):
+        service = InsurancePlanService(self.app.facade)
+        product = self.schema(14)
+        for profile in ({"age": 35}, {"被保人年龄": "18 周岁"}, {"年龄": "35岁"}, {"insured_age": 19}):
+            with self.subTest(profile=profile):
+                plan = InsurancePlanCreate(plan_name="个人方案", insured_profile=profile, items=[{
+                    "product_id": 14, "product_name": product["product_name"], "category": product["category"],
+                }])
+                with self.assertRaisesRegex(InvalidPlanProductsError, "年龄"):
+                    asyncio.run(service.validate_plan_products(plan))
+                with self.assertRaisesRegex(InvalidPlanProductsError, "年龄"):
+                    asyncio.run(service.create_plan(self.app.owner, plan))
+        with self.assertRaisesRegex(InvalidPlanProductsError, "年龄"):
+            asyncio.run(service.validate_plan_products(plan.model_copy(update={"insured_profile": {"年龄": 3, "age": 35}})))
+        for profile in ({"age": 0}, {"年龄": "17周岁"}, {}, {"年龄": "学龄前"}, {"age": "28天"}):
+            asyncio.run(service.validate_plan_products(plan.model_copy(update={"insured_profile": profile})))
+
     def test_deployed_rate_plans_are_reachable(self):
         for pid, changes, total in [
             (2, {'insured.age': 30, 'insured.gender': 'female', 'coverage.coverage_amount': 500000}, '3900.00'),
@@ -138,6 +182,68 @@ class CatalogueTests(unittest.TestCase):
                 payload = self.app._checkout_payload(q['id'], q['answers']['insured.age'], health_disclosure={'has_abnormal': True})
                 response = self.client.post('/api/v1/orders', json=payload)
                 self.assertEqual(response.status_code, 422 if pid == 20 else 201, response.text)
+
+    def test_health_answer_must_be_explicit_unless_product_exempts_it(self):
+        q = self.quote(20)
+        for answer in (None, {}, {"has_abnormal": None}, {"has_abnormal": "false"}):
+            with self.subTest(answer=answer):
+                payload = self.app._checkout_payload(q["id"])
+                if answer is None:
+                    del payload["health_disclosure"]
+                else:
+                    payload["health_disclosure"] = answer
+                response = self.client.post("/api/v1/orders", json=payload)
+                self.assertEqual(response.status_code, 422, response.text[:150])
+        exempt = self.quote(25)
+        payload = self.app._checkout_payload(exempt["id"], exempt["answers"]["insured.age"])
+        del payload["health_disclosure"]
+        order = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(order.status_code, 201, order.text[:150])
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order.json()['id']}/pay").status_code, 200)
+
+    def test_missing_explicit_answer_blocks_issuance_but_allows_cancellation(self):
+        q = self.quote(20)
+        order = self.client.post("/api/v1/orders", json=self.app._checkout_payload(q["id"])).json()
+        self.assertIs(order["recommendation_snapshot"].get("health_abnormal"), False)
+        self.app.db_session.execute(text("""UPDATE orders SET recommendation_snapshot =
+            json_remove(recommendation_snapshot, '$.health_abnormal')"""))
+        self.app.db_session.commit()
+        self.app.db_session.expire_all()
+        self.app._assert_rejected_payment(order)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+
+    def test_holder_and_insured_must_match_the_declared_relationship(self):
+        q = self.quote(13)
+        for field, value in (("id_no", "DOCUMENT123"), ("name", "另一人")):
+            with self.subTest(field=field):
+                payload = self.app._checkout_payload(q["id"])
+                payload["holder"][field] = value
+                self.assertEqual(self.client.post("/api/v1/orders", json=payload).status_code, 422)
+        payload = self.app._checkout_payload(q["id"])
+        payload["insured"]["relation_to_holder"] = "spouse"
+        self.assertEqual(self.client.post("/api/v1/orders", json=payload).status_code, 422)
+
+    def test_guardian_must_be_an_adult_and_provide_age_evidence(self):
+        q = self.quote(14, {"insured.age": 12, "coverage.payment_period": "10y"})
+        for age in (9, 17, None, 18):
+            with self.subTest(age=age):
+                payload = self.app._checkout_payload(q["id"], 12)
+                payload["insured"]["relation_to_holder"] = "child"
+                payload["holder"] = self.app._checkout_payload(q["id"], age or 30)["holder"]
+                if age is None:
+                    payload["holder"]["id_no"] = "PASS123456"
+                response = self.client.post("/api/v1/orders", json=payload)
+                self.assertEqual(response.status_code, 201 if age == 18 else 422, response.text[:150])
+                if age is None:
+                    self.assertEqual(response.json()["code"], "UNDERWRITING_MANUAL_REVIEW_REQUIRED")
+                if age == 18:
+                    order = response.json()
+                    self.assertEqual(order["recommendation_snapshot"]["holder"]["id_age"], 18)
+                    self.app.db_session.execute(text("""UPDATE orders SET recommendation_snapshot =
+                        json_set(recommendation_snapshot, '$.holder.id_age', 17)"""))
+                    self.app.db_session.commit()
+                    self.app.db_session.expire_all()
+                    self.app._assert_rejected_payment(order)
 
     def test_legacy_out_of_bounds_quote_and_pending_order_cannot_issue(self):
         for pending in (False, True):

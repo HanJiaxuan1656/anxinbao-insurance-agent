@@ -47,6 +47,8 @@ import {
   updateAgentTicket,
 } from './api';
 import { formatCategoryLabel } from './categoryLabels';
+import { loadValidPage } from './paginationState';
+import { createEditorScope } from './workbenchState';
 import { claimStatusColor, claimStatusLabel, formatMoney } from './profileState';
 import type {
   AgentClaim,
@@ -123,6 +125,8 @@ export function AgentTicketPage({
   const [claimFormError, setClaimFormError] = useState<string | null>(null);
   const [submittingClaim, setSubmittingClaim] = useState(false);
 
+  const [ticketEditor] = useState(createEditorScope);
+  const [claimEditor] = useState(createEditorScope);
   const ticketAbortRef = useRef<AbortController | null>(null);
   const claimAbortRef = useRef<AbortController | null>(null);
   const initialKeyRef = useRef(agentKey);
@@ -130,6 +134,18 @@ export function AgentTicketPage({
 
   const resetToGate = useCallback((message: string | null) => {
     clearAgentKey();
+    ticketEditor.reset();
+    claimEditor.reset();
+    setSubmittingTicket(false);
+    setSubmittingClaim(false);
+    ticketAbortRef.current?.abort();
+    claimAbortRef.current?.abort();
+    ticketAbortRef.current = null;
+    claimAbortRef.current = null;
+    setLoadingTickets(false);
+    setLoadingClaims(false);
+    setTicketStatusFilter('all');
+    setClaimStatusFilter('all');
     setAgentKey('');
     setTickets([]);
     setTicketsLoaded(false);
@@ -142,10 +158,13 @@ export function AgentTicketPage({
     setClaimsError(null);
     setClaimFormError(null);
     setGateError(message);
-  }, []);
+  }, [claimEditor, ticketEditor]);
 
   const refreshTickets = useCallback(
-    async (key: string, targetPage = 1, statusOverride?: TicketStatusFilter) => {
+    async (key: string, targetPage = 1, status: TicketStatusFilter = 'all', afterUpdate = false) => {
+      // 同页提交后的补查不能使另一条记录正在进行的提交失效。
+      if (!afterUpdate) ticketEditor.changeList();
+      const view = ticketEditor.capture();
       ticketAbortRef.current?.abort();
       const controller = new AbortController();
       ticketAbortRef.current = controller;
@@ -153,22 +172,18 @@ export function AgentTicketPage({
       setTicketsError(null);
       setGateError(null);
       try {
-        const result = await listAgentTicketsPage(
-          key,
-          { page: targetPage, page_size: DEFAULT_PAGE_SIZE },
-          (statusOverride ?? ticketStatusFilter) === 'all'
-            ? undefined
-            : (statusOverride ?? ticketStatusFilter),
-          controller.signal,
-        );
+        const result = await loadValidPage(targetPage, (page) => listAgentTicketsPage(
+          key, { page, page_size: DEFAULT_PAGE_SIZE }, status, controller.signal,
+        ), controller.signal);
         if (controller.signal.aborted) return;
         setTickets(result.items);
         setTicketTotal(result.total);
         setTicketPage(result.page);
         setTicketsLoaded(true);
-        setSelectedTicket((current) =>
-          current ? result.items.find((item) => item.id === current.id) ?? null : null,
-        );
+        if (!afterUpdate && view.isCurrent() && !result.items.some((item) => item.id === view.id)) {
+          ticketEditor.close();
+          setSelectedTicket(null);
+        }
       } catch (reason) {
         if (
           (reason instanceof DOMException && reason.name === 'AbortError') ||
@@ -189,11 +204,14 @@ export function AgentTicketPage({
         }
       }
     },
-    [resetToGate, ticketStatusFilter],
+    [ticketEditor, resetToGate],
   );
 
   const refreshClaims = useCallback(
-    async (key: string, targetPage = 1, statusOverride?: ClaimStatusFilter) => {
+    async (key: string, targetPage = 1, status: ClaimStatusFilter = 'all', afterUpdate = false) => {
+      // 同页提交后的补查不能使另一条记录正在进行的提交失效。
+      if (!afterUpdate) claimEditor.changeList();
+      const view = claimEditor.capture();
       claimAbortRef.current?.abort();
       const controller = new AbortController();
       claimAbortRef.current = controller;
@@ -201,23 +219,19 @@ export function AgentTicketPage({
       setClaimsError(null);
       setGateError(null);
       try {
-        const result = await listAgentClaimsPage(
-          key,
-          { page: targetPage, page_size: DEFAULT_PAGE_SIZE },
-          (statusOverride ?? claimStatusFilter) === 'all'
-            ? undefined
-            : (statusOverride ?? claimStatusFilter),
-          controller.signal,
-        );
+        const result = await loadValidPage(targetPage, (page) => listAgentClaimsPage(
+          key, { page, page_size: DEFAULT_PAGE_SIZE }, status, controller.signal,
+        ), controller.signal);
         if (controller.signal.aborted) return;
         setClaims(result.items);
         setClaimTotal(result.total);
         setClaimPage(result.page);
         setClaimsLoaded(true);
         // 列表刷新不能把表单的原版本替换成新版本，否则旧输入会覆盖新审核。
-        setSelectedClaim((current) =>
-          current && result.items.some((item) => item.id === current.id) ? current : null,
-        );
+        if (!afterUpdate && view.isCurrent() && !result.items.some((item) => item.id === view.id)) {
+          claimEditor.close();
+          setSelectedClaim(null);
+        }
       } catch (reason) {
         if (
           (reason instanceof DOMException && reason.name === 'AbortError') ||
@@ -238,7 +252,7 @@ export function AgentTicketPage({
         }
       }
     },
-    [resetToGate, claimStatusFilter],
+    [claimEditor, resetToGate],
   );
 
   useEffect(() => {
@@ -251,12 +265,14 @@ export function AgentTicketPage({
       }
     }
     return () => {
+      ticketEditor.reset();
+      claimEditor.reset();
       ticketAbortRef.current?.abort();
       ticketAbortRef.current = null;
       claimAbortRef.current?.abort();
       claimAbortRef.current = null;
     };
-  }, [refreshClaims, refreshTickets]);
+  }, [claimEditor, refreshClaims, refreshTickets, ticketEditor]);
 
   function handleTabChange(nextTab: WorkbenchTab) {
     setActiveTab(nextTab);
@@ -266,9 +282,9 @@ export function AgentTicketPage({
     }
     if (!agentKey) return;
     if (nextTab === 'claims' && !claimsLoaded && !loadingClaims) {
-      void refreshClaims(agentKey);
+      void refreshClaims(agentKey, claimPage, claimStatusFilter);
     } else if (nextTab === 'tickets' && !ticketsLoaded && !loadingTickets) {
-      void refreshTickets(agentKey);
+      void refreshTickets(agentKey, ticketPage, ticketStatusFilter);
     }
   }
 
@@ -345,21 +361,33 @@ export function AgentTicketPage({
   }
 
   function leaveWorkbench() {
-    ticketAbortRef.current?.abort();
-    ticketAbortRef.current = null;
-    claimAbortRef.current?.abort();
-    claimAbortRef.current = null;
     resetToGate(null);
   }
 
+  function closeTicketDetail() {
+    ticketEditor.close();
+    setSelectedTicket(null);
+    setSubmittingTicket(false);
+  }
+
   function openTicketDetail(row: AgentTicket) {
+    ticketEditor.open(row.id);
+    setSubmittingTicket(false);
     setSelectedTicket(row);
     setTicketFormStatus(isAgentTicketStatus(row.status) ? row.status : 'open');
     setTicketFormNote(row.handler_note ?? '');
     setTicketFormError(null);
   }
 
+  function closeClaimDetail() {
+    claimEditor.close();
+    setSelectedClaim(null);
+    setSubmittingClaim(false);
+  }
+
   function openClaimDetail(row: AgentClaim) {
+    claimEditor.open(row.id);
+    setSubmittingClaim(false);
     setSelectedClaim(row);
     const allowed = getAllowedClaimNextStatuses(row.status);
     const defaultNext =
@@ -370,14 +398,15 @@ export function AgentTicketPage({
           : 'reviewing';
     setClaimFormStatus(defaultNext);
     setClaimFormAmount(
-      row.amount !== null && row.amount !== undefined ? String(row.amount) : '',
+      row.approved_amount == null ? '' : String(row.approved_amount),
     );
     setClaimFormNote(row.review_note ?? '');
     setClaimFormError(null);
   }
 
   async function submitTicketUpdate() {
-    if (!selectedTicket || !agentKey) return;
+    if (!selectedTicket || !agentKey || submittingTicket) return;
+    const edit = ticketEditor.capture();
     const error = validateAgentTicketUpdate(ticketFormStatus, ticketFormNote);
     if (error) {
       setTicketFormError(error);
@@ -390,12 +419,22 @@ export function AgentTicketPage({
         status: ticketFormStatus,
         handler_note: ticketFormNote.trim() || null,
       });
+      if (!edit.sameList() || updated.id !== edit.id) return;
       setTickets((current) =>
-        current.map((ticket) => (ticket.id === updated.id ? updated : ticket)),
+        current.map((ticket) => (
+          ticket.id === updated.id && ticket.updated_at === selectedTicket.updated_at ? updated : ticket
+        )),
       );
-      setSelectedTicket(updated);
-      setTicketFormNote(updated.handler_note ?? '');
+      if (edit.isCurrent()) {
+        setSelectedTicket(updated);
+        setTicketFormNote(updated.handler_note ?? '');
+      }
+      if (ticketStatusFilter !== 'all' && updated.status !== ticketStatusFilter) {
+        if (edit.isCurrent()) closeTicketDetail();
+        await refreshTickets(agentKey, ticketPage, ticketStatusFilter, true);
+      }
     } catch (reason) {
+      if (!edit.isCurrent()) return;
       const { isGate, text } = gateErrorMessage(reason, '状态更新失败');
       if (isGate) {
         resetToGate(text);
@@ -403,18 +442,19 @@ export function AgentTicketPage({
         setTicketFormError(text);
       }
     } finally {
-      setSubmittingTicket(false);
+      if (edit.isCurrent()) setSubmittingTicket(false);
     }
   }
 
   async function submitClaimUpdate() {
-    if (!selectedClaim || !agentKey) return;
+    if (!selectedClaim || !agentKey || submittingClaim) return;
+    const edit = claimEditor.capture();
     const validated = validateAgentClaimUpdate({
       currentStatus: selectedClaim.status,
       nextStatus: claimFormStatus,
-      amountInput: claimFormAmount,
+      amountInput: claimFormStatus === 'approved' ? claimFormAmount : '',
       reviewNote: claimFormNote,
-      existingAmount: selectedClaim.amount,
+      approvedAmount: selectedClaim.approved_amount,
     });
     if (validated.error) {
       setClaimFormError(validated.error);
@@ -426,30 +466,42 @@ export function AgentTicketPage({
       const updated = await updateAgentClaim(agentKey, selectedClaim.id, {
         status: claimFormStatus,
         expected_updated_at: selectedClaim.updated_at,
-        amount: validated.amount,
+        approved_amount: validated.amount,
         review_note: validated.reviewNote,
       });
+      if (!edit.sameList() || updated.id !== edit.id) return;
       setClaims((current) =>
-        current.map((claim) => (claim.id === updated.id ? updated : claim)),
+        current.map((claim) => (
+          claim.id === updated.id && claim.updated_at === selectedClaim.updated_at ? updated : claim
+        )),
       );
-      setSelectedClaim(updated);
-      setClaimFormAmount(
-        updated.amount !== null && updated.amount !== undefined ? String(updated.amount) : '',
-      );
-      setClaimFormNote(updated.review_note ?? '');
+      if (edit.isCurrent()) {
+        setSelectedClaim(updated);
+        setClaimFormAmount(updated.approved_amount == null ? '' : String(updated.approved_amount));
+        setClaimFormNote(updated.review_note ?? '');
+      }
+      if (claimStatusFilter !== 'all' && updated.status !== claimStatusFilter) {
+        if (edit.isCurrent()) closeClaimDetail();
+        await refreshClaims(agentKey, claimPage, claimStatusFilter, true);
+      }
     } catch (reason) {
+      if (!edit.isCurrent()) return;
       const { isGate, text } = gateErrorMessage(reason, '理赔审核提交失败');
       if (isGate) {
         resetToGate(text);
       } else if (reason instanceof ApiError && reason.status === 409) {
-        setSelectedClaim(null);
-        await refreshClaims(agentKey, claimPage);
-        setClaimsError((error) => error ?? '该案件状态或审核内容已变化，未提交本次修改。请重新打开案件核对。');
+        closeClaimDetail();
+        const reload = refreshClaims(agentKey, claimPage, claimStatusFilter);
+        const conflict = claimEditor.capture();
+        await reload;
+        if (conflict.sameList() && !claimEditor.capture().id) {
+          setClaimsError((error) => error ?? '该案件状态或审核内容已变化，未提交本次修改。请重新打开案件核对。');
+        }
       } else {
         setClaimFormError(text);
       }
     } finally {
-      setSubmittingClaim(false);
+      if (edit.isCurrent()) setSubmittingClaim(false);
     }
   }
 
@@ -547,12 +599,18 @@ export function AgentTicketPage({
       render: (value: string) => <Tag>{formatCategoryLabel(value)}</Tag>,
     },
     {
-      title: '申请/核定金额',
-      dataIndex: 'amount',
-      key: 'amount',
+      title: '申请金额',
+      dataIndex: 'requested_amount',
+      key: 'requested_amount',
       width: 135,
-      render: (value: string | number | null) =>
-        value !== null && value !== undefined ? formatMoney(value) : '待核定',
+      render: (value: string | number | null) => value == null ? '未记录' : formatMoney(value),
+    },
+    {
+      title: '核定金额',
+      dataIndex: 'approved_amount',
+      key: 'approved_amount',
+      width: 135,
+      render: (value: string | number | null) => value == null ? '—' : formatMoney(value),
     },
     {
       title: '状态',
@@ -609,8 +667,8 @@ export function AgentTicketPage({
                   loading={currentLoading}
                   onClick={() =>
                     void (activeTab === 'claims'
-                      ? refreshClaims(agentKey)
-                      : refreshTickets(agentKey))
+                      ? refreshClaims(agentKey, claimPage, claimStatusFilter)
+                      : refreshTickets(agentKey, ticketPage, ticketStatusFilter))
                   }
                 >
                   刷新
@@ -661,7 +719,7 @@ export function AgentTicketPage({
                 key: 'tickets',
                 label: (
                   <span>
-                    <CustomerServiceOutlined /> 人工工单处理 ({tickets.length})
+                    <CustomerServiceOutlined /> 人工工单处理 ({ticketTotal})
                   </span>
                 ),
                 children: (
@@ -709,8 +767,7 @@ export function AgentTicketPage({
                         hideOnSinglePage: false,
                         showTotal: (total) => `共 ${total} 条`,
                         onChange: (nextPage) => {
-                          setTicketPage(nextPage);
-                          void refreshTickets(agentKey, nextPage);
+                          void refreshTickets(agentKey, nextPage, ticketStatusFilter);
                         },
                       }}
                       locale={{ emptyText: '暂无工单' }}
@@ -722,7 +779,7 @@ export function AgentTicketPage({
                 key: 'claims',
                 label: (
                   <span>
-                    <AuditOutlined /> 理赔审核工作台 ({claims.length})
+                    <AuditOutlined /> 理赔审核工作台 ({claimTotal})
                   </span>
                 ),
                 children: (
@@ -770,8 +827,7 @@ export function AgentTicketPage({
                         hideOnSinglePage: false,
                         showTotal: (total) => `共 ${total} 条`,
                         onChange: (nextPage) => {
-                          setClaimPage(nextPage);
-                          void refreshClaims(agentKey, nextPage);
+                          void refreshClaims(agentKey, nextPage, claimStatusFilter);
                         },
                       }}
                       locale={{ emptyText: '暂无理赔案件' }}
@@ -788,7 +844,7 @@ export function AgentTicketPage({
         open={selectedTicket !== null}
         title="工单处理"
         width={560}
-        onClose={() => setSelectedTicket(null)}
+        onClose={closeTicketDetail}
       >
         {selectedTicket ? (
           <div className="agent-detail">
@@ -848,6 +904,7 @@ export function AgentTicketPage({
               <label>
                 <span>处理状态</span>
                 <Select<AgentTicketStatus>
+                  disabled={submittingTicket}
                   value={ticketFormStatus}
                   style={{ width: '100%' }}
                   onChange={(value) => setTicketFormStatus(value)}
@@ -860,6 +917,7 @@ export function AgentTicketPage({
               <label>
                 <span>处理备注 / 反馈内容</span>
                 <Input.TextArea
+                  disabled={submittingTicket}
                   value={ticketFormNote}
                   autoSize={{ minRows: 3, maxRows: 6 }}
                   maxLength={2000}
@@ -884,7 +942,7 @@ export function AgentTicketPage({
         open={selectedClaim !== null}
         title="理赔案件审核"
         width={580}
-        onClose={() => setSelectedClaim(null)}
+        onClose={closeClaimDetail}
       >
         {selectedClaim ? (
           <div className="agent-detail">
@@ -923,12 +981,12 @@ export function AgentTicketPage({
                 </dd>
               </div>
               <div>
-                <dt>当前金额</dt>
-                <dd>
-                  {selectedClaim.amount !== null && selectedClaim.amount !== undefined
-                    ? formatMoney(selectedClaim.amount)
-                    : '待核定'}
-                </dd>
+                <dt>申请金额</dt>
+                <dd>{selectedClaim.requested_amount == null ? '未记录' : formatMoney(selectedClaim.requested_amount)}</dd>
+              </div>
+              <div>
+                <dt>核定金额</dt>
+                <dd>{selectedClaim.approved_amount == null ? '—' : formatMoney(selectedClaim.approved_amount)}</dd>
               </div>
               {selectedClaim.incident_at && <div>
                 <dt>出险时间</dt>
@@ -964,6 +1022,7 @@ export function AgentTicketPage({
                 <label>
                   <span>审核结论 / 目标状态</span>
                   <Select<ClaimStatus>
+                    disabled={submittingClaim}
                     value={claimFormStatus}
                     style={{ width: '100%' }}
                     onChange={(value) => {
@@ -979,8 +1038,10 @@ export function AgentTicketPage({
                 <label>
                   <span>核定 / 赔付金额（元）</span>
                   <Input
-                    value={claimFormAmount}
-                    placeholder="审核通过或完成赔付时必填，例如：1200.00"
+                    disabled={submittingClaim || claimFormStatus !== 'approved'}
+                    value={claimFormStatus === 'paid' ? String(selectedClaim.approved_amount ?? '') :
+                      claimFormStatus === 'approved' ? claimFormAmount : ''}
+                    placeholder={claimFormStatus === 'paid' ? '沿用已核定金额' : '审核通过时必填，例如 1200.00'}
                     onChange={(event) => {
                       setClaimFormAmount(event.target.value);
                       setClaimFormError(null);
@@ -990,6 +1051,7 @@ export function AgentTicketPage({
                 <label>
                   <span>审核意见 / 驳回原因</span>
                   <Input.TextArea
+                    disabled={submittingClaim}
                     value={claimFormNote}
                     autoSize={{ minRows: 3, maxRows: 6 }}
                     maxLength={2000}

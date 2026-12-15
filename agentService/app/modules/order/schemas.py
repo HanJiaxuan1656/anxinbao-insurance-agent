@@ -38,7 +38,7 @@ def _validate_phone(value: str, *, field_label: str) -> str:
 
 
 class HealthDisclosureInput(BaseModel):
-    has_abnormal: bool = False
+    has_abnormal: bool | None = Field(default=None, strict=True)
     abnormal_items: list[str] = Field(default_factory=list, max_length=20)
     note: str | None = Field(default=None, max_length=500)
 

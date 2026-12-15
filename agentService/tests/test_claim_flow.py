@@ -127,6 +127,7 @@ def fake_claim_read(policy_id: UUID) -> ClaimRead:
         claim_number="CLM-20261211-AAAABBBB",
         claim_type="medical",
         amount=Decimal("1200.00"),
+        requested_amount=Decimal("1200.00"),
         description="急性阑尾炎住院治疗理赔申请",
         status="submitted",
         review_note=None,
@@ -652,7 +653,8 @@ class AgentClaimApiTests(unittest.TestCase):
                     product_id BIGINT REFERENCES products(id),
                     claim_number VARCHAR(60) UNIQUE,
                     claim_type VARCHAR(50) NOT NULL,
-                    amount NUMERIC(14,2),
+                    requested_amount NUMERIC(14,2),
+                    approved_amount NUMERIC(14,2),
                     description TEXT,
                     status VARCHAR(30) NOT NULL,
                     review_note TEXT,
@@ -837,9 +839,49 @@ class AgentClaimApiTests(unittest.TestCase):
         enum_values = status_param["schema"]["anyOf"][0]["enum"]
         self.assertEqual(enum_values, list(CLAIM_STATUSES))
 
+    def test_approval_requires_its_own_amount_and_payment_preserves_both(self):
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id, amount="1200.00")
+        url = f"/api/v1/agent/claims/{claim.id}"
+        with TestClient(self.make_app(include_user_router=True)) as client:
+            def review(status, **fields):
+                return client.patch(url, headers=self.headers(self.key), json={"status": status, **fields})
+
+            self.assertEqual(review("reviewing").status_code, 200)
+            for fields in ({}, {"amount": None}, {"approved_amount": ""}):
+                missing = review("approved", **fields)
+                self.assertEqual(missing.status_code, 422, missing.text)
+                self.assertEqual(missing.json()["code"], "CLAIM_AMOUNT_REQUIRED")
+            approved = review("approved", approved_amount="860.50")
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.assertEqual(approved.json()["requested_amount"], "1200.00")
+            self.assertEqual(approved.json()["approved_amount"], "860.50")
+            self.assertEqual(review("paid", amount="860.51").status_code, 422)
+            self.assertEqual(review("paid").status_code, 200)
+            for route in ("/api/v1/claims/page", "/api/v1/agent/claims/page"):
+                row = client.get(route, headers=self.headers(self.key)).json()["items"][0]
+                self.assertEqual(row["status"], "paid")
+                self.assertEqual(row["requested_amount"], "1200.00")
+                self.assertEqual(row["approved_amount"], "860.50")
+                self.assertEqual(row["amount"], "860.50")
+
+    def test_returning_to_review_requires_a_new_decision_even_for_zero(self):
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id)
+        url = f"/api/v1/agent/claims/{claim.id}"
+        with TestClient(self.make_app()) as client:
+            def update(**fields):
+                return client.patch(url, headers=self.headers(self.key), json=fields)
+
+            self.assertEqual(update(status="approved", amount=900).status_code, 200)
+            reopened = update(status="reviewing").json()
+            self.assertIsNone(reopened.get("approved_amount"))
+            self.assertEqual(update(status="approved").status_code, 422)
+            zero = update(status="approved", amount=0).json()
+            self.assertEqual(zero["approved_amount"], "0.00")
+            self.assertEqual(zero["requested_amount"], "1200.00")
+
     def test_concurrent_payout_survives_an_older_review_even_without_a_client_version(self):
         claim = self.create_sample_claim(self.owner, self.owner_policy_id)
-        asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(status="approved")))
+        asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(status="approved", approved_amount="1000")))
         read = self.service.repository.find_any_with_relations
 
         async def read_then_pay(claim_id):

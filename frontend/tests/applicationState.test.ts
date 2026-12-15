@@ -179,3 +179,19 @@ test('继续投保只恢复当前方案、明细和产品匹配的待支付订�
     ...order, items: [{ product_id: 13, plan_id: 'p1' }], recommendation_snapshot: { plan_item_id: 'i1' },
   }, 'p1', 'i1', 13), false);
 });
+
+test('监护人投保检查成年年龄，非本人投保不得重复使用同一证件', () => {
+  const year = new Date(Date.now() + 8 * 3600_000).getUTCFullYear();
+  const form = { ...createInitialPartyForm('家长甲'), holderIdNo: idNoForBirth(year - 17), holderPhone: '13800138000',
+    relationToHolder: 'child' as const, insuredName: '孩子乙', insuredIdNo: idNoForBirth(year - 12), insuredPhone: '13800138000' };
+  assert.match(validateApplicationPartyForm(form, 12, true) ?? '', /18/);
+  assert.equal(validateApplicationPartyForm({ ...form, holderIdNo: idNoForBirth(year - 18) }, 12, true), null);
+  assert.match(validateApplicationPartyForm({ ...form, holderIdNo: form.insuredIdNo }, 12) ?? '', /证件/);
+});
+
+test('未作答或免告知时不替用户发送无异常声明', () => {
+  const input = { quoteId: 'q', disclosuresAccepted: true, healthAbnormal: null,
+    abnormalItems: [], healthNote: '', form: createInitialPartyForm() };
+  assert.equal(buildOrderCreatePayload(input).health_disclosure, undefined);
+  assert.equal(buildOrderCreatePayload({ ...input, healthAbnormal: false }).health_disclosure?.has_abnormal, false);
+});

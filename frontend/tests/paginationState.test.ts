@@ -70,3 +70,18 @@ test('pageSlice 与 emptyPage 产出统一分页结构', () => {
   const empty = emptyPage<string>(pagination);
   assert.deepEqual(empty, { items: [], page: 2, page_size: 2, total: 0 });
 });
+
+test('末页删除后补查有效页，空列表回到第一页，已取消的请求不重发', async () => {
+  const { loadValidPage } = await import('../src/paginationState.ts');
+  const requested: number[] = [];
+  const controller = new AbortController();
+  const load = async (page: number) => {
+    requested.push(page);
+    return { items: page === 1 ? ['第一条'] : [], page, page_size: 20, total: 20 };
+  };
+  assert.equal((await loadValidPage(2, load, controller.signal)).page, 1);
+  assert.deepEqual(requested, [2, 1]);
+  assert.equal((await loadValidPage(3, async (page) => ({ items: [], page, page_size: 20, total: 0 }), controller.signal)).page, 1);
+  await assert.rejects(loadValidPage(2, async (page) => { controller.abort(); return load(page); }, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(requested, [2, 1, 2]);
+});

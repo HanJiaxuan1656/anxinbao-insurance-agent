@@ -46,3 +46,20 @@ export function pageSlice<T>(items: T[], pagination: PaginationParams): PageResu
     total: items.length,
   };
 }
+
+/** 删除或状态变化可能让原页越界；只向更小的页码回退，取消后不再补查。 */
+export async function loadValidPage<T>(
+  targetPage: number,
+  load: (page: number) => Promise<PageResult<T>>,
+  signal: AbortSignal,
+): Promise<PageResult<T>> {
+  let page = targetPage;
+  while (true) {
+    signal.throwIfAborted();
+    const result = await load(page);
+    signal.throwIfAborted();
+    const valid = clampPage(page, result.total, result.page_size);
+    if (valid >= page) return result;
+    page = valid;
+  }
+}

@@ -6,6 +6,7 @@ from app.infra.database import get_session
 from app.modules.product.schemas import (
     CandidateCategories,
     CandidateLimit,
+    InsuredAge,
     PremiumThreshold,
     ProductCategory,
     ProductResponse,
@@ -43,10 +44,12 @@ async def list_candidates(
     categories: Annotated[CandidateCategories, Query()],
     premium_min: PremiumThreshold | None = None,
     limit_per_category: CandidateLimit = 5,
+    insured_age: InsuredAge | None = None,
     service: ProductService = Depends(get_product_service),
 ) -> list[ProductResponse]:
     return await service.list_candidates(
         categories=categories,
         premium_min=premium_min,
         limit_per_category=limit_per_category,
+        insured_age=insured_age,
     )

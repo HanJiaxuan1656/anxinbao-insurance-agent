@@ -50,10 +50,10 @@
 
 ### 6. 客服与理赔工作台
 
-直接访问 `/agent/tickets` 或 `/agent/claims` 打开独立工作台页面（商城不放入口、不依赖登录），输入 `.env` 中配置的 `AGENT_TICKET_KEY` 后进入，顶部可切换「人工工单处理」与「理赔审核工作台」：
+直接访问 `/agent/tickets` 或 `/agent/claims` 打开独立工作台页面（也可从商城进入，不依赖用户登录），输入 `.env` 中配置的 `AGENT_TICKET_KEY` 后进入，顶部可切换「人工工单处理」与「理赔审核工作台」：
 
 - **人工工单处理**：按状态筛选全部用户工单，展示完整手机号与保单号，客服可在处理抽屉里把状态改为待受理 / 处理中 / 电话未接通 / 未解决·向上反馈 / 已解决 / 已关闭并填写处理备注；选择向上反馈时备注必填。
-- **理赔审核工作台**：按状态筛选全部用户理赔案件，展示申请人信息、关联保单号、承保产品与险种、申请金额与出险说明；审核员可在抽屉中核定赔付金额、填写审核意见/驳回原因并按流转规则推进状态（已提交 → 审核中 → 已通过/已驳回 → 已赔付）。密钥仅存当前标签页的 `sessionStorage`。
+- **理赔审核工作台**：按状态筛选全部用户理赔案件，展示申请人信息、关联保单号、承保产品与险种、申请金额、核定金额与出险说明；审核员可在抽屉中核定赔付金额、填写审核意见/驳回原因并按流转规则推进状态（已提交 → 审核中 → 已通过/已驳回 → 已赔付）。密钥仅存当前标签页的 `sessionStorage`。
 
 人工工单处理列表与状态流转抽屉：
 
@@ -192,7 +192,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / eval_e2e.py 多轮评测 / export_demo_seed.py 演示数据导出）
 │   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
-│   ├── tests/                    # unittest 离线回归测试（391 项）
+│   ├── tests/                    # unittest 离线回归测试（405 项）
 │   ├── Dockerfile                # 后端服务容器镜像
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
@@ -208,12 +208,12 @@ hm-insurance/
 │   ├── src/AgentTicketPage.tsx   # 独立客服与理赔工作台页（密钥访问，Tab 切换）
 │   ├── src/agentTicketState.ts   # 工单状态与筛选纯函数
 │   ├── src/agentClaimState.ts    # 理赔审核状态流转与表单校验纯函数
-│   ├── tests/                    # Node 内置测试（54 项）
+│   ├── tests/                    # Node 内置测试（64 项）
 │   ├── Dockerfile                # 前端生产镜像（Vite 构建 + Nginx 反代）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   ├── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
-│   └── postgres/migrations/      # 已初始化库的 V15 至 V19 幂等增量迁移
+│   └── postgres/migrations/      # 已初始化库的 V15 至 V21 幂等增量迁移
 ├── docs/
 │   ├── evaluation/               # RAG 检索基准、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
@@ -246,7 +246,7 @@ docker compose up -d --build
 - 可选启用 Milvus 可视化工具 Attu：`docker compose --profile tools up -d`（访问 <http://localhost:3000>）
 - 查看知识库首次导入日志：`docker compose logs -f rag-init`
 
-> 初次启动时，`rag-init` 会对 `agentService/data/optimized/` 中的 46 份优化条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准；后续重启按产品核对导入记录、父块和向量，只重建缺失、内容变化或校验失败的产品。旧库升级前请先执行 [V19 迁移](deploy/postgres/migrations/README.md)。旧库没有导入记录，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若你使用的是百炼 MaaS 专属推理接入点而非通用兼容地址，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
+> 初次启动时，`rag-init` 会对 `agentService/data/optimized/` 中的 46 份优化条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准；后续重启按产品核对导入记录、父块和向量，只重建缺失、内容变化或校验失败的产品。已有数据库请先按 [迁移说明](deploy/postgres/migrations/README.md) 升级至 V21。V19 之前的数据库没有导入记录，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若你使用的是百炼 MaaS 专属推理接入点而非通用兼容地址，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
 
 #### 复现验证记录
 
@@ -404,7 +404,7 @@ VITE_BACKEND_PORT=8001
 | POST | `/api/v1/auth/login` | 公开 | 用户名或邮箱登录并返回访问令牌 |
 | GET | `/api/v1/auth/me` | Bearer | 查询当前登录用户信息 |
 | GET | `/api/v1/products` | 公开 | 产品列表（可按 `category` 过滤） |
-| GET | `/api/v1/products/candidates` | 公开 | 推荐候选产品（按险种与保费筛选） |
+| GET | `/api/v1/products/candidates` | 公开 | 推荐候选产品，按险种、保费和可选的被保人周岁 `insured_age` 筛选 |
 | GET | `/api/v1/products/{product_id}/pricing-schema` | 公开 | 获取产品动态保费试算表单结构与默认值 |
 | POST | `/api/v1/quotes` | Bearer | 执行动态保费试算并生成报价单（支持查表/适配器/公式三层策略） |
 | GET | `/api/v1/quotes/{quote_id}` | Bearer | 查询当前用户名下试算报价单详情 |
@@ -437,7 +437,7 @@ VITE_BACKEND_PORT=8001
 
 ### 分页接口
 
-产品、会话、方案、保单、订单、理赔、人工工单及两个工作台列表均额外提供 `/page` 分页端点（如 `GET /api/v1/orders/page?page=1&page_size=20`），与原全量端点并存。`page` 从 1 起、`page_size` 取 1~100，非法值返回 422；响应统一为 `{ items, page, page_size, total }`，`total` 为过滤后的总条数，由数据库 `COUNT` 查询得出，`items` 用 `LIMIT/OFFSET` 切片。客服端分页端点复用 `X-Agent-Key`，并支持与原端点相同的 `status` 筛选。前端在首页产品区、个人中心、顾问会话列表与客服工作台接入这些端点，翻页与筛选均走服务端；分页控件**始终可见**（不按总数隐藏，单页或空数据时仅显示禁用状态）且置于列表底部居中，切换分类或筛选时重置到第 1 页，当前页越界时回退到最后一页。首页产品区与 3 列网格对齐，每页条数可选 6 / 12 / 18 / 24，默认 6；切换每页条数同样重置到第 1 页。其余列表保持各自每页条数（个人中心 / 顾问会话 20，工作台 10）。
+产品、会话、方案、保单、订单、理赔、人工工单及两个工作台列表均额外提供 `/page` 分页端点（如 `GET /api/v1/orders/page?page=1&page_size=20`），与原全量端点并存。`page` 从 1 起、`page_size` 取 1~100，非法值返回 422；响应统一为 `{ items, page, page_size, total }`，`total` 为过滤后的总条数，由数据库 `COUNT` 查询得出，`items` 用 `LIMIT/OFFSET` 切片。客服端分页端点复用 `X-Agent-Key`，并支持与原端点相同的 `status` 筛选。前端在首页产品区、个人中心、顾问会话列表与客服工作台接入这些端点，翻页与筛选均走服务端；分页控件**始终可见**（不按总数隐藏，单页或空数据时仅显示禁用状态）且置于列表底部居中，切换分类或筛选时重置到第 1 页，当前页越界时回退到最后一页。首页产品区与 3 列网格对齐，每页条数可选 6 / 12 / 18 / 24，默认 6；切换每页条数同样重置到第 1 页。个人中心、顾问会话与工作台每页 20 条。个人中心刷新保留各页签页码，删除末页最后一项后自动回退，提交新理赔后显示最新一页并更新总数。
 
 `/api/v1/chat` 的 SSE 事件类型：`message`（回答文本）、`additional_info`（条款引用来源）、`interrupt`（`plan_confirm` 方案确认卡片 / `claim_confirm` 理赔确认卡片 / `handoff_confirm` 工单确认卡片）、`error`、`done`，另有 `: ping` 心跳。
 
@@ -480,11 +480,19 @@ VITE_BACKEND_PORT=8001
 
 2、6、10 号的标准计划统一使用 `standard`。相同保额下，只有费率行覆盖全部已选条件时才查表。未配置对应计划的模拟报价会退回演示公式。演示仅覆盖当前页面提供的年缴档位和单被保人流程，未实现团体投保、单次行程、趸缴或全量条款解析。更换条款文件时需同步核对产品规则和试算模板。
 
+顾问得知被保人周岁后，通过 `insured_age` 查询候选。查询先核对产品及在用试算模板的年龄交集，再按最低保费排序，每个险种默认返回前 5 款。草稿确认前和保存时都会再次检查画像里可明确识别的被保人周岁。缺失年龄时保留原有查询方式，月龄、天数和年龄段不直接按周岁处理。
+
+需健康告知的产品默认未作答，用户必须明确选择。异常情况转人工复议。本人投保时姓名、证件号须一致，为他人投保时证件号须不同。14 号产品要求监护人年满 18 周岁，无法从证件确认年龄时转人工核实。旧待支付订单若缺少所需的明确告知或监护人年龄，须取消后重新投保。已签发保单保持不变。
+
 核保按北京时间的自然日计算周岁。试算年龄必须与证件或出生日期计算出的周岁完全一致。试算和新建订单均按产品与模板的年龄交集校验，核保还会检查出生满多少天或月的限制。
 
 保障期限随报价、订单明细和保单保存。终身保障没有固定到期日，定期和保至指定年龄的保障按保单周年计算，2 月 29 日的周年日在平年取 2 月末。缴费年限和保证续保年限另行处理。演示产品 47 的条款未指定固定年数，默认模板提供 20 年、30 年两种演示选项。缺少可核对期限的寿险不能直接出单。
 
 支付前还会核对投保人、被保人、受益人、客户告知、原报价参数及订单明细。资料缺失或互相矛盾时返回 422，订单保持待支付，可取消后重新投保。旧版默认医疗险、意外险及产品 6、10 的已知一年期模板可补齐未记录的保障期限。已签发保单不随规则升级自动改写；旧规则下允许试算年龄与实际周岁相差 1 岁的待支付订单在升级后无法直接支付，需取消后按当前年龄重新试算并下单。
+
+直投和方案投保共用报价。每个用户的同一份单产品报价最多关联一笔未取消订单，已出单也占用该报价。相同请求编号和投保资料重试返回原订单。未提供请求编号时按报价编号重试。换请求编号重复使用已占用的报价、或复用请求编号但改变投保资料，均返回 `409 ORDER_CONFLICT`。取消后可用有效报价重投。历史重复订单须先核对并取消多余待支付单，详见[数据库升级说明](deploy/postgres/migrations/README.md)。
+
+保单列表与详情优先展示签发时的试算资料，包括核保核对过的周岁。方案原画像单独保留，旧保单仅有画像时标注为历史参考。读取历史保单不会改写数据库。
 
 每次操作在同一事务中更新订单与关联方案。同一明细重复提交相同请求返回原订单，已有待支付订单时另行下单返回 `409`。唯一的线上模拟出单入口为 `POST /api/v1/orders/{order_id}/pay`，重复支付返回同一保单。新建订单时检查试算单有效期。已受理的同一请求在报价过期后重试仍返回原订单。取消订单后再下单会重新校验报价。续付时仍要核对原始报价的用户、产品和金额。旧的直接标记投保接口已移除。查询订单或保单时不会创建任何交易记录。
 
@@ -504,7 +512,9 @@ VITE_BACKEND_PORT=8001
 - **approve**：将卡片内编辑的保单、出险时间、金额与出险说明按白名单合并校验，按 `(thread_id, draft_id)` 幂等写入 `claims` 表（`status="submitted"`）；字段或保障时间校验失败时在重试上限内退回理赔子图引导修正；
 - **discard**：清空草稿直接结束本轮。
 
-独立工作台（`/agent/tickets` 与 `/agent/claims`）通过 `X-Agent-Key` 接入 `GET / PATCH /api/v1/agent/claims`，支持按状态筛选与抽屉审核：状态遵循 `submitted → reviewing → approved / rejected → paid` 约束（`rejected` 可打回 `reviewing` 重审，`paid` 为终态不可回退），驳回必填 `review_note`，`approved` / `paid` 必须明确核定金额，审核意见与最近审核时间同步回显在用户「个人中心 → 理赔记录」。
+独立工作台（`/agent/tickets` 与 `/agent/claims`）通过 `X-Agent-Key` 接入 `GET / PATCH /api/v1/agent/claims`，支持按状态筛选与抽屉审核：状态遵循 `submitted → reviewing → approved / rejected → paid` 约束（`rejected` 可打回 `reviewing` 重审，`paid` 为终态不可回退），驳回必填 `review_note`，通过时须明确填写 `approved_amount`，赔付沿用核定金额。退回重审后须重新核定。V20 升级会单独保留来源无法确认的历史金额，已运行早期 V20 的库需结合升级前备份核对。个人中心和工作台分别展示原申请金额 `requested_amount` 和核定金额 `approved_amount`，历史案件无法还原原申请金额时显示“未记录”。
+
+新报案可填写 `requested_amount`，对话草稿仍使用 `amount` 表示申请金额。审核接口兼容旧版 `amount` 作为核定金额输入。列表和详情保留旧版 `amount` 展示字段，已通过和已赔付案件显示核定金额，其他状态显示申请金额。
 
 工作台提交审核时，将打开案件时的 `updated_at` 原样传入 `expected_updated_at`。后端按案件编号、原状态和更新时间执行条件更新。并发写入或表单版本过期时返回 `409 CLAIM_REVIEW_CONFLICT`，工作台刷新列表，已提交的金额和备注保持不变。旧客户端可省略该字段，服务端仍检查本次读取到写入之间的版本变化。
 
@@ -573,7 +583,7 @@ python scripts/eval_e2e.py --collect               # 仅限测试环境，会调
 
 ## 测试与构建
 
-后端离线回归测试（391 项）：
+后端离线回归测试（405 项）：
 
 ```bash
 cd agentService
@@ -591,9 +601,9 @@ npm run lint
 npm run build
 ```
 
-前端单元测试 54 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、周岁严格匹配与保障期限展示、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
+前端单元测试 64 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、周岁严格匹配与保障期限展示、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 391 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 405 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
 
 ## 已知限制
 
@@ -602,8 +612,8 @@ npm run build
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 391 项后端与 54 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
-- **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V19 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化仍由 init SQL 完成。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 405 项后端与 64 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V21 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化仍由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License
