@@ -1,5 +1,6 @@
 """Offline deletion regressions using real SQL and SQLite FK transactions."""
 
+import asyncio
 import json
 import unittest
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete, InsurancePlanDeleteResult,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.order.models import Order
 
 
 class AsyncSessionFacade:
@@ -149,6 +151,7 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
                 )
             """)
+            Order.__table__.create(connection)
             profiles = [{"age": 30, "health": {"smoker": False}}, {"age": 31}, {}, {"age": 55}]
             plans = [self.owned_a, self.owned_b, self.empty_owned, self.foreign]
             for index, (plan_id, profile) in enumerate(zip(plans, profiles)):
@@ -263,6 +266,18 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.affected_plan_ids, [])
                 self.assertEqual(result.affected_count, 0)
                 self.assertEqual(self.snapshot(), before)
+
+    async def test_cancelled_deletion_restores_plans_and_cascaded_items(self):
+        before = self.snapshot()
+        for single in (True, False):
+            with patch.object(self.session, "commit", side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    if single:
+                        await self.service.delete_plan_by_id(self.owner, self.owned_b)
+                    else:
+                        await self.delete(all_plans=True)
+            self.assertFalse(self.session.session.in_transaction())
+            self.assertEqual(self.snapshot(), before)
 
     async def test_commit_failure_restores_plans_and_cascaded_items(self):
         before = self.snapshot()

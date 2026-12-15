@@ -534,7 +534,7 @@ CREATE TABLE IF NOT EXISTS insurance_plan_items (
     CONSTRAINT chk_insurance_plan_items_budget
         CHECK (annual_premium_budget IS NULL OR annual_premium_budget >= 0),
     CONSTRAINT chk_insurance_plan_items_status
-        CHECK (status IN ('uninsured', 'insured')),
+        CHECK (status IN ('uninsured', 'applying', 'insured')),
     CONSTRAINT uk_insurance_plan_items_plan_product
         UNIQUE (plan_id, product_id)
 );
@@ -798,7 +798,7 @@ COMMENT ON COLUMN insurance_plan_items.product_id IS '推荐产品';
 COMMENT ON COLUMN insurance_plan_items.priority IS '方案内展示顺序';
 COMMENT ON COLUMN insurance_plan_items.recommendation_reason IS '推荐该产品的理由';
 COMMENT ON COLUMN insurance_plan_items.annual_premium_budget IS '产品年缴预算参考';
-COMMENT ON COLUMN insurance_plan_items.status IS '方案项投保状态';
+COMMENT ON COLUMN insurance_plan_items.status IS '方案项投保状态，applying 表示已有待支付订单';
 COMMENT ON COLUMN insurance_plan_items.created_at IS '创建时间';
 COMMENT ON COLUMN insurance_plan_items.updated_at IS '最后更新时间';
 

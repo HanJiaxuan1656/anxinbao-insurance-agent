@@ -19,14 +19,6 @@ class InsurancePlanNotFoundError(ApplicationError):
     message = "保险方案不存在或不属于当前用户"
 
 
-class InsurancePlanItemNotFoundError(ApplicationError):
-    """保险方案明细不存在或不属于当前方案"""
-
-    status_code = 404
-    code = "INSURANCE_PLAN_ITEM_NOT_FOUND"
-    message = "保险方案明细不存在或不属于当前方案"
-
-
 class InsurancePlanNotDeletableError(ApplicationError):
     """已投保或投保中的保险方案不可删除"""
 

@@ -5,6 +5,7 @@ import {
   buildManualUnderwritingPrefill,
   buildOrderCreatePayload,
   createInitialPartyForm,
+  isPendingPlanOrder,
   isStandardCnId18,
   maskIdNoPreview,
   parseAgeFromBirthDate,
@@ -135,4 +136,21 @@ test('buildOrderCreatePayload 规范化下单请求载荷', () => {
     form: { ...form, holderIdNo: 'PASS123456', insuredBirthDate: '1996-05-01' },
   });
   assert.equal(passportPayload.insured.birth_date, '1996-05-01');
+});
+
+test('继续投保只恢复当前方案、明细和产品匹配的待支付订单', () => {
+  const item = { plan_id: 'p1', plan_item_id: 'i1', product_id: 13 };
+  const order = { status: 'pending_payment', items: [item], recommendation_snapshot: null };
+  assert.equal(isPendingPlanOrder(order, 'p1', 'i1', 13), true);
+  assert.equal(isPendingPlanOrder(order, 'p2', 'i1', 13), false);
+  assert.equal(isPendingPlanOrder(order, 'p1', 'i2', 13), false);
+  assert.equal(isPendingPlanOrder(order, 'p1', 'i1', 16), false);
+  assert.equal(isPendingPlanOrder({ ...order, status: 'cancelled' }, 'p1', 'i1', 13), false);
+  assert.equal(isPendingPlanOrder({ ...order, status: 'completed' }, 'p1', 'i1', 13), false);
+  assert.equal(isPendingPlanOrder({ ...order, items: [{ product_id: 13 }], recommendation_snapshot: item }, 'p1', 'i1', 13), true);
+  assert.equal(isPendingPlanOrder({ ...order, recommendation_snapshot: { ...item, plan_id: 'p2' } }, 'p1', 'i1', 13), false);
+  assert.equal(isPendingPlanOrder({ ...order, recommendation_snapshot: { ...item, plan_item_id: 'i2' } }, 'p1', 'i1', 13), false);
+  assert.equal(isPendingPlanOrder({
+    ...order, items: [{ product_id: 13, plan_id: 'p1' }], recommendation_snapshot: { plan_item_id: 'i1' },
+  }, 'p1', 'i1', 13), false);
 });

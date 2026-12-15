@@ -142,22 +142,10 @@ def compute_policy_expiry(
 
 
 def build_order_fingerprint(user_id: int, data: OrderCreate) -> str:
+    # 用规范化后的全部投保信息比对重试，原文仅用于本次计算，不写入订单快照。
     payload = {
         "user_id": user_id,
-        "quote_id": str(data.quote_id),
-        "plan_id": str(data.plan_id) if data.plan_id else None,
-        "plan_item_id": str(data.plan_item_id) if data.plan_item_id else None,
-        "disclosures_accepted": data.disclosures_accepted,
-        "health_abnormal": data.health_disclosure.has_abnormal,
-        "holder_name": data.holder.name,
-        "holder_id_masked": mask_id_no(data.holder.id_no),
-        "holder_phone": data.holder.phone,
-        "insured_relation": data.insured.relation_to_holder,
-        "insured_name": data.insured.name,
-        "insured_id_masked": mask_id_no(data.insured.id_no),
-        "insured_birth_date": data.insured.birth_date.isoformat() if data.insured.birth_date else None,
-        "insured_phone": data.insured.phone,
-        "beneficiary": data.beneficiary.model_dump(mode="json"),
+        **data.model_dump(mode="json", exclude={"client_request_id"}),
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

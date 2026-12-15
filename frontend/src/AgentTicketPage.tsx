@@ -214,8 +214,9 @@ export function AgentTicketPage({
         setClaimTotal(result.total);
         setClaimPage(result.page);
         setClaimsLoaded(true);
+        // 列表刷新不能把表单的原版本替换成新版本，否则旧输入会覆盖新审核。
         setSelectedClaim((current) =>
-          current ? result.items.find((item) => item.id === current.id) ?? null : null,
+          current && result.items.some((item) => item.id === current.id) ? current : null,
         );
       } catch (reason) {
         if (
@@ -424,6 +425,7 @@ export function AgentTicketPage({
     try {
       const updated = await updateAgentClaim(agentKey, selectedClaim.id, {
         status: claimFormStatus,
+        expected_updated_at: selectedClaim.updated_at,
         amount: validated.amount,
         review_note: validated.reviewNote,
       });
@@ -439,6 +441,10 @@ export function AgentTicketPage({
       const { isGate, text } = gateErrorMessage(reason, '理赔审核提交失败');
       if (isGate) {
         resetToGate(text);
+      } else if (reason instanceof ApiError && reason.status === 409) {
+        setSelectedClaim(null);
+        await refreshClaims(agentKey, claimPage);
+        setClaimsError((error) => error ?? '该案件状态或审核内容已变化，未提交本次修改。请重新打开案件核对。');
       } else {
         setClaimFormError(text);
       }

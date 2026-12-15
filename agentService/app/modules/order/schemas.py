@@ -155,6 +155,17 @@ class OrderRead(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    # 损坏的历史快照仍可查看和取消。仅清理响应，支付校验读取数据库原值。
+    @field_validator("items", mode="before")
+    @classmethod
+    def readable_items(cls, value: Any) -> list[dict[str, Any]]:
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    @field_validator("recommendation_snapshot", mode="before")
+    @classmethod
+    def readable_snapshot(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
+
 
 class OrderPaymentResult(BaseModel):
     """模拟支付确认并签发保单的返回结果。"""

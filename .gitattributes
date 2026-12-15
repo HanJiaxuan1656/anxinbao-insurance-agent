@@ -1,0 +1,3 @@
+# GitHub Linguist: 排除自动生成的演示数据，避免语言统计被单个大文件主导。
+# 不影响 Git 跟踪、clone/pull，也不影响 PostgreSQL 初始化执行该 SQL。
+deploy/postgres/init/03-seed-demo-data.sql linguist-detectable=false

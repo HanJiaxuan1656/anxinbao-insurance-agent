@@ -3,6 +3,7 @@ import type {
   BeneficiaryType,
   InsuredRelation,
   OrderCreatePayload,
+  OrderRecord,
 } from './types';
 
 export const CUSTOMER_DISCLOSURES: ReadonlyArray<{ title: string; detail: string }> = [
@@ -205,6 +206,25 @@ export function validateApplicationPartyForm(
   }
 
   return null;
+}
+
+export function isPendingPlanOrder(
+  order: Pick<OrderRecord, 'status' | 'items' | 'recommendation_snapshot'>,
+  planId: string,
+  itemId: string,
+  productId: number,
+): boolean {
+  const item = order.items[0];
+  const snapshot = order.recommendation_snapshot;
+  if (order.status !== 'pending_payment' || order.items.length !== 1 || item?.product_id !== productId) {
+    return false;
+  }
+  const sources = [item, snapshot];
+  return sources.some((source) => source?.plan_id === planId && source.plan_item_id === itemId)
+    && sources.every((source) =>
+      (source?.plan_id == null || source.plan_id === planId)
+      && (source?.plan_item_id == null || source.plan_item_id === itemId),
+    );
 }
 
 export function buildOrderCreatePayload(input: {

@@ -1,5 +1,6 @@
 """Offline router and persistence tests for insurance plan endpoints."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
 import unittest
@@ -327,6 +328,14 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
             await service.create_or_get_plan_from_draft(**request)
         self.assertEqual([p.id for p in await service.find_plan(self.owner)], [self.plan_id])
 
+    async def test_interrupted_direct_plan_creation_rolls_back(self):
+        service = InsurancePlanService(self.session)
+        with patch.object(self.session, "commit", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await service.create_plan(self.owner, self.draft)
+        self.assertFalse(self.session.session.in_transaction())
+        self.assertEqual([p.id for p in await service.find_plan(self.owner)], [self.plan_id])
+
     async def test_failed_commit_does_not_consume_confirmation_key(self):
         save = InsurancePlanService(self.session).create_or_get_plan_from_draft
         request = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=self.draft)
@@ -366,25 +375,18 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_delete_plan_rejects_applying_and_insured_plans(self):
-        # 1. 部分投保（applying）禁止删除
-        self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
-        )
-        applying_res = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
-        self.assertEqual(applying_res.status_code, 409)
-        self.assertEqual(applying_res.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
-
-        # 2. 全部投保（insured）同样禁止删除
-        self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_2}/insured",
-        )
-        insured_res = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
-        self.assertEqual(insured_res.status_code, 409)
-        self.assertEqual(insured_res.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
-
-        still_exists = self.client.get(f"/api/v1/insurance-plans/{self.plan_id}")
-        self.assertEqual(still_exists.status_code, 200)
-        self.assertEqual(still_exists.json()["status"], "insured")
+        for status in ("applying", "insured"):
+            with self.subTest(status=status):
+                self.session.session.execute(
+                    text("UPDATE insurance_plans SET status=:status WHERE id=:id"),
+                    {"status": status, "id": self.plan_id.hex},
+                )
+                self.session.session.commit()
+                response = self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
+                plan = self.client.get(f"/api/v1/insurance-plans/{self.plan_id}").json()
+                self.assertEqual(plan["status"], status)
 
     def test_get_plan_returns_owned_plan_and_rejects_foreign_or_missing(self):
         response = self.client.get(
@@ -409,58 +411,15 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(invalid.status_code, 422)
 
-    def test_mark_item_insured_transitions_plan_from_applying_to_insured(self):
-        # 1. 仅第一项投保：方案状态流转为 applying
-        first = self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
-        )
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual(first.json()["status"], "insured")
-
-        plan_mid = self.client.get(
-            f"/api/v1/insurance-plans/{self.plan_id}",
-        ).json()
-        self.assertEqual(plan_mid["status"], "applying")
-
-        # 2. 第二项也投保：方案状态流转为 insured，且重复请求保持幂等
-        for _ in range(2):
-            second = self.client.patch(
-                f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_2}/insured",
-            )
-            self.assertEqual(second.status_code, 200)
-            self.assertEqual(second.json()["status"], "insured")
-
-        plan_done = self.client.get(
-            f"/api/v1/insurance-plans/{self.plan_id}",
-        ).json()
-        self.assertEqual(plan_done["status"], "insured")
-
-    def test_mark_item_insured_rejects_foreign_plan_or_mismatched_item(self):
-        foreign_plan = self.client.patch(
-            f"/api/v1/insurance-plans/{self.other_plan_id}/items/{self.other_item}/insured",
-        )
-        self.assertEqual(foreign_plan.status_code, 404)
-        self.assertEqual(foreign_plan.json()["code"], "INSURANCE_PLAN_NOT_FOUND")
-
-        wrong_item = self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.other_item}/insured",
-        )
-        self.assertEqual(wrong_item.status_code, 404)
-        self.assertEqual(wrong_item.json()["code"], "INSURANCE_PLAN_ITEM_NOT_FOUND")
-        self.assertEqual(self.session.rollback_calls, 2)
-
-    def test_mark_item_insured_rolls_back_on_commit_failure(self):
-        self.session.fail_commit = True
-        with self.assertRaisesRegex(RuntimeError, "injected commit failure"):
-            self.client.patch(
-                f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_1}/insured",
-            )
-        self.assertEqual(self.session.rollback_calls, 1)
-        plan = self.client.get(
-            f"/api/v1/insurance-plans/{self.plan_id}",
-        ).json()
+    def test_direct_insured_endpoint_is_removed_and_does_not_change_plan(self):
+        url = f"/api/v1/insurance-plans/{self.plan_id}"
+        response = self.client.patch(f"{url}/items/{self.item_1}/insured")
+        self.assertEqual(response.status_code, 404)
+        plan = self.client.get(url).json()
         self.assertEqual(plan["status"], "uninsured")
-        self.assertEqual(plan["items"][0]["status"], "uninsured")
+        self.assertEqual([item["status"] for item in plan["items"]], ["uninsured", "uninsured"])
+        self.assertEqual(self.session.session.scalar(text("SELECT count(*) FROM orders")), 0)
+        self.assertEqual(self.session.session.scalar(text("SELECT count(*) FROM policies")), 0)
 
 
 if __name__ == "__main__":

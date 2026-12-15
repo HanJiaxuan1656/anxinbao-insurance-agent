@@ -1,12 +1,13 @@
 import { CalculatorOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import { Alert, Button, InputNumber, Radio, Select, Skeleton, Tag } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { ApiError, createPremiumQuote, getProductPricingSchema } from './api';
 import {
   buildInitialPricingAnswers,
   formatQuoteCurrency,
   pricingModeMeta,
+  quoteMatchesAnswers,
   resolvePricingFieldOptions,
   validatePricingAnswers,
 } from './pricingState';
@@ -18,6 +19,7 @@ interface PricingCalculatorProps {
   insuredProfile?: Record<string, unknown> | null;
   quote: PremiumQuote | null;
   onQuoteChange: (quote: PremiumQuote | null) => void;
+  onNext: () => void;
   onSessionExpired: () => void;
 }
 
@@ -25,8 +27,9 @@ export function PricingCalculator({
   accessToken,
   productId,
   insuredProfile,
-  quote,
+  quote: savedQuote,
   onQuoteChange,
+  onNext,
   onSessionExpired,
 }: PricingCalculatorProps) {
   const [schema, setSchema] = useState<PricingSchema | null>(null);
@@ -36,17 +39,29 @@ export function PricingCalculator({
   const [calculating, setCalculating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [staleHint, setStaleHint] = useState(false);
+  // 只在进入此步骤时恢复已试算的输入，新报价返回时无需重新请求表单。
+  const [initialQuote] = useState(savedQuote);
+  const activeRequest = useRef<AbortController | null>(null);
+  const quote = schema && savedQuote && quoteMatchesAnswers(schema, answers, savedQuote)
+    ? savedQuote : null;
 
   useEffect(() => {
     const controller = new AbortController();
     setLoadingSchema(true);
+    setSchema(null);
+    setCalculating(false);
     setError(null);
     setStaleHint(false);
     getProductPricingSchema(productId, 'premium_by_coverage', controller.signal)
       .then((loaded) => {
         if (controller.signal.aborted) return;
+        if (loaded.product_id !== Number(productId)) throw new Error('试算产品已变化，请重新进入投保页');
+        const init = buildInitialPricingAnswers(loaded, insuredProfile, initialQuote);
+        if (initialQuote && !quoteMatchesAnswers(loaded, init.answers, initialQuote)) {
+          onQuoteChange(null);
+          setStaleHint(true);
+        }
         setSchema(loaded);
-        const init = buildInitialPricingAnswers(loaded, insuredProfile);
         setAnswers(init.answers);
         setPrefilledLabels(init.prefilledLabels);
       })
@@ -58,43 +73,63 @@ export function PricingCalculator({
       .finally(() => {
         if (!controller.signal.aborted) setLoadingSchema(false);
       });
-    return () => controller.abort();
-  }, [insuredProfile, productId]);
+    return () => {
+      controller.abort();
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
+  }, [initialQuote, insuredProfile, onQuoteChange, productId]);
 
   function updateField(key: string, value: unknown) {
+    if (answers[key] === value) return;
     setAnswers((prev) => ({ ...prev, [key]: value }));
     setError(null);
-    if (quote) {
+    if (savedQuote || activeRequest.current) {
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+      setCalculating(false);
       setStaleHint(true);
       onQuoteChange(null);
     }
   }
 
   async function calculate() {
-    if (!schema || calculating) return;
+    if (!schema || activeRequest.current) return;
     const validationError = validatePricingAnswers(schema, answers);
     if (validationError) {
       setError(validationError);
       return;
     }
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setCalculating(true);
+    if (savedQuote) onQuoteChange(null);
     setError(null);
     try {
       const result = await createPremiumQuote(accessToken, {
         product_id: schema.product_id,
         scenario: schema.scenario,
         answers,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!quoteMatchesAnswers(schema, answers, result)) {
+        setError('报价与当前试算条件不一致，请重新计算保费。');
+        return;
+      }
       setStaleHint(false);
       onQuoteChange(result);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       if (reason instanceof ApiError && reason.status === 401) {
         onSessionExpired();
         return;
       }
       setError(reason instanceof Error ? reason.message : '保费试算失败，请检查参数后重试');
     } finally {
-      setCalculating(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setCalculating(false);
+      }
     }
   }
 
@@ -215,7 +250,7 @@ export function PricingCalculator({
       </div>
 
       {error ? <Alert showIcon type="error" message={error} /> : null}
-      {staleHint && !quote ? (
+      {staleHint && !quote && !calculating && !error ? (
         <Alert
           showIcon
           type="warning"
@@ -267,6 +302,11 @@ export function PricingCalculator({
           ) : null}
         </div>
       ) : null}
+      <div className="application-actions">
+        <Button type="primary" disabled={!quote || calculating} onClick={onNext}>
+          下一步
+        </Button>
+      </div>
     </div>
   );
 }

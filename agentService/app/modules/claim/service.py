@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -47,6 +47,12 @@ class ClaimStatusTransitionError(ApplicationError):
     status_code = 409
     code = "INVALID_CLAIM_TRANSITION"
     message = "当前理赔状态不支持变更为目标状态"
+
+
+class ClaimReviewConflictError(ApplicationError):
+    status_code = 409
+    code = "CLAIM_REVIEW_CONFLICT"
+    message = "该案件已被其他审核操作更新，请刷新后核对最新结果"
 
 
 class ClaimAmountRequiredError(ApplicationError):
@@ -119,7 +125,7 @@ class ClaimService:
             )
             await self.session.commit()
             return created
-        except Exception:
+        except BaseException:
             await self.session.rollback()
             raise
 
@@ -195,6 +201,9 @@ class ClaimService:
             raise AgentClaimNotFoundError
         claim, policy, product, user = found
 
+        if data.expected_updated_at is not None and data.expected_updated_at != claim.updated_at:
+            raise ClaimReviewConflictError
+
         allowed = CLAIM_ALLOWED_TRANSITIONS.get(claim.status, frozenset())
         if data.status not in allowed:
             current_label = CLAIM_STATUS_LABELS.get(claim.status, claim.status)
@@ -209,18 +218,18 @@ class ClaimService:
         if data.status in ("approved", "paid") and next_amount is None:
             raise ClaimAmountRequiredError
 
-        now = datetime.now(timezone.utc)
-        claim.status = data.status
-        if data.amount is not None:
-            claim.amount = data.amount
-        claim.review_note = data.review_note
-        claim.reviewed_at = now
-        claim.updated_at = now
+        # 即使同一时刻连续审核、状态未变，也必须推进版本时间。
+        previous = claim.updated_at
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        now = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
         try:
-            await self.session.flush()
-            await self.session.refresh(claim)
+            updated = await self.repository.update_review_if_current(claim, data, now)
+            if updated is None:
+                raise ClaimReviewConflictError
+            result = AgentClaimRead.from_parts(updated, policy, product, user)
             await self.session.commit()
         except BaseException:
             await self.session.rollback()
             raise
-        return AgentClaimRead.from_parts(claim, policy, product, user)
+        return result

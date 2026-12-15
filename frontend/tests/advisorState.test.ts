@@ -329,6 +329,10 @@ test('仅全未投保方案允许删除，投保中或已投保方案不可删�
   assert.equal(canDeleteInsurancePlan(applying), false);
   assert.match(getPlanDeleteDisabledReason(applying) ?? '', /不可删除/);
 
+  const pending = samplePlan('applying', ['applying', 'uninsured']);
+  assert.equal(canDeleteInsurancePlan(pending), false);
+  assert.match(getPlanDeleteDisabledReason(pending) ?? '', /待支付/);
+
   const insured = samplePlan('insured', ['insured']);
   assert.equal(canDeleteInsurancePlan(insured), false);
 

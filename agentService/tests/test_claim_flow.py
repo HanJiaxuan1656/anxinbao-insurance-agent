@@ -43,7 +43,7 @@ from app.modules.claim.agent_router import (
     get_agent_claim_service,
     router as agent_claim_router,
 )
-from app.modules.claim.agent_schemas import CLAIM_STATUSES
+from app.modules.claim.agent_schemas import CLAIM_STATUSES, AgentClaimUpdate
 from app.modules.claim.router import get_claim_service, router as user_claim_router
 from app.modules.policy.service import PolicyNotFoundError
 
@@ -749,6 +749,13 @@ class AgentClaimApiTests(unittest.TestCase):
             )
         )
 
+    def test_cancelled_claim_creation_rolls_back_before_reusing_session(self):
+        with patch.object(self.session, "commit", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                self.create_sample_claim(self.owner, self.owner_policy_id)
+        self.assertFalse(self.session.session.in_transaction())
+        self.assertEqual(asyncio.run(self.service.list_claims(self.owner)), [])
+
     def test_idempotent_draft_creation_and_conflict_protection(self):
         thread_id = uuid4()
         draft_id = uuid4()
@@ -828,6 +835,51 @@ class AgentClaimApiTests(unittest.TestCase):
         status_param = next(item for item in openapi_params if item["name"] == "status")
         enum_values = status_param["schema"]["anyOf"][0]["enum"]
         self.assertEqual(enum_values, list(CLAIM_STATUSES))
+
+    def test_concurrent_payout_survives_an_older_review_even_without_a_client_version(self):
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id)
+        asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(status="approved")))
+        read = self.service.repository.find_any_with_relations
+
+        async def read_then_pay(claim_id):
+            original = await read(claim_id)
+            with Session(self.engine, expire_on_commit=False) as other:
+                paid = await ClaimService(AsyncSessionFacade(other)).update_claim(
+                    claim_id, AgentClaimUpdate(status="paid", amount="1000", review_note="赔付完成")
+                )
+                self.assertEqual(paid.status, "paid")
+            return original
+
+        with (
+            patch.object(self.service.repository, "find_any_with_relations", read_then_pay),
+            TestClient(self.make_app(include_user_router=True)) as client,
+        ):
+            response = client.patch(
+                f"/api/v1/agent/claims/{claim.id}", headers=self.headers(self.key),
+                json={"status": "reviewing", "amount": "300", "review_note": "过时的审核"},
+            )
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["code"], "CLAIM_REVIEW_CONFLICT")
+            current = client.get(f"/api/v1/claims/{claim.id}").json()
+            self.assertEqual(current["status"], "paid")
+            self.assertEqual(current["amount"], "1000.00")
+            self.assertEqual(current["review_note"], "赔付完成")
+
+    def test_older_workbench_form_cannot_overwrite_a_same_status_review(self):
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id)
+        url = f"/api/v1/agent/claims/{claim.id}"
+        with TestClient(self.make_app()) as client:
+            headers = self.headers(self.key)
+            first = client.patch(url, headers=headers, json={"status": "reviewing"}).json()
+            payload = {"status": "reviewing", "expected_updated_at": first["updated_at"]}
+            saved = client.patch(url, headers=headers, json={**payload, "review_note": "已核对材料"})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            stale = client.patch(url, headers=headers, json={**payload, "review_note": "旧窗口"})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["code"], "CLAIM_REVIEW_CONFLICT")
+            current = client.get("/api/v1/agent/claims", headers=headers).json()[0]
+            self.assertEqual(current["review_note"], "已核对材料")
+            self.assertEqual(current["updated_at"], saved.json()["updated_at"])
 
     def test_claim_review_transitions_validation_and_user_visibility(self):
         claim = self.create_sample_claim(self.owner, self.owner_policy_id, amount=None)

@@ -78,7 +78,7 @@
 ## 核心特性
 
 - **多智能体编排**采用一张包含 14 个节点的 LangGraph 父图。闲聊、方案推荐、理赔和转人工各有一个 Agent 子图。各工作流独立注册节点和连线，方案、理赔和工单分别管理草稿、校验、确认和重试。
-- **Human-in-the-loop 与方案管理**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。顾问页「我的方案」抽屉与「个人中心」统一展示方案及明细投保状态、跳转 `/apply` 完成投保并支持删除未投保方案；前端、接口与 AI 工具统一对已投保（`insured`）和投保中（`applying`）方案实施不可删除保护。投保支付时同事务幂等生成订单与有效保单，并在查询订单/保单时兼容自愈补齐存量已投保方案项。
+- **Human-in-the-loop 与方案管理**：方案保存前先经 `validate_plan` 核对产品库存在性、在售状态与名称/险种一致性并签发草稿 ID，再进入 `confirm_plan` 通过 `interrupt` 暂停等待用户决策（确认保存 / 继续调整 / 暂不生成方案）；拒绝时携带原因跳回推荐节点重做，确认通过才写入 `insurance_plans` 与明细表。顾问页「我的方案」抽屉与「个人中心」统一展示方案及明细投保状态、跳转 `/apply` 完成投保并支持删除未投保方案；前端、接口与 AI 工具统一对已投保（`insured`）和投保中（`applying`）方案实施不可删除保护。下单后关联明细进入投保中，取消后可重新下单。只有模拟支付成功才会签发保单。
 - **动态保费试算与完整投保闭环**：`pricing` 模块内置三层试算策略（`table` 费率表精确查表 → `mock_adapter` 适配器规则试算 → `demo_formula` 按险种公式估算），覆盖全部 48 款产品并为推荐子图提供实时算价工具；投保页（`/apply`）串联动态试算、客户告知、健康告知（异常项引导带上下文转人工核保复议）、投保人/被保人/受益人填单与服务端年龄一致性核保、基于 `quote_id` 的幂等建单与模拟支付签发保单（脱敏证件存储），支持单产品直投与方案项联动投保，个人中心支持对 `pending_payment` 订单直接支付或取消。核保年龄由 18 位身份证出生日期与被保人自填出生日期交叉核对后按实际周岁计算，非居民身份证必须填写出生日期，防止以非标准证件号绕过试算年龄校验；费率表职业类别按区间双向重叠匹配。建单、支付与取消各自执行幂等键指纹、状态白名单与归属校验，健康告知异常返回 `UNDERWRITING_MANUAL_REVIEW_REQUIRED` 并由前端引导转人工，不生成待支付订单。
 - **智能理赔与审核闭环**：`claim` 子图支持在对话中查询名下保单与理赔进度、按保单产品检索条款并带 `[ref-xxx]` 引用回答理赔材料与责任、以及收集保障中（`active`）保单与出险说明生成草稿（带单轮工具轮次熔断保护）；父图 `validate_claim` 核验保单归属与保障状态并签发草稿 ID，`confirm_claim` 中断展示可编辑理赔确认卡（支持切换保障中保单、填写或修改金额与出险说明）；确认后按 `thread_id + draft_id` 幂等落库创建 `submitted` 案件，并在「个人中心 → 理赔记录」同步展示后续审核结论、审核意见与最近审核时间。
 - **转人工工单闭环**：`human_handoff` 子图归纳诉求并收集姓名、有效电话、问题与咨询分类（带单轮工具轮次熔断保护），`validate_handoff` 校验并签发草稿 ID，`confirm_handoff` 中断展示六字段可编辑确认卡（确认提交 / 暂不提交）；确认后按 `thread_id + draft_id` 幂等写入工单，手机号与保单号脱敏返回，前端提供工单抽屉同步查看全部 6 种状态及客服处理说明。
@@ -192,7 +192,7 @@ hm-insurance/
 │   │   └── main.py               # 应用入口与生命周期
 │   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / eval_e2e.py 多轮评测 / export_demo_seed.py 演示数据导出）
 │   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
-│   ├── tests/                    # unittest 离线回归测试（340 项）
+│   ├── tests/                    # unittest 离线回归测试（368 项）
 │   ├── Dockerfile                # 后端服务容器镜像
 │   └── requirements.txt          # 后端运行依赖清单
 ├── frontend/                     # React 前端
@@ -208,12 +208,12 @@ hm-insurance/
 │   ├── src/AgentTicketPage.tsx   # 独立客服与理赔工作台页（密钥访问，Tab 切换）
 │   ├── src/agentTicketState.ts   # 工单状态与筛选纯函数
 │   ├── src/agentClaimState.ts    # 理赔审核状态流转与表单校验纯函数
-│   ├── tests/                    # Node 内置测试（44 项）
+│   ├── tests/                    # Node 内置测试（50 项）
 │   ├── Dockerfile                # 前端生产镜像（Vite 构建 + Nginx 反代）
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   ├── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
-│   └── postgres/migrations/      # 已初始化库的 V15 / V16 / V17 幂等增量迁移
+│   └── postgres/migrations/      # 已初始化库的 V15 至 V18 幂等增量迁移
 ├── docs/
 │   ├── evaluation/               # RAG 检索基准、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
@@ -416,14 +416,13 @@ VITE_BACKEND_PORT=8001
 | GET | `/api/v1/insurance-plans` | Bearer | 查询当前用户全部保险方案列表与明细状态 |
 | GET | `/api/v1/insurance-plans/{plan_id}` | Bearer | 查询指定保险方案详情与明细状态 |
 | DELETE | `/api/v1/insurance-plans/{plan_id}` | Bearer | 删除指定未投保保险方案（含投保记录时返回 409） |
-| PATCH | `/api/v1/insurance-plans/{plan_id}/items/{item_id}/insured` | Bearer | 标记方案内产品已投保并联动主方案状态，同事务幂等生成演示订单与有效保单 |
-| GET | `/api/v1/policies` | Bearer | 当前用户保单列表（返回前幂等自愈补齐存量已投保方案项） |
+| GET | `/api/v1/policies` | Bearer | 当前用户保单列表 |
 | GET | `/api/v1/policies/{policy_id}` | Bearer | 查询指定保单详情 |
-| GET | `/api/v1/orders` | Bearer | 当前用户订单列表（返回前幂等自愈补齐存量已投保方案项） |
-| POST | `/api/v1/orders` | Bearer | 校验试算单、告知与核保规则并幂等创建待支付订单 |
+| GET | `/api/v1/orders` | Bearer | 当前用户订单列表 |
+| POST | `/api/v1/orders` | Bearer | 校验试算单、告知与核保规则，幂等创建待支付订单并将关联明细设为投保中 |
 | GET | `/api/v1/orders/{order_id}` | Bearer | 查询指定订单详情 |
 | POST | `/api/v1/orders/{order_id}/pay` | Bearer | 模拟支付确认、签发保单（含脱敏证件与受益人）并联动方案状态 |
-| POST | `/api/v1/orders/{order_id}/cancel` | Bearer | 取消本人待支付订单并释放试算单重投权限 |
+| POST | `/api/v1/orders/{order_id}/cancel` | Bearer | 取消本人待支付订单，释放关联明细并重新计算方案状态 |
 | GET | `/api/v1/claims` | Bearer | 当前用户理赔记录列表（含审核意见与最近审核时间） |
 | GET | `/api/v1/claims/{claim_id}` | Bearer | 查询指定理赔案件详情 |
 | POST | `/api/v1/claims` | Bearer | 为名下保障中（`active`）保单提交理赔申请 |
@@ -467,21 +466,35 @@ VITE_BACKEND_PORT=8001
 
 ### 已保存方案管理、个人中心与删除保护
 
-顾问页顶栏「我的方案」抽屉与商城「个人中心」（`/profile?tab=plans`）均调用 `GET /api/v1/insurance-plans` 展示当前用户的全部方案及明细投保状态，支持点击「去投保 / 继续投保」跳转 `/apply` 完成投保演示；从 `/apply` 返回时可回到 `/advisor?drawer=plans` 或 `/profile?tab=plans` 同步最新状态。调用 `PATCH /api/v1/insurance-plans/{plan_id}/items/{item_id}/insured` 完成投保时，同一事务内会按 `plan-item:{plan_id}:{item_id}` 幂等生成已完成订单与 365 天有效期的演示保单；查询 `/api/v1/policies` 或 `/api/v1/orders` 时亦会为存量已投保方案项做幂等自愈补齐。
+顾问页「我的方案」和个人中心均展示方案与明细状态。未投保明细可点击「去投保」进入 `/apply` 进行保费试算与核保。投保中的明细可点击「继续投保」打开原订单。只有处于投保中的明细有唯一一笔待支付订单，且订单中的方案、明细及产品相符时，才会返回 `pending_order_id`。若有多笔待支付订单，请先在「我的订单」取消多余订单。
+
+| 操作 | 订单 | 对应方案明细 | 主方案 |
+| --- | --- | --- | --- |
+| 核保通过并下单 | `pending_payment` | `applying` | `applying` |
+| 取消待支付订单 | `cancelled` | 无其他待支付订单时恢复 `uninsured`，保留已投保明细 | 全部明细未投保时恢复 `uninsured` |
+| 模拟支付成功 | `completed` | `insured` | 全部明细已投保为 `insured`，否则为 `applying` |
+
+试算页从已核对的报价恢复输入。修改年龄、保额、免赔额等参数会取消正在进行的试算并清空旧报价。只有产品、试算模板版本和参数都匹配的报价才能用于下一步。整数和金额按数值比较，免赔额 0 与未填写分开处理，普通选项仍按原值和类型比较。
+
+每次操作在同一事务中更新订单与关联方案。同一明细重复提交相同请求返回原订单，已有待支付订单时另行下单返回 `409`。唯一的线上模拟出单入口为 `POST /api/v1/orders/{order_id}/pay`，重复支付返回同一保单。新建订单时检查试算单有效期。已受理的同一请求在报价过期后重试仍返回原订单。取消订单后再下单会重新校验报价。续付时仍要核对原始报价的用户、产品和金额。旧的直接标记投保接口已移除。查询订单或保单时不会创建任何交易记录。
+
+历史订单的明细和推荐快照中至少要有一份完整的方案关联，且编号不能互相矛盾。发现异常时，系统拦截支付并保护能识别的关联方案。用户仍可在「我的订单」取消订单。只有能够唯一核实用户、方案明细和产品时才会释放明细。若取消后方案仍显示投保中，请联系人工客服核对。
 
 为避免误删已产生投保事实的记录，前端抽屉、个人中心、HTTP 接口与 AI 工具 `delete_insurance_plan` 执行统一保护规则：
 
-- 仅当主方案及全部明细均为 `uninsured`（未投保）时才允许删除；
+- 仅当主方案及全部明细均为 `uninsured`（未投保）且没有关联的待支付订单时才允许删除。
 - 当方案处于 `applying`（投保中）或 `insured`（已投保）时：前端禁用删除按钮并给出提示，`DELETE /api/v1/insurance-plans/{plan_id}` 返回 `409 Conflict`（`INSURANCE_PLAN_NOT_DELETABLE`），AI 工具单删返回受保护拦截信息，AI 批量删除（`all_plans=true`）则只删除未投保方案并报告受保护跳过的数量。
 
 ### 智能理赔闭环与后台审核
 
-意图路由将报案、理赔责任、理赔材料、理赔流程与进度查询分发至 `claim` 子图，并在多轮追问保单选择或出险说明期间保持该工作流。子图可调用 `list_my_policies`（含存量已投保方案项自愈）、`list_my_claims`、`query_product_clause`（与咨询顾问共享 `ClauseRefCounter` 与 `[ref-xxx]` 引用溯源通道）及 `save_claim_draft`。当用户明确要发起报案且选定保障中（`active`）保单与出险说明后，父图 `validate_claim` 核验保单归属与保障状态并签发 `draft_id`，`confirm_claim` 通过 `interrupt` 展示可编辑理赔确认卡片：
+意图路由将报案、理赔责任、理赔材料、理赔流程与进度查询分发至 `claim` 子图，并在多轮追问保单选择或出险说明期间保持该工作流。子图可调用 `list_my_policies`、`list_my_claims`、`query_product_clause`（与咨询顾问共享 `ClauseRefCounter` 与 `[ref-xxx]` 引用溯源通道）及 `save_claim_draft`。当用户明确要发起报案且选定保障中（`active`）保单与出险说明后，父图 `validate_claim` 核验保单归属与保障状态并签发 `draft_id`，`confirm_claim` 通过 `interrupt` 展示可编辑理赔确认卡片：
 
 - **approve**：将卡片内编辑的保单、金额与出险说明按白名单合并校验，按 `(thread_id, draft_id)` 幂等写入 `claims` 表（`status="submitted"`）；校验失败或保单非 `active` 时在重试上限内退回理赔子图引导修正；
 - **discard**：清空草稿直接结束本轮。
 
 独立工作台（`/agent/tickets` 与 `/agent/claims`）通过 `X-Agent-Key` 接入 `GET / PATCH /api/v1/agent/claims`，支持按状态筛选与抽屉审核：状态遵循 `submitted → reviewing → approved / rejected → paid` 约束（`rejected` 可打回 `reviewing` 重审，`paid` 为终态不可回退），驳回必填 `review_note`，`approved` / `paid` 必须明确核定金额，审核意见与最近审核时间同步回显在用户「个人中心 → 理赔记录」。
+
+工作台提交审核时，将打开案件时的 `updated_at` 原样传入 `expected_updated_at`。后端按案件编号、原状态和更新时间执行条件更新。并发写入或表单版本过期时返回 `409 CLAIM_REVIEW_CONFLICT`，工作台刷新列表，已提交的金额和备注保持不变。旧客户端可省略该字段，服务端仍检查本次读取到写入之间的版本变化。
 
 ### 转人工工单确认
 
@@ -548,14 +561,14 @@ python scripts/eval_e2e.py --collect               # 仅限测试环境，会调
 
 ## 测试与构建
 
-后端离线回归测试（340 项）：
+后端离线回归测试（368 项）：
 
 ```bash
 cd agentService
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、产品名称归一化与简称解析、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、投保幂等生成订单与保单、存量已投保方案自愈补齐、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、智能理赔子图消息清洗与轮次熔断、理赔草稿校验/确认中断/幂等建单与跨用户冲突保护、理赔审核端密钥校验/状态流转矩阵/必填核定金额与驳回说明、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、动态保费试算三层策略与职业区间双向匹配、试算单鉴权与参数校验、核保年龄双源核对与非身份证号出生日期拦截、健康告知异常人工复议、支付与取消状态白名单、脱敏出单与待支付订单取消重投、RAG 并发锁与导入失败补偿、Markdown 条款跳过 PDF 解析与整篇优化、PDF 条款仍执行整篇优化、优先复用已优化 Markdown 缓存开关与回退、MINERU_TOKEN 按需校验、基础配置默认值、条款路径与空内容校验，以及导入脚本 `--product-ids` 的区间/列表解析、缺失 ID 拦截、`--prefer-optimized` 参数透传与 `--if-empty` 空库幂等跳过逻辑等。
+测试使用标准库 `unittest`，外部数据库、模型与 Milvus 调用由离线替代对象隔离（部分仓储与认证测试基于内存 SQLite）。覆盖范围包括注册登录与 JWT 验签/伪造 `x-user-id` 拦截、聊天前置校验与无中断/过期草稿拦截、SSE 心跳与断流清理、同轮多产品条款与候选产品引用隔离、产品名称归一化与简称解析、会话互斥、画像首轮注入、方案产品一致性校验、方案列表与详情查询及投保状态联动、下单与支付幂等、取消与删除保护、历史保单只读展示、保单/订单/理赔跨用户隔离与有效保单理赔申请校验、仅未投保方案可删除与已投保/投保中方案双通道（HTTP 409 / AI 工具）拦截回滚、智能理赔子图消息清洗与轮次熔断、理赔草稿校验/确认中断/幂等建单与跨用户冲突保护、理赔审核端密钥校验/状态流转矩阵/必填核定金额与驳回说明、转人工子图消息清洗与工具轮次熔断、工单草稿校验与确认/载荷校验退回、中断类型识别与载荷校验、工单幂等与脱敏、问题描述用户视角契约、客服端点密钥校验与未配置禁用、跨用户可见与用户/客服脱敏差异、状态更新前异步刷新 `updated_at` 与备注必填、非法状态与未知工单、动态保费试算三层策略与职业区间双向匹配、试算单鉴权与参数校验、核保年龄双源核对与非身份证号出生日期拦截、健康告知异常人工复议、支付与取消状态白名单、脱敏出单与待支付订单取消重投、RAG 并发锁与导入失败补偿、Markdown 条款跳过 PDF 解析与整篇优化、PDF 条款仍执行整篇优化、优先复用已优化 Markdown 缓存开关与回退、MINERU_TOKEN 按需校验、基础配置默认值、条款路径与空内容校验，以及导入脚本 `--product-ids` 的区间/列表解析、缺失 ID 拦截、`--prefer-optimized` 参数透传与 `--if-empty` 空库幂等跳过逻辑等。
 
 前端单元测试、代码检查与构建：
 
@@ -566,9 +579,9 @@ npm run lint
 npm run build
 ```
 
-前端单元测试 44 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射与画像预填校验、投保客户/健康告知与投保人/被保人/受益人校验、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
+前端单元测试 50 项覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与中文/英文画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 340 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 368 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。
 
 ## 已知限制
 
@@ -576,9 +589,9 @@ npm run build
 
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
-- **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。另外，`GET /api/v1/policies` 与 `GET /api/v1/orders` 为兼容存量已投保方案在读路径执行了幂等自愈写入（并发由唯一索引与回滚保护，若后续迁移只读从库应拆至离线脚本）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 340 项后端与 44 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
-- **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V17 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化仍由 init SQL 完成。
+- **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 368 项后端与 50 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **后台密钥与数据库迁移**：客服与理赔工作台使用固定共享密钥，任何拿到密钥的人都能读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示，不对公网开放。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V18 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化仍由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License

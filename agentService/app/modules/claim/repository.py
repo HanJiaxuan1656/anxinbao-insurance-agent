@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.pagination import paginate_rows
@@ -11,7 +11,7 @@ from app.modules.auth.models import User
 from app.modules.policy.models import Policy
 from app.modules.product.models import Product
 
-from .agent_schemas import AgentClaimRead
+from .agent_schemas import AgentClaimRead, AgentClaimUpdate
 from .models import Claim
 from .schemas import ClaimRead
 
@@ -164,6 +164,29 @@ class ClaimRepository:
             AgentClaimRead.from_parts(claim, policy, product, user)
             for claim, policy, product, user in rows
         ], total
+
+    async def update_review_if_current(
+        self, claim: Claim, data: AgentClaimUpdate, now: datetime
+    ) -> Claim | None:
+        """状态校验和写入之间若另有审核提交，不覆盖对方的金额、备注或终态。"""
+        statement = (
+            update(Claim)
+            .where(
+                Claim.id == claim.id,
+                Claim.status == claim.status,
+                Claim.updated_at == claim.updated_at,
+            )
+            .values(
+                status=data.status,
+                amount=data.amount if data.amount is not None else claim.amount,
+                review_note=data.review_note,
+                reviewed_at=now,
+                updated_at=now,
+            )
+            .returning(Claim)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+        return await self.session.scalar(statement)
 
     async def find_any_with_relations(
         self, claim_id: UUID

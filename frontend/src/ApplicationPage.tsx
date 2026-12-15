@@ -8,14 +8,15 @@ import {
   PayCircleOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Checkbox, Input, Radio, Select, Steps, Tag } from 'antd';
-import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, Input, Radio, Select, Spin, Steps, Tag } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   ApiError,
   cancelOrder,
   createOrder,
   getInsurancePlan,
+  getOrder,
   listProducts,
   payOrder,
 } from './api';
@@ -25,6 +26,7 @@ import {
   createInitialPartyForm,
   CUSTOMER_DISCLOSURES,
   HEALTH_DISCLOSURE_QUESTIONS,
+  isPendingPlanOrder,
   isStandardCnId18,
   parseAgeFromBirthDate,
   parseAgeFromIdNo,
@@ -94,6 +96,8 @@ export function ApplicationPage({
   const [cancelling, setCancelling] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [paid, setPaid] = useState(false);
+  const [loadingPlan, setLoadingPlan] = useState(Boolean(planId));
+  const [planIssue, setPlanIssue] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [manualReviewRequired, setManualReviewRequired] = useState(false);
   const [summary, setSummary] = useState<ApplicationItemSummary | null>(null);
@@ -120,61 +124,64 @@ export function ApplicationPage({
         const [products, planRaw] = await Promise.all([
           listProducts('all', controller.signal).catch(() => [] as Product[]),
           planId
-            ? getInsurancePlan(session.accessToken, planId, controller.signal).catch(() => null)
+            ? getInsurancePlan(session.accessToken, planId, controller.signal)
             : Promise.resolve(null),
         ]);
         if (controller.signal.aborted) return;
 
-        if (
-          planRaw &&
-          typeof planRaw === 'object' &&
-          planRaw.insured_profile &&
-          typeof planRaw.insured_profile === 'object'
-        ) {
-          setInsuredProfile(planRaw.insured_profile);
-        } else {
-          setInsuredProfile(null);
-        }
-
-        const product = products.find((p) => String(p.id) === String(productId));
-        const planItems = extractPlanItems(planRaw);
-        const planItem = planItems.find(
-          (item) =>
-            (itemId && String(item.id) === itemId) ||
-            (productId && String(item.product_id) === productId),
+        setInsuredProfile(planRaw?.insured_profile ?? null);
+        const product = products.find((p) => String(p.id) === productId);
+        const planItem = planRaw?.items.find(
+          (item) => item.id === itemId && String(item.product_id) === productId,
         );
-
+        if (planId && !planItem) {
+          setPlanIssue('未找到匹配的方案明细，请返回方案列表确认。');
+          return;
+        }
         if (product || planItem) {
           setSummary({
             productName: String(planItem?.product_name ?? product?.name ?? `产品 ${productId ?? ''}`),
             category: String(planItem?.category ?? product?.category ?? '') || undefined,
             insurer: product?.insurer,
-            budget: (planItem?.annual_premium_budget as string | number | null | undefined) ?? product?.min_premium,
-            reason: (planItem?.recommendation_reason as string | null | undefined) ?? product?.description,
+            budget: planItem?.annual_premium_budget ?? product?.min_premium,
+            reason: planItem?.recommendation_reason ?? product?.description,
           });
-          if (String(planItem?.status ?? '').toLowerCase() === 'insured') {
-            setPaid(true);
+        }
+        if (planItem?.status === 'insured') {
+          setPaid(true);
+        } else if (planId && planItem?.status === 'applying') {
+          if (!planItem.pending_order_id) {
+            setPlanIssue('无法确认对应的待支付订单，请到“我的订单”核对。若订单已取消但方案仍显示投保中，请联系客服。');
+            return;
           }
+          const order = await getOrder(session.accessToken, planItem.pending_order_id, controller.signal);
+          if (controller.signal.aborted) return;
+          if (!isPendingPlanOrder(order, planId, planItem.id, planItem.product_id)) {
+            setPlanIssue('订单状态已变化，请到“我的订单”查看最新记录。');
+            return;
+          }
+          setCreatedOrder(order);
+          setCurrentStep(4);
         }
       } catch (reason) {
-        if (reason instanceof DOMException && reason.name === 'AbortError') return;
+        if (controller.signal.aborted) return;
         if (reason instanceof ApiError && reason.status === 401) {
           onSessionExpired();
+          return;
         }
+        setPlanIssue(reason instanceof Error ? reason.message : '无法加载原方案或订单，请稍后重试。');
+      } finally {
+        if (!controller.signal.aborted) setLoadingPlan(false);
       }
     }
     void loadItemSummary();
     return () => controller.abort();
   }, [itemId, onSessionExpired, planId, productId, session.accessToken]);
 
-  function handleQuoteChange(nextQuote: PremiumQuote | null) {
+  const handleQuoteChange = useCallback((nextQuote: PremiumQuote | null) => {
     setQuote(nextQuote);
     setError(null);
-    if (createdOrder) {
-      setCreatedOrder(null);
-      clientRequestIdRef.current = makeClientRequestId();
-    }
-  }
+  }, []);
 
   function updatePartyForm(patch: Partial<ApplicationPartyForm>) {
     setPartyForm((prev) => syncSelfInsuredFields({ ...prev, ...patch }));
@@ -232,7 +239,7 @@ export function ApplicationPage({
   }
 
   async function pay() {
-    if (!createdOrder || paying || paid) return;
+    if (!createdOrder || paying || cancelling || paid) return;
     setPaying(true);
     setError(null);
     try {
@@ -252,14 +259,14 @@ export function ApplicationPage({
   }
 
   async function cancelAndEditOrder() {
-    if (!createdOrder || cancelling) return;
+    if (!createdOrder || paying || cancelling) return;
     setCancelling(true);
     setError(null);
     try {
       await cancelOrder(session.accessToken, createdOrder.id);
       setCreatedOrder(null);
       clientRequestIdRef.current = makeClientRequestId();
-      setCurrentStep(3);
+      setCurrentStep(quote ? 3 : 0);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
         onSessionExpired();
@@ -312,11 +319,13 @@ export function ApplicationPage({
             <h1>{summary?.productName ?? (productId ? `产品 ID：${productId}` : '未选择产品')}</h1>
             <p>
               {summary?.insurer ? `${summary.insurer}承保` : '按真实试算、告知与核保流程填写投保单。'}
-              {quote
-                ? ` · 当前试算年缴 ${formatQuoteCurrency(quote.total_premium)}`
-                : summary?.budget
-                  ? ` · 年缴参考 ¥${summary.budget}`
-                  : ''}
+              {createdOrder
+                ? ` · 订单年缴保费 ${formatQuoteCurrency(createdOrder.total_premium)}`
+                : quote
+                  ? ` · 当前试算年缴 ${formatQuoteCurrency(quote.total_premium)}`
+                  : summary?.budget
+                    ? ` · 年缴参考 ¥${summary.budget}`
+                    : ''}
             </p>
             {summary?.reason ? <p>{summary.reason}</p> : null}
           </div>
@@ -344,18 +353,28 @@ export function ApplicationPage({
             />
           ) : null}
 
-          {paid ? (
+          {loadingPlan ? (
+            <div className="chat-loading"><Spin /></div>
+          ) : planIssue ? (
+            <Alert
+              className="application-plan-issue"
+              showIcon
+              type="warning"
+              message={planIssue}
+              action={onNavigate && (
+                <Button onClick={() => onNavigate('/profile?tab=orders')}>前往我的订单</Button>
+              )}
+            />
+          ) : paid ? (
             <div className="application-step-body">
               <Alert
                 showIcon
                 type="success"
-                message="投保成功，电子保单已签发"
+                message={paymentResult ? '投保成功，电子保单已签发' : '该方案产品已投保'}
                 description={
                   paymentResult
                     ? `保单号：${paymentResult.policy.policy_number} · 订单号：${paymentResult.order.order_number} · 保障生效日期：${formatDateOnly(paymentResult.policy.effective_at)}`
-                    : fromProfile
-                      ? '保单与订单已生成，返回个人中心后可查看最新方案、订单与保单状态。'
-                      : '保单与订单已生成，返回智能顾问或前往个人中心可查看最新保障状态。'
+                    : '请前往个人中心查看已有的订单与保单记录。'
                 }
               />
               {paymentResult ? (
@@ -411,6 +430,7 @@ export function ApplicationPage({
                     insuredProfile={insuredProfile}
                     quote={quote}
                     onQuoteChange={handleQuoteChange}
+                    onNext={() => setCurrentStep(1)}
                     onSessionExpired={onSessionExpired}
                   />
                 ) : (
@@ -652,7 +672,7 @@ export function ApplicationPage({
                     showIcon
                     type="info"
                     message="核保已通过，待支付订单已生成"
-                    description="本系统采用模拟收银台推进订单状态机，确认支付后将立即签发电子保单。"
+                    description="确认模拟支付后将签发电子保单，不会实际扣款。"
                   />
                   <dl className="application-confirm-grid">
                     <div>
@@ -695,9 +715,10 @@ export function ApplicationPage({
                 </div>
               ) : null}
 
-              <div className="application-actions">
-                {currentStep > 0 && currentStep < 4 ? (
+              {currentStep > 0 && <div className="application-actions">
+                {currentStep < 4 ? (
                   <Button
+                    disabled={submittingOrder}
                     onClick={() => {
                       setError(null);
                       setManualReviewRequired(false);
@@ -705,16 +726,6 @@ export function ApplicationPage({
                     }}
                   >
                     上一步
-                  </Button>
-                ) : null}
-
-                {currentStep === 0 ? (
-                  <Button
-                    type="primary"
-                    disabled={!quote || !effectiveProductId}
-                    onClick={() => setCurrentStep(1)}
-                  >
-                    下一步
                   </Button>
                 ) : null}
 
@@ -756,32 +767,24 @@ export function ApplicationPage({
                       disabled={paying}
                       onClick={() => void cancelAndEditOrder()}
                     >
-                      取消订单并返回修改
+                      {quote ? '取消订单并返回修改' : '取消订单并重新试算'}
                     </Button>
                     <Button
                       type="primary"
                       icon={<PayCircleOutlined />}
                       loading={paying}
-                      disabled={!createdOrder}
+                      disabled={!createdOrder || cancelling}
                       onClick={() => void pay()}
                     >
                       确认模拟支付
                     </Button>
                   </>
                 ) : null}
-              </div>
+              </div>}
             </div>
           )}
         </section>
       </main>
     </div>
   );
-}
-
-function extractPlanItems(plan: unknown): Array<Record<string, unknown>> {
-  if (!plan || typeof plan !== 'object') return [];
-  const items = (plan as Record<string, unknown>).items;
-  return Array.isArray(items)
-    ? items.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    : [];
 }

@@ -60,6 +60,9 @@ export function getPlanDeleteDisabledReason(
   plan: Pick<InsurancePlan, 'status' | 'items'>,
 ): string | null {
   if (canDeleteInsurancePlan(plan)) return null;
+  if (plan.items.some((item) => normalizeInsurancePlanStatus(item.status) === 'applying')) {
+    return '方案中有待支付订单，不可删除。可在“我的订单”中支付或取消。';
+  }
   return '已有产品投保或处于投保中，不可删除';
 }
 

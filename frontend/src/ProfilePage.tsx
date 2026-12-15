@@ -336,6 +336,11 @@ export function ProfilePage({
       if (selectedOrder?.id === orderId) {
         setSelectedOrder(cancelled);
       }
+      const item = cancelled.items[0];
+      const snapshot = cancelled.recommendation_snapshot;
+      if (item?.plan_id || item?.plan_item_id || snapshot?.plan_id || snapshot?.plan_item_id) {
+        changePage('plans', page.plans);
+      }
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
         onSessionExpired();
@@ -606,7 +611,7 @@ export function ProfilePage({
                       />
                     ) : null}
                     {orders.length === 0 ? (
-                      <Empty description="暂无订单记录，完成投保支付后将自动生成订单" />
+                      <Empty description="暂无订单记录，提交投保单并通过核保后将生成待支付订单" />
                     ) : (
                       <div className="profile-list">
                         {orders.map((order) => {

@@ -1,8 +1,11 @@
 """Offline tests for underwriting, quote-backed order checkout, mock payment, and policy issuance."""
 
+import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -18,8 +21,10 @@ from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router as plan_router,
 )
+from app.modules.insurance_plan.schemas import InsurancePlanDelete
 from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.order.router import get_order_service, router as order_router
+from app.modules.order.schemas import OrderCreate
 from app.modules.order.service import OrderService
 from app.modules.policy.router import get_policy_service, router as policy_router
 from app.modules.policy.service import PolicyService
@@ -418,28 +423,485 @@ class OrderCheckoutApiTests(unittest.TestCase):
         cancel_done = self.client.post(f"/api/v1/orders/{order['id']}/cancel")
         self.assertEqual(cancel_done.status_code, 409)
 
-    def test_plan_linked_checkout_updates_plan_without_duplicate_backfill(self):
-        quote = self._create_quote(product_id=13, age=30)
-        payload = self._checkout_payload(
-            quote["id"],
-            age=30,
+    def _plan_payload(self, product_id=13, item_id=None, **overrides):
+        return self._checkout_payload(
+            self._create_quote(product_id)["id"],
             plan_id=str(self.plan_id),
-            plan_item_id=str(self.item_id),
+            plan_item_id=str(item_id or self.item_id),
+            **overrides,
         )
-        order = self.client.post("/api/v1/orders", json=payload).json()
-        pay_res = self.client.post(f"/api/v1/orders/{order['id']}/pay")
-        self.assertEqual(pay_res.status_code, 200)
 
-        plan = self.client.get(f"/api/v1/insurance-plans/{self.plan_id}").json()
-        self.assertEqual(plan["status"], "insured")
-        self.assertEqual(plan["items"][0]["status"], "insured")
+    def _create_order(self, payload):
+        response = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
 
-        # 读路径自愈不会对通过新流程出单的方案项重复补建第二张订单或保单
-        for _ in range(2):
-            orders = self.client.get("/api/v1/orders").json()
-            policies = self.client.get("/api/v1/policies").json()
-            self.assertEqual(len(orders), 1)
-            self.assertEqual(len(policies), 1)
+    def _assert_plan(self, status, *item_statuses):
+        response = self.client.get(f"/api/v1/insurance-plans/{self.plan_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        plan = response.json()
+        self.assertEqual(plan["status"], status)
+        self.assertEqual([item["status"] for item in plan["items"]], list(item_statuses))
+        return plan["items"]
+
+    def _replace_order_refs(self, order, item_refs, snapshot_refs, *, legacy=False):
+        """模拟两个历史快照独立保存的关联编号，不改动试算或被保人信息。"""
+        item = dict(order["items"][0])
+        snapshot = dict(order["recommendation_snapshot"])
+        for target, refs in ((item, item_refs), (snapshot, snapshot_refs)):
+            target.pop("plan_id", None)
+            target.pop("plan_item_id", None)
+            target.update(refs)
+        self.db_session.execute(text("""
+            UPDATE orders SET items=:items, recommendation_snapshot=:snapshot WHERE id=:id
+        """), {"items": json.dumps([item]), "snapshot": json.dumps(snapshot), "id": UUID(order["id"]).hex})
+        if legacy:
+            self.db_session.execute(text("UPDATE insurance_plans SET status='uninsured'"))
+            self.db_session.execute(text("UPDATE insurance_plan_items SET status='uninsured'"))
+        self.db_session.commit()
+
+    def _assert_rejected_payment(self, order):
+        url = f"/api/v1/orders/{order['id']}"
+        denied = self.client.post(url + "/pay")
+        self.assertEqual(denied.status_code, 422, denied.text)
+        self.assertEqual(denied.json()["code"], "INVALID_ORDER_QUOTE")
+        self.assertEqual(self.client.get(url).json()["status"], "pending_payment")
+        self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+    def test_pending_checkout_protects_plan_until_payment_and_issues_once(self):
+        payload = self._plan_payload()
+        order = self._create_order(payload)
+        plan_url = f"/api/v1/insurance-plans/{self.plan_id}"
+        self.assertEqual(order["status"], "pending_payment")
+        blocked = self.client.delete(plan_url)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["code"], "INSURANCE_PLAN_NOT_DELETABLE")
+        items = self._assert_plan("applying", "applying")
+        self.assertEqual(items[0].get("pending_order_id"), order["id"])
+        for plans in (self.client.get("/api/v1/insurance-plans").json(),
+                      self.client.get("/api/v1/insurance-plans/page").json()["items"]):
+            self.assertEqual(plans[0]["items"][0]["pending_order_id"], order["id"])
+        self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+        pay_url = f"/api/v1/orders/{order['id']}/pay"
+        paid = self.client.post(pay_url)
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()["order"]["status"], "completed")
+        self.assertEqual(paid.json()["policy"]["status"], "active")
+        items = self._assert_plan("insured", "insured")
+        self.assertIsNone(items[0].get("pending_order_id"))
+        self.assertEqual(self.client.delete(plan_url).status_code, 409)
+        self.assertEqual(self.client.post(pay_url).json()["policy"]["id"], paid.json()["policy"]["id"])
+        self.assertEqual(self._create_order(payload)["id"], order["id"])
+        self.assertEqual(self.client.post("/api/v1/orders", json=self._plan_payload()).status_code, 409)
+        self.assertEqual(len(self.client.get("/api/v1/orders").json()), 1)
+        self.assertEqual(len(self.client.get("/api/v1/policies").json()), 1)
+
+    def test_pending_checkout_replay_conflicts_and_cancel_only_releases_its_own_item(self):
+        payload = self._plan_payload(client_request_id="plan-checkout")
+        order = self._create_order(payload)
+        self.assertEqual(self._create_order(payload)["id"], order["id"])
+        for duplicate in (dict(payload, client_request_id="another-key"), self._plan_payload()):
+            response = self.client.post("/api/v1/orders", json=duplicate)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["code"], "ORDER_CONFLICT")
+        self.assertEqual(len(self.client.get("/api/v1/orders").json()), 1)
+        url = f"/api/v1/orders/{order['id']}"
+        self.current_user = self.other_user
+        self.assertEqual(self.client.post(url + "/cancel").status_code, 404)
+        self.current_user = self.owner
+        self._assert_plan("applying", "applying")
+        self.assertEqual(self.client.post(url + "/cancel").json()["status"], "cancelled")
+        self._assert_plan("uninsured", "uninsured")
+        retry = self._create_order(payload)
+        self.assertNotEqual(retry["id"], order["id"])
+        self.assertEqual(self.client.post(url + "/cancel").status_code, 200)
+        self.assertEqual(self.client.post(url + "/pay").status_code, 409)
+        self._assert_plan("applying", "applying")
+        self.assertEqual(self.client.post(f"/api/v1/orders/{retry['id']}/cancel").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}").status_code, 204)
+        self.assertEqual(self.client.get(url).json()["status"], "cancelled")
+        self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+    def test_mixed_item_states_keep_plan_protected_until_all_are_insured(self):
+        second_id = uuid4()
+        self.db_session.execute(text("""
+            INSERT INTO insurance_plan_items (id, plan_id, product_id, priority, status)
+            VALUES (:id, :plan_id, 16, 2, 'uninsured')
+        """), {"id": second_id.hex, "plan_id": self.plan_id.hex})
+        self.db_session.commit()
+        first = self._create_order(self._plan_payload())
+        self._assert_plan("applying", "applying", "uninsured")
+        payload = self._plan_payload(16, second_id)
+        second = self._create_order(payload)
+        both = self._assert_plan("applying", "applying", "applying")
+        self.assertEqual([i.get("pending_order_id") for i in both], [first["id"], second["id"]])
+        self.assertEqual(self.client.post(f"/api/v1/orders/{second['id']}/cancel").status_code, 200)
+        self._assert_plan("applying", "applying", "uninsured")
+        self.assertEqual(self.client.post(f"/api/v1/orders/{first['id']}/pay").status_code, 200)
+        self._assert_plan("applying", "insured", "uninsured")
+        second = self._create_order(payload)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{second['id']}/cancel").status_code, 200)
+        self._assert_plan("applying", "insured", "uninsured")
+        self.assertEqual(self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}").status_code, 409)
+        second = self._create_order(payload)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{second['id']}/pay").status_code, 200)
+        self._assert_plan("insured", "insured", "insured")
+        self.assertEqual(len(self.client.get("/api/v1/policies").json()), 2)
+
+    def test_bulk_delete_skips_pending_plan_even_if_legacy_status_was_uninsured(self):
+        order = self._create_order(self._plan_payload())
+        other_id = uuid4()
+        self.db_session.execute(text("UPDATE insurance_plan_items SET status='uninsured'"))
+        self.db_session.execute(text("UPDATE insurance_plans SET status='uninsured'"))
+        self.db_session.execute(text("""
+            INSERT INTO insurance_plans (id, user_id, plan_name, status)
+            VALUES (:id, :owner, '可删除方案', 'uninsured')
+        """), {"id": other_id.hex, "owner": self.owner})
+        self.db_session.commit()
+        deleted = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+            self.owner, InsurancePlanDelete(all_plans=True)
+        ))
+        self.assertEqual(deleted.affected_plan_ids, [other_id])
+        self.assertEqual(deleted.protected_plan_ids, [self.plan_id])
+        self.assertEqual(self.client.post("/api/v1/orders", json=self._plan_payload()).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}").status_code, 204)
+
+    def test_legacy_duplicate_pending_orders_require_cancelling_the_extra_order_first(self):
+        original = self._create_order(self._plan_payload())
+        duplicate_id = uuid4()
+        self.db_session.execute(text("""
+            INSERT INTO orders (id, user_id, order_number, items, quote_ids, total_premium,
+                                recommendation_snapshot, status)
+            SELECT :id, user_id, 'ORD-LEGACY-2', items, quote_ids, total_premium,
+                   recommendation_snapshot, status FROM orders
+        """), {"id": duplicate_id.hex})
+        self.db_session.commit()
+        pay_url = f"/api/v1/orders/{original['id']}/pay"
+        self.assertIsNone(self._assert_plan("applying", "applying")[0].get("pending_order_id"))
+        self.assertEqual(self.client.post(pay_url).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{duplicate_id}/cancel").status_code, 200)
+        items = self._assert_plan("applying", "applying")
+        self.assertEqual(items[0].get("pending_order_id"), original["id"])
+        self.assertEqual(self.client.post(pay_url).status_code, 200)
+        self._assert_plan("insured", "insured")
+
+    def test_cancelling_orphaned_legacy_order_preserves_history(self):
+        order = self._create_order(self._plan_payload())
+        self.db_session.execute(text("DELETE FROM insurance_plans"))
+        self.db_session.commit()
+        url = f"/api/v1/orders/{order['id']}"
+        self.assertEqual(self.client.post(url + "/pay").status_code, 422)
+        self.assertEqual(self.client.post(url + "/cancel").json()["status"], "cancelled")
+        self.assertEqual(self.client.get(url).json()["items"][0]["plan_id"], str(self.plan_id))
+        self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+    def test_damaged_item_cannot_hide_snapshot_from_deletion_or_duplicate_checks(self):
+        order = self._create_order(self._plan_payload())
+        refs = {"plan_id": str(self.plan_id), "plan_item_id": str(self.item_id)}
+        self._replace_order_refs(order, {"plan_id": "bad", "plan_item_id": [1]}, refs, legacy=True)
+        plan_url = f"/api/v1/insurance-plans/{self.plan_id}"
+        self.assertEqual(self.client.delete(plan_url).status_code, 409)
+        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+            self.owner, InsurancePlanDelete(all_plans=True)
+        ))
+        self.assertEqual(result.protected_plan_ids, [self.plan_id])
+        self.assertEqual(self.client.post("/api/v1/orders", json=self._plan_payload()).status_code, 409)
+        items = self._assert_plan("applying", "applying")
+        self.assertIsNone(items[0]["pending_order_id"])
+        self._assert_rejected_payment(order)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self.assertEqual(self.client.delete(plan_url).status_code, 204)
+
+    def test_invalid_ids_block_payment_but_cancel_can_recover_a_unique_owned_item(self):
+        refs = {"plan_id": str(self.plan_id), "plan_item_id": str(self.item_id)}
+        for item, snapshot in (
+            (refs, {**refs, "plan_id": "bad"}),
+            ({**refs, "plan_id": "bad"}, {**refs, "plan_id": "bad"}),
+            ({**refs, "plan_item_id": ""}, {**refs, "plan_item_id": {"bad": True}}),
+            ({"plan_id": str(self.plan_id)}, {}),
+            ({}, {"plan_item_id": str(self.item_id)}),
+        ):
+            with self.subTest(item=item, snapshot=snapshot):
+                order = self._create_order(self._plan_payload())
+                self._replace_order_refs(order, item, snapshot)
+                self._assert_rejected_payment(order)
+                self.assertIsNone(self._assert_plan("applying", "applying")[0]["pending_order_id"])
+                url = f"/api/v1/orders/{order['id']}/cancel"
+                self.assertEqual(self.client.post(url).json()["status"], "cancelled")
+                self._assert_plan("uninsured", "uninsured")
+
+    def test_unparseable_ids_must_not_turn_a_linked_order_into_standalone_payment(self):
+        order = self._create_order(self._plan_payload())
+        for invalid in ("", None, False, "not-a-uuid"):
+            with self.subTest(invalid=invalid):
+                self._replace_order_refs(order, {"plan_id": invalid, "plan_item_id": invalid}, {})
+                self._assert_rejected_payment(order)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        # 没有能确认归属的编号，不按产品猜测要释放的方案。
+        self._assert_plan("applying", "applying")
+
+    def test_unresolvable_legacy_link_still_protects_plan_deletion_and_new_checkout(self):
+        order = self._create_order(self._plan_payload())
+        self._replace_order_refs(
+            order,
+            {"plan_id": "bad-plan", "plan_item_id": "bad-item"},
+            {},
+            legacy=True,
+        )
+        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+            self.owner, InsurancePlanDelete(all_plans=True)
+        ))
+        self.assertEqual(result.protected_plan_ids, [self.plan_id])
+        self.assertEqual(self.client.post("/api/v1/orders", json=self._plan_payload()).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/v1/insurance-plans/{self.plan_id}").status_code, 204)
+
+    def test_inconsistent_order_snapshots_are_not_offered_for_resume_or_issued(self):
+        order = self._create_order(self._plan_payload())
+        for change in (
+            "items=json_insert(items, '$[1]', json_object('product_id', 16))",
+            "recommendation_snapshot='[false]'",
+            "items=json_remove(items,'$[0].plan_id','$[0].plan_item_id'), "
+            "recommendation_snapshot=json_remove(recommendation_snapshot,'$.plan_id','$.plan_item_id')",
+        ):
+            with self.subTest(change=change):
+                self.db_session.execute(text("UPDATE orders SET items=:items, recommendation_snapshot=:snapshot"),
+                                        {"items": json.dumps(order["items"]),
+                                         "snapshot": json.dumps(order["recommendation_snapshot"])})
+                self.db_session.execute(text(f"UPDATE orders SET {change}"))
+                self.db_session.commit()
+                self.assertIsNone(self._assert_plan("applying", "applying")[0]["pending_order_id"])
+                self._assert_rejected_payment(order)
+
+    def test_damaged_snapshot_containers_remain_readable_and_cancellable(self):
+        for change in ("items='[null]'", "items='{}'", "recommendation_snapshot='[true]'"):
+            with self.subTest(change=change):
+                order = self._create_order(self._checkout_payload(self._create_quote(13)["id"]))
+                self.db_session.execute(text(f"UPDATE orders SET {change} WHERE id=:id"),
+                                        {"id": UUID(order["id"]).hex})
+                self.db_session.commit()
+                self.assertEqual(self.client.get("/api/v1/orders/page").status_code, 200)
+                self._assert_rejected_payment(order)
+                self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+
+    def test_item_only_reference_preserves_legacy_plan_while_unrelated_plan_can_be_deleted(self):
+        order = self._create_order(self._plan_payload())
+        self._replace_order_refs(order, {"plan_item_id": self.item_id.hex.upper()}, {}, legacy=True)
+        other_id = uuid4()
+        self.db_session.execute(text("""
+            INSERT INTO insurance_plans (id,user_id,plan_name,status) VALUES (:id,:user,'无关方案','uninsured')
+        """), {"id": other_id.hex, "user": self.owner})
+        self.db_session.commit()
+        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+            self.owner, InsurancePlanDelete(all_plans=True)
+        ))
+        self.assertEqual(result.protected_plan_ids, [self.plan_id])
+        self.assertEqual(result.affected_plan_ids, [other_id])
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self._assert_plan("uninsured", "uninsured")
+
+    def test_unrelated_product_cannot_release_a_reserved_item_on_cancel(self):
+        order = self._create_order(self._plan_payload())
+        self.db_session.execute(text("UPDATE orders SET items=json_set(items, '$[0].product_id', 16)"))
+        self.db_session.commit()
+        self._assert_rejected_payment(order)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self._assert_plan("applying", "applying")
+
+    def test_conflicting_references_protect_both_plans_without_resuming_or_releasing_either(self):
+        order = self._create_order(self._plan_payload())
+        other_plan, other_item = uuid4(), uuid4()
+        self.db_session.execute(text("""
+            INSERT INTO insurance_plans (id,user_id,plan_name,status) VALUES (:id,:user,'另一方案','uninsured')
+        """), {"id": other_plan.hex, "user": self.owner})
+        self.db_session.execute(text("""
+            INSERT INTO insurance_plan_items (id,plan_id,product_id,priority,status)
+            VALUES (:id,:plan,13,1,'uninsured')
+        """), {"id": other_item.hex, "plan": other_plan.hex})
+        self._replace_order_refs(order,
+            {"plan_id": str(self.plan_id), "plan_item_id": str(self.item_id)},
+            {"plan_id": str(other_plan), "plan_item_id": str(other_item)},
+        )
+        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+            self.owner, InsurancePlanDelete(all_plans=True)
+        ))
+        self.assertEqual(set(result.protected_plan_ids), {self.plan_id, other_plan})
+        plans = self.client.get("/api/v1/insurance-plans/page").json()["items"]
+        self.assertTrue(all(p["items"][0]["pending_order_id"] is None for p in plans))
+        self._assert_rejected_payment(order)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self._assert_plan("applying", "applying")
+        self.assertEqual(self.client.delete(f"/api/v1/insurance-plans/{other_plan}").status_code, 204)
+
+    def test_snapshot_only_order_is_still_payable_and_invalid_duplicate_keeps_item_reserved(self):
+        order = self._create_order(self._plan_payload())
+        refs = {"plan_id": str(self.plan_id), "plan_item_id": str(self.item_id)}
+        self._replace_order_refs(order, {}, refs)
+        self.assertEqual(self._assert_plan("applying", "applying")[0]["pending_order_id"], order["id"])
+        other = self._create_order(self._checkout_payload(self._create_quote(13)["id"]))
+        self._replace_order_refs(other, {"plan_item_id": "bad"}, refs)
+        url = f"/api/v1/orders/{order['id']}"
+        self.assertEqual(self.client.post(url + "/pay").status_code, 409)
+        self.assertIsNone(self._assert_plan("applying", "applying")[0]["pending_order_id"])
+        self.assertEqual(self.client.post(f"/api/v1/orders/{other['id']}/cancel").status_code, 200)
+        self._assert_plan("applying", "applying")
+        self.assertEqual(self.client.post(url + "/pay").status_code, 200)
+        self._assert_plan("insured", "insured")
+
+    def test_invalid_plan_links_or_rejected_underwriting_do_not_reserve_items(self):
+        for payload in (self._plan_payload(16), self._plan_payload(item_id=uuid4()),
+                        self._plan_payload(disclosures_accepted=False)):
+            self.assertEqual(self.client.post("/api/v1/orders", json=payload).status_code, 422)
+        self.current_user = self.other_user
+        self.assertEqual(self.client.post("/api/v1/orders", json=self._plan_payload()).status_code, 422)
+        self.current_user = self.owner
+        self._assert_plan("uninsured", "uninsured")
+        self.assertEqual(self.client.get("/api/v1/orders").json(), [])
+
+    def test_failed_transactions_roll_back_order_plan_item_and_policy_together(self):
+        payload = self._plan_payload()
+        with patch.object(self.facade, "commit", side_effect=RuntimeError("commit failed")):
+            with self.assertRaisesRegex(RuntimeError, "commit failed"):
+                self.client.post("/api/v1/orders", json=payload)
+        self._assert_plan("uninsured", "uninsured")
+        self.assertEqual(self.client.get("/api/v1/orders").json(), [])
+        order = self._create_order(payload)
+        url = f"/api/v1/orders/{order['id']}"
+        for action in ("cancel", "pay"):
+            with patch.object(self.facade, "commit", side_effect=RuntimeError("commit failed")):
+                with self.assertRaisesRegex(RuntimeError, "commit failed"):
+                    self.client.post(f"{url}/{action}")
+            self._assert_plan("applying", "applying")
+            self.assertEqual(self.client.get(url).json()["status"], "pending_payment")
+            self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+        self.assertEqual(self.client.post(url + "/pay").status_code, 200)
+        self._assert_plan("insured", "insured")
+
+    def test_cancel_releases_even_a_request_id_containing_the_old_cancelled_marker(self):
+        payload = self._plan_payload(client_request_id="abc:cancelled:still-valid")
+        original = self._create_order(payload)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{original['id']}/cancel").status_code, 200)
+        retry = self._create_order(payload)
+        self.assertNotEqual(retry["id"], original["id"])
+        self.assertEqual(self._create_order(payload)["id"], retry["id"])
+
+    def test_recheckout_reclaims_key_retained_by_legacy_cancellation(self):
+        payload = self._plan_payload(client_request_id="abc:cancelled:still-valid")
+        original = self._create_order(payload)
+        # 旧版遇到请求编号里已有 :cancelled: 时，取消只改订单状态，原键仍然唯一占用。
+        self.db_session.execute(text("UPDATE orders SET status='cancelled'"))
+        self.db_session.execute(text("UPDATE insurance_plans SET status='uninsured'"))
+        self.db_session.execute(text("UPDATE insurance_plan_items SET status='uninsured'"))
+        self.db_session.commit()
+        retry = self._create_order(payload)
+        self.assertNotEqual(retry["id"], original["id"])
+        self.assertEqual(self._create_order(payload)["id"], retry["id"])
+        self.assertEqual(self.db_session.execute(text(
+            "SELECT status, idempotency_key FROM orders ORDER BY status"
+        )).all(), [("cancelled", None), ("pending_payment", "checkout:11:abc:cancelled:still-valid")])
+
+    def test_task_cancellation_after_flush_rolls_back_without_waiting_for_session_close(self):
+        order = self._create_order(self._plan_payload())
+
+        async def interrupt_payment():
+            async def cancel_before_commit():
+                await self.facade.flush()
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+
+            with patch.object(self.facade, "commit", cancel_before_commit):
+                task = asyncio.create_task(OrderService(self.facade).pay_order(self.owner, UUID(order["id"])))
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        asyncio.run(interrupt_payment())
+        self.assertFalse(self.db_session.in_transaction())
+        self._assert_plan("applying", "applying")
+        self.assertEqual(self.client.get(f"/api/v1/orders/{order['id']}").json()["status"], "pending_payment")
+        self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+
+    def test_legacy_pending_order_without_matching_quote_cannot_issue_but_can_cancel(self):
+        for change in (
+            "UPDATE orders SET quote_ids='[]' WHERE status='pending_payment'",
+            "DELETE FROM premium_quotes",
+            "UPDATE premium_quotes SET user_id=22",
+            "UPDATE premium_quotes SET product_id=16",
+            "UPDATE premium_quotes SET total_premium=1",
+        ):
+            with self.subTest(change=change):
+                order = self._create_order(self._plan_payload())
+                self.db_session.execute(text(change))
+                self.db_session.commit()
+                url = f"/api/v1/orders/{order['id']}"
+                denied = self.client.post(url + "/pay")
+                self.assertEqual(denied.status_code, 422)
+                self.assertEqual(denied.json()["code"], "INVALID_ORDER_QUOTE")
+                self.assertEqual(self.client.get("/api/v1/policies").json(), [])
+                self._assert_plan("applying", "applying")
+                self.assertEqual(self.client.post(url + "/cancel").status_code, 200)
+                self._assert_plan("uninsured", "uninsured")
+
+    def test_replaying_a_plan_checkout_after_expiry_returns_only_the_accepted_order(self):
+        payload = self._plan_payload(client_request_id="accepted-plan-order")
+        order = self._create_order(payload)
+        self.db_session.execute(text("UPDATE premium_quotes SET expires_at='2020-01-01 00:00:00'"))
+        self.db_session.commit()
+        self.assertEqual(self._create_order(payload)["id"], order["id"])
+        conflict = {**payload, "holder": {**payload["holder"], "name": "陈小安"}}
+        self.assertEqual(self.client.post("/api/v1/orders", json=conflict).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/orders", json=payload).status_code, 422)
+        self._assert_plan("uninsured", "uninsured")
+
+    def test_replay_compares_complete_identity_and_disclosures_without_storing_them(self):
+        payload = self._plan_payload(client_request_id="compare-whole-application")
+        order = self._create_order(payload)
+        original_id = payload["insured"]["id_no"]
+        # 只改变脱敏后不可见的部分，证件前六位和后四位相同。
+        changed_id = original_id[:6] + "19700101" + original_id[-4:]
+        for field, change in (
+            ("insured", {"id_no": changed_id}),
+            ("holder", {"id_no": changed_id}),
+            ("health_disclosure", {"abnormal_items": ["补充告知"]}),
+            ("health_disclosure", {"note": "新填的告知内容"}),
+        ):
+            with self.subTest(field=field, keys=list(change)):
+                modified = {**payload, field: {**payload[field], **change}}
+                response = self.client.post("/api/v1/orders", json=modified)
+                self.assertEqual(response.status_code, 409)
+        self.assertEqual(self._create_order(payload)["id"], order["id"])
+        self.assertNotIn(original_id, str(self.db_session.execute(text("SELECT * FROM orders")).all()))
+        self.assertEqual(len(self.client.get("/api/v1/orders").json()), 1)
+
+    def test_same_request_arriving_during_checkout_returns_one_order(self):
+        data = OrderCreate.model_validate(self._checkout_payload(
+            self._create_quote()["id"], client_request_id="two-simultaneous-submits"
+        ))
+        service = OrderService(self.facade)
+        lookup = service.repository.find_by_idempotency_key
+        committed = []
+
+        async def interleaved_lookup(key):
+            previous = await lookup(key)
+            if not committed:
+                with Session(self.engine, expire_on_commit=False) as other:
+                    committed.append(await OrderService(AsyncSessionFacade(other)).create_order(self.owner, data))
+            return previous
+
+        with patch.object(service.repository, "find_by_idempotency_key", interleaved_lookup):
+            replay = asyncio.run(service.create_order(self.owner, data))
+        self.assertEqual(replay.id, committed[0].id)
+        self.assertEqual(len(self.client.get("/api/v1/orders").json()), 1)
+
+    def test_quote_expiry_after_checkout_does_not_invalidate_an_accepted_order(self):
+        order = self._create_order(self._plan_payload())
+        self.db_session.execute(text("UPDATE premium_quotes SET expires_at='2020-01-01 00:00:00'"))
+        self.db_session.commit()
+        paid = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.assertEqual(paid.json()["order"]["status"], "completed")
 
     def test_underwriting_rejects_health_abnormal_age_mismatch_and_expired_quote(self):
         quote = self._create_quote(product_id=16, age=30)

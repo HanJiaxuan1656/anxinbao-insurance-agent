@@ -12,6 +12,7 @@ export interface InsurancePlanItem {
   recommendation_reason: string | null;
   annual_premium_budget: string | number | null;
   status: InsurancePlanStatus | string;
+  pending_order_id?: string | null;
 }
 
 export interface InsurancePlan {
@@ -340,6 +341,7 @@ export interface AgentClaim {
 
 export interface AgentClaimUpdatePayload {
   status: ClaimStatus;
+  expected_updated_at: string;
   amount?: number | null;
   review_note?: string | null;
 }

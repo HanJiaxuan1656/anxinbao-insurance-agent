@@ -272,15 +272,24 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.session.session.close)
 
-    def test_insured_linkage_creates_order_and_policy_idempotently(self):
-        # 重复标记已投保只生成一个订单和一张有效保单
-        for _ in range(2):
-            res = self.client.patch(
-                f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
-            )
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.json()["status"], "insured")
+    def _seed_existing_assets(self):
+        # 个人中心只读取已入库的资产。试算、下单、支付在订单接口测试中覆盖。
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO orders
+                    (id, user_id, order_number, items, quote_ids, total_premium, status)
+                VALUES
+                    (:id, :owner, 'ORD-EXIST-002', '[{"product_name": "尊享医疗险"}]', '[]', 350, 'completed')
+            """), {"id": uuid4().hex, "owner": self.owner})
+            connection.execute(text("""
+                INSERT INTO policies
+                    (id, user_id, product_id, policy_number, status, effective_at, insured_name, premium_amount)
+                VALUES
+                    (:id, :owner, 1, 'POL-EXIST-002', 'active', '2026-01-01 00:00:00', '林小安', 350)
+            """), {"id": uuid4().hex, "owner": self.owner})
 
+    def test_existing_order_and_policy_list_and_detail(self):
+        self._seed_existing_assets()
         orders = self.client.get("/api/v1/orders").json()
         self.assertEqual(len(orders), 1)
         self.assertEqual(orders[0]["status"], "completed")
@@ -340,9 +349,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(foreign_res.json()["code"], "POLICY_NOT_FOUND")
 
         # 3. 投保生成有效保单后，可以成功发起理赔并查询
-        self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
-        )
+        self._seed_existing_assets()
         policies = self.client.get("/api/v1/policies").json()
         active_policy = next(p for p in policies if p["status"] == "active")
 
@@ -370,7 +377,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(claim_detail.status_code, 200)
         self.assertEqual(claim_detail.json()["description"], "住院治疗医疗费用申请理赔")
 
-    def test_backfill_populates_legacy_insured_plan_items_idempotently(self):
+    def test_reading_legacy_insured_plan_never_creates_orders_or_policies(self):
         # 模拟改动前就已经标为 insured 但未写 orders/policies 的历史方案项
         legacy_plan_id = uuid4()
         legacy_item_id = uuid4()
@@ -388,21 +395,15 @@ class ProfileAssetsApiTests(unittest.TestCase):
                     (:item_id, :plan_id, 2, 1, '历史意外险保障', 136.00, 'insured')
             """), {"item_id": legacy_item_id.hex, "plan_id": legacy_plan_id.hex})
 
-        # 首次查询保单与多次重复查询订单均应幂等返回且不重复建单
-        policies_first = self.client.get("/api/v1/policies").json()
-        policies_second = self.client.get("/api/v1/policies").json()
-        orders = self.client.get("/api/v1/orders").json()
+        for resource, expected in (("policies", 1), ("orders", 0)):
+            with self.subTest(resource=resource):
+                url = f"/api/v1/{resource}"
+                self.assertEqual(self.client.get(url + "/page").json()["total"], expected)
+                self.assertEqual(len(self.client.get(url).json()), expected)
+        self.assertEqual(self.session.session.scalar(text("SELECT count(*) FROM orders WHERE user_id=11")), 0)
+        self.assertEqual(self.session.session.scalar(text("SELECT count(*) FROM policies WHERE user_id=11")), 1)
 
-        self.assertEqual(len(policies_first), 2)  # 1 条原有 expired + 1 条自动补齐的 active
-        self.assertEqual(len(policies_second), 2)
-        self.assertEqual(len(orders), 1)
-
-        backfilled_policy = next(p for p in policies_first if p["status"] == "active")
-        self.assertEqual(backfilled_policy["product_name"], "全能意外险")
-        self.assertEqual(backfilled_policy["insured_name"], "陈旧档")
-        self.assertEqual(orders[0]["items"][0]["product_name"], "全能意外险")
-
-    def test_backfill_syncs_chinese_relation_and_fills_existing_null_insured_name(self):
+    def test_existing_legacy_policy_displays_chinese_relation_without_writing(self):
         # 模拟已有保单和订单记录，但早期入库时未识别到中文「关系」字段导致 insured_name 为 NULL
         rel_plan_id = uuid4()
         rel_item_id = uuid4()
@@ -447,12 +448,16 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(target["insured_name"], "用户女朋友")
         self.assertIsNone(target["holder_name"])
         self.assertEqual(target["policy_snapshot"]["insured_profile"]["年龄"], "23岁")
+        detail = self.client.get(f"/api/v1/policies/{existing_policy_id}").json()
+        self.assertEqual(detail, target)
+        persisted = self.session.session.execute(text(
+            "SELECT insured_name, policy_snapshot FROM policies WHERE id=:id"
+        ), {"id": existing_policy_id.hex}).one()
+        self.assertEqual(tuple(persisted), (None, None))
 
     def test_paged_endpoints_return_page_result_and_isolate_users(self):
-        # 先投保生成第二份保单，使当前用户有 2 份（1 active + 1 expired），他人保单不计入。
-        self.client.patch(
-            f"/api/v1/insurance-plans/{self.plan_id}/items/{self.item_id}/insured",
-        )
+        # 加入已有的第二份保单，使当前用户有 2 份（1 active + 1 expired），他人保单不计入。
+        self._seed_existing_assets()
         first = self.client.get("/api/v1/policies/page?page=1&page_size=1")
         self.assertEqual(first.status_code, 200)
         body = first.json()
@@ -473,7 +478,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(third["total"], 2)
         self.assertEqual(third["items"], [])
 
-        # 订单分页：投保生成 1 单，他人的订单隔离。
+        # 订单分页：已有 1 单，他人的订单隔离。
         orders = self.client.get("/api/v1/orders/page?page=1&page_size=10").json()
         self.assertEqual(orders["total"], 1)
         self.assertEqual(len(orders["items"]), 1)

@@ -6,6 +6,7 @@ import {
   formatMoneyOptionLabel,
   formatQuoteCurrency,
   pricingModeMeta,
+  quoteMatchesAnswers,
   resolvePricingFieldOptions,
   validatePricingAnswers,
 } from '../src/pricingState.ts';
@@ -126,4 +127,85 @@ test('validatePricingAnswers 校验必填项与整数范围', () => {
     validatePricingAnswers(SAMPLE_SCHEMA, { ...SAMPLE_SCHEMA.default_answers, 'insured.age': 20 }) ?? '',
     /不能大于 17/,
   );
+});
+
+test('试算只接受当前产品、版本与全部输入一致的有效报价', () => {
+  const answers = { ...SAMPLE_SCHEMA.default_answers, 'insured.age': 8, 'coverage.deductible': 0 };
+  const quote = {
+    product_id: 6, schema_version: '2026-06-09.v1', answers: { ...answers }, expired: false,
+  };
+  assert.equal(quoteMatchesAnswers(SAMPLE_SCHEMA, answers, quote), true);
+  for (const change of [
+    { product_id: 16 }, { schema_version: 'newer' }, { expired: true },
+    { answers: { ...answers, 'insured.age': 5 } },
+    { answers: { ...answers, 'coverage.deductible': 10000 } },
+    { answers: { ...answers, 'coverage.coverage_amount': 1000000 } },
+    { answers: { ...answers, 'insured.social_security': 'no' } },
+    { answers: { ...answers, plan_code: 'plus' } },
+    { answers: { ...answers, 'insured.age': undefined } },
+  ]) {
+    assert.equal(quoteMatchesAnswers(SAMPLE_SCHEMA, answers, { ...quote, ...change }), false);
+  }
+});
+
+test('返回试算页时保留已报价的选择，原画像不能覆盖用户填写的值', () => {
+  const answers = { ...SAMPLE_SCHEMA.default_answers, 'insured.age': 11, plan_code: 'plus' };
+  const quote = { product_id: 6, schema_version: '2026-06-09.v1', answers, expired: false };
+  const restored = buildInitialPricingAnswers(SAMPLE_SCHEMA, { age: 9 }, quote);
+  assert.equal(restored.answers['insured.age'], 11);
+  assert.equal(restored.answers.plan_code, 'plus');
+  assert.deepEqual(restored.prefilledLabels, []);
+  const changed = buildInitialPricingAnswers(SAMPLE_SCHEMA, { age: 9 }, { ...quote, product_id: 16 });
+  assert.equal(changed.answers['insured.age'], 9);
+});
+
+test('数字字符串默认值与后端归一化的整数、金额和零免赔额一致', () => {
+  const schema: PricingSchema = {
+    ...SAMPLE_SCHEMA,
+    fields: [...SAMPLE_SCHEMA.fields, { key: 'deductible', label: '免赔额', type: 'money', required: false }],
+    default_answers: { ...SAMPLE_SCHEMA.default_answers, 'insured.age': '8', deductible: '0.00' },
+  };
+  const { answers } = buildInitialPricingAnswers(schema);
+  const quote = {
+    product_id: 6, schema_version: schema.schema_version, expired: false,
+    answers: { ...answers, 'insured.age': 8, deductible: 0, 'coverage.coverage_amount': '2000000.00' },
+  };
+  assert.equal(quoteMatchesAnswers(schema, answers, quote), true);
+  for (const change of [
+    { deductible: 1 }, { 'insured.age': '9' }, { 'coverage.coverage_amount': '2000000.01' },
+    { deductible: null }, { deductible: '  ' }, { deductible: undefined }, { deductible: false },
+  ]) {
+    assert.equal(quoteMatchesAnswers(schema, { ...answers, ...change }, quote), false);
+  }
+  const omitted = { ...quote, answers: { ...quote.answers, deductible: undefined } };
+  assert.equal(quoteMatchesAnswers(schema, { ...answers, deductible: '  ' }, omitted), true);
+  const enumQuote = { ...quote, answers: { ...quote.answers, plan_code: 1 } };
+  assert.equal(quoteMatchesAnswers(schema, { ...answers, plan_code: '1' }, enumQuote), false);
+});
+
+test('金额默认值及恢复值使用该档位的实际选项类型，控件显示正确选中项', () => {
+  const schema: PricingSchema = {
+    ...SAMPLE_SCHEMA,
+    default_answers: { ...SAMPLE_SCHEMA.default_answers, 'coverage.coverage_amount': '1000000' },
+  };
+  assert.equal(buildInitialPricingAnswers(schema).answers['coverage.coverage_amount'], 1000000);
+  const stringOptions: PricingSchema = {
+    ...schema,
+    fields: schema.fields.map((field) => field.type === 'money' ? { ...field, options: ['1000000', '2000000'] } : field),
+  };
+  const quote = { product_id: 6, schema_version: schema.schema_version, answers: SAMPLE_SCHEMA.default_answers, expired: false };
+  assert.equal(buildInitialPricingAnswers(stringOptions, null, quote).answers['coverage.coverage_amount'], '2000000');
+  assert.equal(quote.answers['coverage.coverage_amount'], 2000000);
+});
+
+test('非法数值不能通过试算校验，也不能让两个相同的非法输入匹配', () => {
+  for (const key of ['insured.age', 'coverage.coverage_amount']) {
+    for (const value of [false, true, [], {}, NaN, Infinity, 'Infinity', '0x10', 'abc']) {
+      const answers = { ...SAMPLE_SCHEMA.default_answers, [key]: value };
+      const quote = { product_id: 6, schema_version: SAMPLE_SCHEMA.schema_version, answers, expired: false };
+      assert.notEqual(validatePricingAnswers(SAMPLE_SCHEMA, answers), null, `${key}: ${String(value)}`);
+      assert.equal(quoteMatchesAnswers(SAMPLE_SCHEMA, answers, quote), false);
+    }
+  }
+  assert.notEqual(validatePricingAnswers(SAMPLE_SCHEMA, { ...SAMPLE_SCHEMA.default_answers, 'insured.age': '8.5' }), null);
 });

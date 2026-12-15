@@ -1808,6 +1808,7 @@ a {
 
 .application-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
 }
@@ -1925,6 +1926,7 @@ a {
 }
 
 .profile-content {
+  min-width: 0;
   background: #fff;
   border: 1px solid #dfe6e5;
   border-radius: 7px;
@@ -2630,9 +2632,31 @@ a {
     grid-template-columns: 1fr;
   }
 
+  .application-flow,
+  .application-step-body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+  }
+
+  .application-actions > .ant-btn {
+    flex: 1 1 auto;
+  }
+
+  .application-plan-issue.ant-alert {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    row-gap: 10px;
+  }
+
+  .application-plan-issue .ant-alert-action {
+    grid-column: 2;
+    margin: 0;
+  }
+
   .pricing-form-grid,
   .application-confirm-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

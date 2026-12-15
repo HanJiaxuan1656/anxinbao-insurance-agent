@@ -173,18 +173,6 @@ export function listProducts(
   return request<Product[]>(`/products${query ? `?${query}` : ''}`, { signal });
 }
 
-export function markPlanItemInsured(
-  accessToken: string,
-  planId: string,
-  itemId: string,
-): Promise<unknown> {
-  return authorizedRequest<unknown>(
-    `/insurance-plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}/insured`,
-    accessToken,
-    { method: 'PATCH' },
-  );
-}
-
 export function listInsurancePlans(
   accessToken: string,
   signal?: AbortSignal,
@@ -660,9 +648,11 @@ export function createPremiumQuote(
     scenario?: string;
     answers: Record<string, unknown>;
   },
+  signal?: AbortSignal,
 ): Promise<PremiumQuote> {
   return authorizedRequest<PremiumQuote>('/quotes', accessToken, {
     method: 'POST',
+    signal,
     body: JSON.stringify({
       scenario: payload.scenario ?? 'premium_by_coverage',
       product_id: payload.product_id,

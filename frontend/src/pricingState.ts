@@ -1,4 +1,5 @@
 import type {
+  PremiumQuote,
   PricingField,
   PricingFieldOption,
   PricingMode,
@@ -98,16 +99,59 @@ function readProfileSocialSecurity(profile: Record<string, unknown>): 'yes' | 'n
   return null;
 }
 
+type QuoteInputs = Pick<PremiumQuote, 'product_id' | 'schema_version' | 'answers' | 'expired'>;
+
+function isMissingAnswer(value: unknown): boolean {
+  return value == null || (typeof value === 'string' && !value.trim());
+}
+
+function numericAnswer(type: 'integer' | 'money', value: unknown): number {
+  if (typeof value === 'string') {
+    const pattern = type === 'integer' ? /^[+-]?\d+$/ : /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+    if (!pattern.test(value.trim())) return NaN;
+  } else if (typeof value !== 'number') {
+    return NaN;
+  }
+  const num = Number(value);
+  if (type === 'integer') return Number.isSafeInteger(num) ? num : NaN;
+  return Number.isFinite(num) && num >= 0 ? num : NaN;
+}
+
+export function quoteMatchesAnswers(
+  schema: PricingSchema,
+  answers: Record<string, unknown>,
+  quote: QuoteInputs,
+): boolean {
+  if (quote.expired || quote.product_id !== schema.product_id || quote.schema_version !== schema.schema_version) {
+    return false;
+  }
+  const types = new Map(schema.fields.map((field) => [field.key, field.type]));
+  const keys = new Set([...Object.keys(answers), ...Object.keys(quote.answers)]);
+  for (const key of keys) {
+    const input = answers[key];
+    const quoted = quote.answers[key];
+    // 可选空值不会被服务端回传，不能将其转换成免赔额 0。
+    if (isMissingAnswer(input) && isMissingAnswer(quoted)) continue;
+    const type = types.get(key);
+    if (type === 'integer' || type === 'money') {
+      if (numericAnswer(type, input) !== numericAnswer(type, quoted)) return false;
+    } else if (input !== quoted) return false;
+  }
+  return validatePricingAnswers(schema, answers) === null;
+}
+
 export function buildInitialPricingAnswers(
   schema: PricingSchema,
   insuredProfile?: Record<string, unknown> | null,
+  previousQuote?: QuoteInputs | null,
 ): { answers: Record<string, unknown>; prefilledLabels: string[] } {
-  const answers: Record<string, unknown> = { ...(schema.default_answers ?? {}) };
+  const restored = previousQuote && quoteMatchesAnswers(schema, previousQuote.answers, previousQuote);
+  const answers: Record<string, unknown> = { ...(restored ? previousQuote.answers : schema.default_answers) };
   const prefilledLabels: string[] = [];
   const profile = insuredProfile && typeof insuredProfile === 'object' ? insuredProfile : null;
 
   for (const field of schema.fields) {
-    if (answers[field.key] === undefined) {
+    if (!restored && answers[field.key] === undefined) {
       const options = resolvePricingFieldOptions(field, schema.plan_options);
       if (field.default !== undefined) {
         answers[field.key] = field.default;
@@ -116,7 +160,14 @@ export function buildInitialPricingAnswers(
       }
     }
 
-    if (!profile) continue;
+    // 单选与下拉框严格匹配选项类型。只在有对应档位时替换显示值，保留实际报价。
+    if (field.type === 'money' && !isMissingAnswer(answers[field.key])) {
+      const amount = numericAnswer('money', answers[field.key]);
+      const option = resolvePricingFieldOptions(field, schema.plan_options)
+        .find((opt) => numericAnswer('money', opt.value) === amount);
+      if (option) answers[field.key] = option.value;
+    }
+    if (restored || !profile) continue;
 
     if (field.key === 'insured.age' && field.type === 'integer') {
       const age = readProfileAge(profile);
@@ -156,20 +207,21 @@ export function validatePricingAnswers(
 ): string | null {
   for (const field of schema.fields) {
     const raw = answers[field.key];
-    const missing = raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim());
-    if (missing) {
+    if (isMissingAnswer(raw)) {
       if (field.required) return `请填写或选择「${field.label}」`;
       continue;
     }
     if (field.type === 'integer') {
-      const num = Number(raw);
-      if (!Number.isInteger(num)) return `「${field.label}」必须为整数`;
+      const num = numericAnswer(field.type, raw);
+      if (Number.isNaN(num)) return `「${field.label}」必须为整数`;
       if (field.min !== null && field.min !== undefined && num < field.min) {
         return `「${field.label}」不能小于 ${field.min}`;
       }
       if (field.max !== null && field.max !== undefined && num > field.max) {
         return `「${field.label}」不能大于 ${field.max}`;
       }
+    } else if (field.type === 'money' && Number.isNaN(numericAnswer(field.type, raw))) {
+      return `「${field.label}」必须为有效的非负金额`;
     }
   }
   return null;

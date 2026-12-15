@@ -117,6 +117,7 @@ class InsurancePlanItemRead(BaseModel):
     recommendation_reason: str | None
     annual_premium_budget: Decimal | None
     status: str
+    pending_order_id: UUID | None = None
     model_config = {"from_attributes": True}
 
 
