@@ -29,6 +29,9 @@ output/
 agentService/data/rate_tables_cache/
 *.log
 
+# 数据库备份与迁移前快照（本地产物，不提交）
+deploy/postgres/backup/
+
 # 编辑器 / 系统
 .vscode/
 .idea/

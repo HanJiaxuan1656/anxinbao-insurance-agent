@@ -51,6 +51,12 @@ class ClaimCreate(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+class DirectClaimCreate(ClaimCreate):
+    """个人中心每次新报案生成一个编号，重试复用原编号。"""
+
+    client_request_id: UUID
+
+
 class ClaimDraft(ClaimCreate):
     """智能理赔对话草稿（供工具提交与确认卡片展示使用）。"""
 

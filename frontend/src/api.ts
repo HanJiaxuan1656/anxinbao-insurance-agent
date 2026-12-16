@@ -1,3 +1,4 @@
+import { readChatEvents } from './chatStream';
 import { parseSseErrorPayload } from './advisorState';
 import {
   normalizeAuthSession,
@@ -25,6 +26,7 @@ import type {
   OrderCreatePayload,
   OrderPaymentResult,
   OrderRecord,
+  PlanInterrupt,
   PageResult,
   PaginationParams,
   PolicyRecord,
@@ -294,7 +296,7 @@ export function getClaim(
 
 export function createClaim(
   accessToken: string,
-  payload: ClaimCreatePayload,
+  payload: ClaimCreatePayload & { client_request_id: string },
 ): Promise<ClaimRecord> {
   return authorizedRequest<ClaimRecord>('/claims', accessToken, {
     method: 'POST',
@@ -388,55 +390,18 @@ export async function streamChat(
     );
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split(/\r?\n\r?\n/);
-    buffer = parts.pop() ?? '';
-    parts.forEach((eventText) => handleSseEvent(eventText, handlers));
-  }
-  if (buffer.trim()) {
-    handleSseEvent(buffer, handlers);
-  }
-}
-
-function handleSseEvent(
-  eventText: string,
-  handlers: {
-    onMessage: (chunk: string) => void;
-    onAdditionalInfo?: (info: unknown) => void;
-    onInterrupt?: (interrupt: ChatInterrupt) => void;
-  },
-) {
-  const lines = eventText.split(/\r?\n/);
-  const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
-  const data = lines
-    .filter((line) => line.startsWith('data:'))
-    .map((line) => line.slice(5).trimStart())
-    .join('\n');
-  if (!data) return;
-  if (event === 'message') {
-    handlers.onMessage(parseSseMessage(data));
-    return;
-  }
-  if (event === 'interrupt') {
-    const interrupt = parseInterrupt(data);
-    if (interrupt) handlers.onInterrupt?.(interrupt);
-    return;
-  }
-  if (event === 'additional_info') {
-    handlers.onAdditionalInfo?.(parseJsonLike(data) ?? data);
-    return;
-  }
-  if (event === 'error') {
-    const error = parseSseErrorPayload(data);
-    throw new ApiError(error.message, error.status, error.code);
-  }
-  // done / ping 等事件无需处理，正常结束
+  await readChatEvents(response.body, (event, data) => {
+    if (event === 'message') handlers.onMessage(parseSseMessage(data));
+    if (event === 'interrupt') {
+      const interrupt = parseInterrupt(data);
+      if (interrupt) handlers.onInterrupt?.(interrupt);
+    }
+    if (event === 'additional_info') handlers.onAdditionalInfo?.(parseJsonLike(data) ?? data);
+    if (event === 'error') {
+      const error = parseSseErrorPayload(data);
+      throw new ApiError(error.message, error.status, error.code);
+    }
+  });
 }
 
 function parseSseMessage(data: string): string {
@@ -531,6 +496,7 @@ export function parseInterrupt(raw: unknown): ChatInterrupt | null {
     interrupt_type: 'plan_confirm',
     draft_id: draftId,
     plan: candidate.plan,
+    change: candidate.change as PlanInterrupt['change'],
     confirm_info: candidate.confirm_info,
     action: actions,
   };

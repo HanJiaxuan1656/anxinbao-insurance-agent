@@ -1,3 +1,4 @@
+import { makeClientRequestId } from './requestId';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -52,6 +53,7 @@ interface ApplicationPageProps {
   session: AuthSession;
   onBack: () => void;
   onNavigate?: (path: string) => void;
+  onManualReview: (prefill: string) => void;
   onSessionExpired: () => void;
 }
 
@@ -71,17 +73,11 @@ const APPLICATION_STEPS = [
   { title: '确认支付', icon: <CheckCircleOutlined /> },
 ];
 
-function makeClientRequestId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-}
-
 export function ApplicationPage({
   session,
   onBack,
   onNavigate,
+  onManualReview,
   onSessionExpired,
 }: ApplicationPageProps) {
   const params = new URLSearchParams(window.location.search);
@@ -203,7 +199,7 @@ export function ApplicationPage({
     const prefill = quote?.guardian_required && !healthAbnormal
       ? `我想申请《${productName}》的人工核保复议，请转人工客服协助核实监护人投保资料。`
       : buildManualUnderwritingPrefill(productName, abnormalItems, healthNote);
-    onNavigate?.(`/advisor?prefill=${encodeURIComponent(prefill)}`);
+    onManualReview(prefill);
   }
 
   async function submitUnderwritingAndCreateOrder() {
@@ -359,7 +355,7 @@ export function ApplicationPage({
               type="error"
               message={error}
               action={
-                manualReviewRequired && onNavigate ? (
+                manualReviewRequired ? (
                   <Button
                     size="small"
                     type="primary"
@@ -530,17 +526,11 @@ export function ApplicationPage({
                         maxLength={300}
                         autoSize={{ minRows: 2, maxRows: 4 }}
                       />
-                      {onNavigate ? (
-                        <div>
-                          <Button
-                            type="primary"
-                            icon={<CustomerServiceOutlined />}
-                            onClick={goManualUnderwriting}
-                          >
-                            转人工核保复议
-                          </Button>
-                        </div>
-                      ) : null}
+                      <div>
+                        <Button type="primary" icon={<CustomerServiceOutlined />} onClick={goManualUnderwriting}>
+                          转人工核保复议
+                        </Button>
+                      </div>
                     </div>
                   ) : null}
                 </div>

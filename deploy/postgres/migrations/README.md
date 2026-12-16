@@ -2,7 +2,7 @@
 
 首次初始化与存量升级走两条路径：
 
-- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V21 的变更。
+- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V23 的变更。
 - **已初始化的库**：`initdb.d` 不会再次执行，按版本号顺序执行本目录脚本补齐增量字段与索引。
 
 ## 脚本清单
@@ -16,6 +16,16 @@
 | [`V19__catalogue_claims_rag.sql`](V19__catalogue_claims_rag.sql) | `01` 的产品模板与理赔表、`02` 的导入清单 | 修正 2、10 号标准计划和模拟定价配置，新增 `claims.incident_at` 和 `rag_ingestion_manifest` |
 | [`V20__claim_amounts.sql`](V20__claim_amounts.sql) | `01` 的理赔表 | 拆分申请金额和核定金额，单独保留来源不明的旧值 |
 | [`V21__unique_order_quote.sql`](V21__unique_order_quote.sql) | `01` 的订单索引 | 同一用户的单产品报价最多关联一笔未取消订单 |
+| [`V22__claim_request.sql`](V22__claim_request.sql) | `01` 的理赔表 | 增加个人中心报案请求编号、内容指纹和按用户隔离的部分唯一索引 |
+| [`V23__plan_change_receipts.sql`](V23__plan_change_receipts.sql) | `01` 的方案确认回执 | 增加方案修改和删除的操作指纹，已有回执保持不变 |
+
+## 从 V21 升级
+
+先备份并暂停写入，依次执行 [V22](V22__claim_request.sql)、[V23](V23__plan_change_receipts.sql)，再一起更新后端和前端。两个脚本均可重复执行，不回填旧案件的请求编号，也不修改原方案和明细。
+
+- 个人中心报案必须传 `client_request_id`（UUID）。网络重试复用原编号，用户主动另行报案使用新编号。对话报案仍由服务端签发草稿编号。
+- 工单处理和理赔审核必须将原始 `updated_at` 作为 `expected_updated_at` 提交，不要截掉微秒。缺少版本返回 422，旧版本返回 409。
+- 新的方案变更确认必须携带卡片的 `operation` 和 `draft_id`。首次保存的回执仍记录 `plan_id`，修改和删除的回执记录 `change_fingerprint`，不占用原方案编号。
 
 ## 执行方式
 
@@ -36,6 +46,10 @@ docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-i
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V20__claim_amounts.sql
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V21__unique_order_quote.sql
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V22__claim_request.sql
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V23__plan_change_receipts.sql
 ```
 
 若 PostgreSQL 直接运行在本机，使用 `psql` 客户端依次指定文件路径即可：
@@ -55,16 +69,25 @@ psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAM
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V20__claim_amounts.sql
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V21__unique_order_quote.sql
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V22__claim_request.sql
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V23__plan_change_receipts.sql
 ```
 
 脚本可重复执行。V15 的状态约束新枚举是旧枚举的超集，重建不会与存量数据冲突。
 
-**V19 库依次执行 V20、V21。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库只需执行 V21。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
+**V19 库依次执行 V20 至 V23。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库从 V21 开始执行。已有 V21 库只需依次执行 V22、V23。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
 
 ```powershell
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V20__claim_amounts.sql
 if ($LASTEXITCODE -ne 0) { throw 'V20 执行失败' }
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V21__unique_order_quote.sql
+if ($LASTEXITCODE -ne 0) { throw 'V21 执行失败' }
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V22__claim_request.sql
+if ($LASTEXITCODE -ne 0) { throw 'V22 执行失败' }
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V23__plan_change_receipts.sql
+if ($LASTEXITCODE -ne 0) { throw 'V23 执行失败' }
 ```
 
 ### V20 历史理赔金额

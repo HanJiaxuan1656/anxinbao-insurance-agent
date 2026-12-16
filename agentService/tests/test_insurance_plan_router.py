@@ -17,12 +17,15 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from langchain.tools import ToolRuntime
+from app.agents.tools import update_insurance_plan
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows import plan as plan_workflow
 from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanDraftConflictError,
+    InsurancePlanNotDeletableError,
     InsurancePlanNotFoundError,
 )
 from app.modules.insurance_plan.models import InsurancePlanConfirmation
@@ -30,7 +33,7 @@ from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router,
 )
-from app.modules.insurance_plan.schemas import InsurancePlanCreate
+from app.modules.insurance_plan.schemas import InsurancePlanCreate, InsurancePlanDelete
 from app.modules.insurance_plan.service import InsurancePlanService
 
 
@@ -293,6 +296,76 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(str(UUID(ids[0])), result["messages"][-1].text)
             self.assertIsNone(result["pending_plan"])
             self.assertIsNone(result["pending_draft_id"])
+
+    async def test_update_tool_requires_confirmation_and_replay_does_not_replace_items_twice(self):
+        context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())
+        runtime = ToolRuntime(state={}, context=context, config={}, stream_writer=lambda _: None,
+                              tool_call_id="update", store=None)
+        with patch("app.agents.tools.AsyncSessionFactory", self.plan_session):
+            command = await update_insurance_plan.ainvoke({
+                "type": "tool_call", "name": update_insurance_plan.name, "id": "update",
+                "args": {"plan_id": str(self.plan_id), "replacement": self.draft.model_dump(), "runtime": runtime},
+            })
+        service = InsurancePlanService(self.session)
+        builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
+        builder.add_node("validate_plan", plan_workflow.validate_plan_node)
+        builder.add_node("confirm_plan", plan_workflow.confirm_plan_node)
+        builder.add_node("recommendation_plan", lambda state: self.fail("不能退回新建"))
+        builder.add_edge(START, "validate_plan")
+        builder.add_edge("confirm_plan", END)
+        for action in ("discard", "approve"):
+            saver = InMemorySaver()
+            graph = builder.compile(checkpointer=saver)
+            config = {"configurable": {"thread_id": str(context.thread_id)}}
+            with patch.object(plan_workflow, "AsyncSessionFactory", self.plan_session):
+                await graph.ainvoke(command.update, config, context=context)
+                card = (await graph.aget_state(config)).interrupts[0].value
+                self.assertEqual(card["change"]["original"]["plan_name"], "家庭基础保障")
+                self.assertEqual(card["plan"]["plan_name"], self.draft.plan_name)
+                decision = {"action": action, "operation": "update", "draft_id": card["draft_id"]}
+                old = deepcopy(saver)
+                await graph.ainvoke(Command(resume=decision), config, context=context)
+                current = await service.get_plan(self.owner, self.plan_id)
+                if action == "discard":
+                    self.assertEqual(current.plan_name, "家庭基础保障")
+                    self.assertEqual(len(current.items), 2)
+                    continue
+                self.assertEqual(current.plan_name, self.draft.plan_name)
+                self.assertEqual(len(current.items), 1)
+                await builder.compile(checkpointer=old).ainvoke(Command(resume=decision), config, context=context)
+                self.assertEqual((await service.get_plan(self.owner, self.plan_id)).items, current.items)
+
+    async def test_batch_delete_freezes_targets_and_rechecks_before_commit(self):
+        service = InsurancePlanService(self.session)
+        change = await service.prepare_change(self.owner, InsurancePlanDelete(all_plans=True))
+        later = await service.create_plan(self.owner, self.draft)
+        key = (self.owner, uuid4(), uuid4(), change)
+        with self.engine.begin() as c:
+            c.exec_driver_sql("UPDATE insurance_plan_items SET status='applying'")
+        with self.assertRaises(InsurancePlanNotDeletableError):
+            await service.confirm_change(*key)
+        with self.engine.begin() as c:
+            c.exec_driver_sql("UPDATE insurance_plan_items SET status='uninsured'")
+        self.assertTrue(await service.confirm_change(*key))
+        self.assertFalse(await service.confirm_change(*key))
+        self.assertEqual([p.id for p in await service.find_plan(self.owner)], [later])
+        self.assertEqual([p.id for p in await service.find_plan(self.other_user)], [self.other_plan_id])
+
+    async def test_update_failure_rolls_back_and_stale_delete_cannot_remove_new_version(self):
+        service = InsurancePlanService(self.session)
+        scope = InsurancePlanDelete(plan_id=self.plan_id)
+        deletion = await service.prepare_change(self.owner, scope)
+        change = await service.prepare_change(self.owner, scope, self.draft)
+        key = (self.owner, uuid4(), uuid4(), change)
+        self.session.fail_commit = True
+        with self.assertRaisesRegex(RuntimeError, "injected commit failure"):
+            await service.confirm_change(*key)
+        self.session.fail_commit = False
+        self.assertEqual(len((await service.get_plan(self.owner, self.plan_id)).items), 2)
+        self.assertTrue(await service.confirm_change(*key))
+        with self.assertRaises(InsurancePlanNotDeletableError):
+            await service.confirm_change(self.owner, uuid4(), uuid4(), deletion)
+        self.assertEqual((await service.get_plan(self.owner, self.plan_id)).plan_name, self.draft.plan_name)
 
     async def test_confirmation_key_scopes_by_thread_and_draft_and_checks_owner(self):
         save = InsurancePlanService(self.session).create_or_get_plan_from_draft

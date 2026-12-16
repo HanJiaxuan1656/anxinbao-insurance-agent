@@ -45,6 +45,7 @@ class InsurancePlanConfirmation(Base, CreateAtMixin):
     thread_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     draft_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger)
+    change_fingerprint: Mapped[str | None] = mapped_column(String(64))
     plan_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("insurance_plans.id", ondelete="SET NULL"),

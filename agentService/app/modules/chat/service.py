@@ -84,6 +84,9 @@ def _extract_interrupt_type(interrupt_value: Any) -> str:
 def _decision_message_text(interrupt_type: str, decision: dict[str, Any]) -> str:
     """按中断类型生成写入对话历史的决策文本。"""
     action = decision.get("action")
+    if interrupt_type == "plan_confirm" and decision.get("operation") in ("update", "delete"):
+        verb = "删除" if decision["operation"] == "delete" else "修改"
+        return ("确认" if action == "approve" else "取消") + verb + "保险方案"
     if interrupt_type == "handoff_confirm":
         if action == "approve":
             return "确认提交人工服务工单"
@@ -407,6 +410,14 @@ class ChatService:
             if isinstance(interrupt_value, dict)
             else None
         )
+        change = interrupt_value.get("change") if isinstance(interrupt_value, dict) else None
+        if not change and decision.get("operation") is not None:
+            raise StaleInterruptDraftError
+        if change and (
+            decision.get("operation") != change["operation"]
+            or decision.get("action") not in ("approve", "discard")
+        ):
+            raise StaleInterruptDraftError
         submitted_draft_id = decision.get("draft_id")
         if active_draft_id is not None and (
             submitted_draft_id is None

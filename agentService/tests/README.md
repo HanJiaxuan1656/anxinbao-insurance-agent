@@ -39,12 +39,15 @@
 
 `test_order_checkout_api.py` 覆盖直投与方案共用报价、换请求编号重复建单、取消重投、历史重复待支付单、报价唯一索引冲突及其他数据库异常原样上报，并核对新旧保单在列表、详情和支付重放时展示一致。
 
+新增用例覆盖 48 款产品默认试算参考区间、预算预览与正式报价一致性、方案修改和删除确认卡与回执重放、个人中心报案重试、工作台旧表单冲突和仓库内所有 PDF 缓存配对。变更测试会在展示确认卡后添加新方案、改变投保状态或模拟事务提交失败。
+
 ## PostgreSQL 迁移回归
 
 以下用例使用各自连接的临时表，与离线单元测试分开运行。在仓库根目录为 `psql` 配置独立测试库后，逐条执行。早期 V20 和重复订单用例各会触发一条预期警告。断言失败时命令返回非零退出码。
 
 ```powershell
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/claim_amounts.sql
+psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/claim_and_plan_replay.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/early_v20.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/unique_order_quote.sql
 ```

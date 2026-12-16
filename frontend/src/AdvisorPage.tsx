@@ -43,6 +43,8 @@ import {
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from './additionalInfo';
 import {
   buildDecisionSubmission,
+  decisionRecovery,
+  withDraftEdits,
   canDeleteInsurancePlan,
   getPlanDeleteDisabledReason,
   getVisiblePendingInterrupt,
@@ -81,6 +83,7 @@ import {
   streamChat,
 } from './api';
 import { formatCategoryLabel } from './categoryLabels';
+import { PlanChangeCard } from './PlanChangeCard';
 import { MarkdownMessage } from './MarkdownMessage';
 import type {
   AdditionalInfo,
@@ -100,6 +103,8 @@ import type {
 import type { ChatMessage, ChatThread } from './types';
 
 interface AdvisorPageProps {
+  initialInput: string;
+  onPrefillConsumed: () => void;
   session: AuthSession;
   onBack: () => void;
   onGoProfile: () => void;
@@ -113,13 +118,14 @@ interface ApplyProductTarget {
   itemId: string;
 }
 
-export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, onApplyProduct }: AdvisorPageProps) {
+export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, onGoProfile, onSessionExpired, onApplyProduct }: AdvisorPageProps) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [threadPage, setThreadPage] = useState(1);
   const [threadTotal, setThreadTotal] = useState(0);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialInput);
+  useEffect(onPrefillConsumed, [onPrefillConsumed]);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
@@ -172,10 +178,10 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
   }, []);
 
   const handleStopGeneration = useCallback(() => {
-    stopGeneration();
+    chatAbortRef.current?.abort('manual-stop');
     setSending(false);
     focusComposer();
-  }, [focusComposer, stopGeneration]);
+  }, [focusComposer]);
 
   const abortAllRequests = useCallback(() => {
     stopGeneration();
@@ -279,17 +285,6 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const prefill = params.get('prefill');
-    if (prefill && prefill.trim()) {
-      setInput(prefill.trim());
-      params.delete('prefill');
-      const query = params.toString();
-      window.history.replaceState(
-        {},
-        '',
-        query ? `${window.location.pathname}?${query}` : window.location.pathname,
-      );
-    }
     if (params.get('drawer') !== 'plans') return;
 
     setPlansDrawerOpen(true);
@@ -307,7 +302,7 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
     });
   }, [loadInsurancePlans]);
 
-  const loadMessages = useCallback(async (threadId: string) => {
+  const loadMessages = useCallback(async (threadId: string, edited?: PendingInterrupt) => {
     historyAbortRef.current?.abort();
     const controller = new AbortController();
     historyAbortRef.current = controller;
@@ -332,9 +327,10 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
       instantScrollRef.current = true;
       setMessages(normalizeHistoryMessages(history.messages));
       const normalizedInterrupt = parseInterrupt(history.interrupt);
-      setPendingInterrupt(
-        normalizedInterrupt ? { threadId, interrupt: normalizedInterrupt } : null,
-      );
+      const sameDraft = edited?.threadId === threadId && normalizedInterrupt?.draft_id
+        && edited.interrupt.draft_id === normalizedInterrupt.draft_id;
+      setPendingInterrupt(sameDraft ? edited : normalizedInterrupt ? { threadId, interrupt: normalizedInterrupt } : null);
+      return true;
     } catch (reason) {
       if (isAbortError(reason) || controller.signal.aborted) return;
       if (isUnauthorized(reason)) {
@@ -639,8 +635,12 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
         onSessionExpired();
         return;
       }
-      setError(reason instanceof Error ? reason.message : '消息发送失败');
       removeEmptyAssistantMessage();
+      if (threadId && (!(reason instanceof ApiError) || reason.status >= 500 || reason.status === 409)) {
+        const synced = await loadMessages(threadId);
+        if (!synced || chatAbortRef.current !== controller) return;
+      }
+      setError(reason instanceof Error ? reason.message : '消息发送失败');
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -724,22 +724,25 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
         onSessionExpired();
         return;
       }
-      const isAbort = isAbortError(err) || controller.signal.aborted;
-      const isStaleDraft = err instanceof ApiError && err.status === 409;
-      const expectedRestoredInterrupt =
-        receivedResponse || isStaleDraft ? null : targetPending;
-      setMessages((current) =>
-        rollbackFailedDecision({
-          messages: current,
-          pendingToRestore: targetPending,
-          optimisticUserText: userText,
-          receivedResponse,
-          isStaleDraft,
-        }).messages,
-      );
-      setPendingInterrupt(expectedRestoredInterrupt);
-      if (!isAbort) {
-        setError(err instanceof Error ? err.message : '操作提交失败');
+      if (chatAbortRef.current !== controller) return;
+      const recovery = decisionRecovery(err instanceof ApiError ? err.code : undefined);
+      const edited = withDraftEdits(targetPending, handoffPayload, claimPayload);
+      setMessages((current) => rollbackFailedDecision({
+        messages: current, pendingToRestore: edited, optimisticUserText: userText,
+        receivedResponse, isStaleDraft: recovery === 'stale',
+      }).messages);
+      if (recovery === 'restore') {
+        setPendingInterrupt(edited);
+      } else {
+        // 请求可能已经落库，先读取检查点，不能自动重发或盲目恢复旧卡。
+        setPendingInterrupt(null);
+        const synced = await loadMessages(threadId, recovery === 'sync' ? edited : undefined);
+        if (!synced || activeThreadIdRef.current !== threadId) return;
+        if (action === 'approve' && plansDrawerOpen) void loadInsurancePlans();
+        if (action === 'approve' && ticketsDrawerOpen) void loadHumanTickets();
+      }
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : '操作未完整接收，请核对会话记录');
       }
     } finally {
       if (chatAbortRef.current === controller) {
@@ -840,7 +843,11 @@ export function AdvisorPage({ session, onBack, onGoProfile, onSessionExpired, on
         </aside>
 
         <section className="chat-panel">
-          {error ? <Alert className="chat-alert" type="error" showIcon message={error} /> : null}
+          {error ? (
+            <Alert className="chat-alert" type="error" showIcon message={error}
+              action={activeThreadId && <Button size="small" disabled={sending || loadingMessages}
+                onClick={() => void loadMessages(activeThreadId)}>同步会话</Button>} />
+          ) : null}
           <div className="chat-scroll">
             {loadingMessages ? (
               <div className="chat-loading"><Spin /></div>
@@ -1707,6 +1714,10 @@ function PlanInterruptCard({
   onApplyProduct,
   planItemStatuses,
 }: PlanInterruptCardProps) {
+  if (interrupt.change) {
+    return <PlanChangeCard change={interrupt.change} title={interrupt.confirm_info}
+      replacement={interrupt.plan} loading={loading} onApprove={onApprove} onDiscard={onDiscard} />;
+  }
   const items = extractPlanItems(interrupt.plan);
   const planId = planIdOf(interrupt.plan);
   return (

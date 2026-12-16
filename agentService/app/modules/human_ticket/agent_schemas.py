@@ -83,6 +83,7 @@ class AgentTicketUpdate(BaseModel):
     """客服提交的处理结果。允许任意状态互改，不做严格状态机。"""
 
     status: AgentTicketStatus
+    expected_updated_at: datetime
     handler_note: str | None = Field(default=None, max_length=2000)
 
     @field_validator("handler_note", mode="before")

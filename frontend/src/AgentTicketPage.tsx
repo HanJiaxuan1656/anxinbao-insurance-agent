@@ -417,6 +417,7 @@ export function AgentTicketPage({
     try {
       const updated = await updateAgentTicket(agentKey, selectedTicket.id, {
         status: ticketFormStatus,
+        expected_updated_at: selectedTicket.updated_at,
         handler_note: ticketFormNote.trim() || null,
       });
       if (!edit.sameList() || updated.id !== edit.id) return;
@@ -438,6 +439,14 @@ export function AgentTicketPage({
       const { isGate, text } = gateErrorMessage(reason, '状态更新失败');
       if (isGate) {
         resetToGate(text);
+      } else if (reason instanceof ApiError && reason.status === 409) {
+        closeTicketDetail();
+        const reload = refreshTickets(agentKey, ticketPage, ticketStatusFilter);
+        const conflict = ticketEditor.capture();
+        await reload;
+        if (conflict.sameList() && !ticketEditor.capture().id) {
+          setTicketsError((error) => error ?? '工单已更新，未覆盖其他客服的修改。请重新打开核对。');
+        }
       } else {
         setTicketFormError(text);
       }

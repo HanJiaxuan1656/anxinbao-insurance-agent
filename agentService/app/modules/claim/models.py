@@ -25,6 +25,11 @@ class Claim(Base):
     __tablename__ = "claims"
     __table_args__ = (
         Index(
+            "uk_claims_user_request", "user_id", "client_request_id", unique=True,
+            postgresql_where=text("client_request_id IS NOT NULL"),
+            sqlite_where=text("client_request_id IS NOT NULL"),
+        ),
+        Index(
             "uk_claims_thread_draft",
             "thread_id",
             "draft_id",
@@ -36,6 +41,8 @@ class Claim(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    client_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
     thread_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     draft_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     policy_id: Mapped[UUID | None] = mapped_column(

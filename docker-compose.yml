@@ -132,7 +132,7 @@ services:
       milvus:
         condition: service_healthy
     environment: *backend_env
-    command: ["python", "scripts/ingest_rag.py", "--prefer-optimized", "--if-empty"]
+    command: ["python", "scripts/ingest_rag.py", "--if-empty"]
     restart: "no"
     networks:
       - insurance-net

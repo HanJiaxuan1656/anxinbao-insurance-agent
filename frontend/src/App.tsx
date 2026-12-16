@@ -46,11 +46,16 @@ function isProtectedRoute(pathname: string): boolean {
 }
 
 export default function App() {
+  const [advisorPrefill, setAdvisorPrefill] = useState('');
+  const clearPrefill = useCallback(() => setAdvisorPrefill(''), []);
   const [path, setPath] = useState(window.location.pathname);
   const [session, setSession] = useState<AuthSession | null>(() => readSession());
 
   useEffect(() => {
-    const updatePath = () => setPath(window.location.pathname);
+    const updatePath = () => {
+      if (window.location.pathname !== '/advisor') setAdvisorPrefill('');
+      setPath(window.location.pathname);
+    };
     window.addEventListener('popstate', updatePath);
     return () => window.removeEventListener('popstate', updatePath);
   }, []);
@@ -118,6 +123,8 @@ export default function App() {
     return (
       <Suspense fallback={pageFallback}>
         <AdvisorPage
+          initialInput={advisorPrefill}
+          onPrefillConsumed={clearPrefill}
           session={session}
           onBack={() => navigate('/')}
           onGoProfile={() => navigate('/profile')}
@@ -155,6 +162,10 @@ export default function App() {
         <ApplicationPage
           session={session}
           onBack={() => navigate(backTarget)}
+          onManualReview={(prefill) => {
+            setAdvisorPrefill(prefill);
+            navigate('/advisor');
+          }}
           onNavigate={navigate}
           onSessionExpired={sessionExpired}
         />

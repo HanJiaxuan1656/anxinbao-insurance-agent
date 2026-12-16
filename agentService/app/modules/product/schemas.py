@@ -39,3 +39,9 @@ class ProductResponse(BaseSchema):
     target_group: str | None
     highlights: list[str] | None
     status: str
+
+
+class CandidateProduct(ProductResponse):
+    estimated_premium: Decimal | None = None
+    pricing_mode: str | None = None
+    estimate_answers: dict | None = None

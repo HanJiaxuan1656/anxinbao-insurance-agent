@@ -658,6 +658,17 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             pipeline._mineru.extract.assert_not_called()
             pipeline._model.invoke.assert_not_called()
 
+    def test_bundled_pdf_cache_pairs_match_sources_and_prompt(self):
+        deps = self.dependencies(object(), Mock())
+        with load_source("offline_pipeline", "app/rag/pipeline.py", deps) as module:
+            pipeline = module.RAGPipeline(prefer_optimized=True)
+            pipeline._optimized_dir = ROOT / "data" / "optimized"
+            sources = list((ROOT / "data" / "kb").glob("*.pdf"))
+            self.assertTrue(sources)
+            for source in sources:
+                with self.subTest(pdf=source.name):
+                    self.assertTrue(pipeline._load_optimized_markdown(source, module._source_hash(source)))
+
     async def test_prefer_optimized_reuses_cached_markdown_without_mineru_or_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -696,7 +707,19 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "offline_pipeline", "app/rag/pipeline.py", deps
             ) as module:
                 async with module.RAGPipeline(prefer_optimized=True) as pipeline:
+                    source = clause_dir / "a.pdf"
+                    digest = module._source_hash(source)
+                    self.assertIsNone(pipeline._load_optimized_markdown(source, digest))
+                    pipeline._save_optimized_markdown(source, "# 缓存条款\n已优化正文", digest)
                     result = pipeline._parse_and_optimize("a.pdf")
+                    source.write_bytes(b"changed pdf")
+                    with self.assertRaisesRegex(ValueError, "MINERU_TOKEN"):
+                        pipeline._parse_and_optimize("a.pdf")
+                    source.write_bytes(b"dummy pdf")
+                    (optimized_dir / "a.md").write_text("stale", encoding="utf-8")
+                    self.assertIsNone(pipeline._load_optimized_markdown(source, digest))
+                    (optimized_dir / "a.meta.json").write_text("{", encoding="utf-8")
+                    self.assertIsNone(pipeline._load_optimized_markdown(source, digest))
 
             self.assertEqual(result, "# 缓存条款\n已优化正文")
             mineru_cls.assert_not_called()

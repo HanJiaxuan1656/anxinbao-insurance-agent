@@ -1,6 +1,7 @@
+from collections import defaultdict
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.pricing.engine import build_schema_read
@@ -44,6 +45,7 @@ class PricingRepository:
             .order_by(
                 ProductPricingSchema.activated_at.desc(),
                 ProductPricingSchema.created_at.desc(),
+                ProductPricingSchema.id.desc(),
             )
             .limit(1)
         )
@@ -58,22 +60,9 @@ class PricingRepository:
         if not eligible:
             return eligible
 
-        schemas = await self.session.scalars(
-            select(ProductPricingSchema)
-            .where(
-                ProductPricingSchema.product_id.in_(eligible),
-                ProductPricingSchema.scenario == "premium_by_coverage",
-                ProductPricingSchema.status == "active",
-            )
-            .order_by(ProductPricingSchema.activated_at.desc(), ProductPricingSchema.created_at.desc())
-        )
+        schemas = await self.active_schemas(eligible)
         by_id = {p.id: p for p in products}
-        seen = set()
-        for configured in schemas.all():
-            pid = configured.product_id
-            if pid in seen:
-                continue
-            seen.add(pid)
+        for pid, configured in schemas.items():
             try:
                 schema = build_schema_read(by_id[pid], configured)
             except InvalidPricingParamsError:
@@ -84,62 +73,53 @@ class PricingRepository:
                 eligible.discard(pid)
         return eligible
 
-    async def list_active_rate_plans(self, product_id: int) -> list[RatePlan]:
-        return list(
-            (
-                await self.session.scalars(
-                    select(RatePlan).where(
-                        RatePlan.product_id == product_id,
-                        RatePlan.status == "active",
-                    )
-                )
-            ).all()
+    async def active_schemas(self, ids: set[int]) -> dict[int, ProductPricingSchema]:
+        rows = await self.session.scalars(
+            select(ProductPricingSchema).where(
+                ProductPricingSchema.product_id.in_(ids),
+                ProductPricingSchema.scenario == "premium_by_coverage",
+                ProductPricingSchema.status == "active",
+            ).order_by(ProductPricingSchema.activated_at.desc(), ProductPricingSchema.created_at.desc(),
+                       ProductPricingSchema.id.desc())
         )
+        schemas = {}
+        for row in rows:
+            schemas.setdefault(row.product_id, row)
+        return schemas
 
-    async def list_active_rate_items(
-        self,
-        product_id: int,
-        plan_code: str,
-    ) -> list[RateTableItem]:
-        return list(
-            (
-                await self.session.scalars(
-                    select(RateTableItem).where(
-                        RateTableItem.product_id == product_id,
-                        RateTableItem.plan_code == plan_code,
-                        RateTableItem.status == "active",
-                    )
-                )
-            ).all()
-        )
-
-    async def get_active_binding_with_adapter(
-        self,
-        product_id: int,
-        pricing_schema_id: UUID | None,
-    ) -> tuple[ProductPricingBinding, InsurerApiAdapter] | None:
-        if pricing_schema_id is None:
-            return None
-        row = (
-            await self.session.execute(
+    async def load_rates(
+        self, codes: dict[int, str], schema_ids: set[UUID],
+    ) -> tuple[
+        dict[int, list[RatePlan]], dict[int, list[RateTableItem]],
+        dict[tuple[int, UUID], tuple[ProductPricingBinding, InsurerApiAdapter]],
+    ]:
+        """预算查询和正式报价共用同一批量读取路径，只取所选计划的费率。"""
+        plans = defaultdict(list)
+        items = defaultdict(list)
+        bindings = {}
+        for plan in await self.session.scalars(select(RatePlan).where(
+            tuple_(RatePlan.product_id, RatePlan.plan_code).in_(list(codes.items())),
+            RatePlan.status == "active",
+        )):
+            plans[plan.product_id].append(plan)
+        if plans:
+            for item in await self.session.scalars(select(RateTableItem).where(
+                tuple_(RateTableItem.product_id, RateTableItem.plan_code).in_(
+                    [(pid, codes[pid]) for pid in plans]
+                ), RateTableItem.status == "active",
+            ).order_by(RateTableItem.id)):
+                items[item.product_id].append(item)
+        if schema_ids:
+            rows = await self.session.execute(
                 select(ProductPricingBinding, InsurerApiAdapter)
-                .join(
-                    InsurerApiAdapter,
-                    InsurerApiAdapter.id == ProductPricingBinding.adapter_id,
-                )
-                .where(
-                    ProductPricingBinding.product_id == product_id,
-                    ProductPricingBinding.pricing_schema_id == pricing_schema_id,
-                    ProductPricingBinding.status == "active",
-                    InsurerApiAdapter.status == "active",
-                )
-                .order_by(ProductPricingBinding.updated_at.desc())
-                .limit(1)
+                .join(InsurerApiAdapter, InsurerApiAdapter.id == ProductPricingBinding.adapter_id)
+                .where(ProductPricingBinding.pricing_schema_id.in_(schema_ids),
+                       ProductPricingBinding.status == "active", InsurerApiAdapter.status == "active")
+                .order_by(ProductPricingBinding.updated_at.desc(), ProductPricingBinding.id.desc())
             )
-        ).first()
-        if row is None:
-            return None
-        return row[0], row[1]
+            for binding, adapter in rows:
+                bindings.setdefault((binding.product_id, binding.pricing_schema_id), (binding, adapter))
+        return plans, items, bindings
 
     async def create_quote(self, quote: PremiumQuote) -> PremiumQuote:
         self.session.add(quote)

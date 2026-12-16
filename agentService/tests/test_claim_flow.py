@@ -44,6 +44,7 @@ from app.modules.claim.agent_router import (
     router as agent_claim_router,
 )
 from app.modules.claim.agent_schemas import CLAIM_STATUSES, AgentClaimUpdate
+from app.modules.claim.schemas import DirectClaimCreate
 from app.modules.claim.router import get_claim_service, router as user_claim_router
 from app.modules.policy.service import PolicyNotFoundError
 
@@ -644,6 +645,8 @@ class AgentClaimApiTests(unittest.TestCase):
             """)
             connection.exec_driver_sql("""
                 CREATE TABLE claims (
+                    client_request_id CHAR(32),
+                    request_fingerprint VARCHAR(64),
                     incident_at DATETIME,
                     id CHAR(32) PRIMARY KEY,
                     user_id BIGINT NOT NULL,
@@ -660,7 +663,8 @@ class AgentClaimApiTests(unittest.TestCase):
                     review_note TEXT,
                     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     reviewed_at DATETIME,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    UNIQUE(user_id, client_request_id)
                 )
             """)
             connection.exec_driver_sql("""
@@ -744,7 +748,8 @@ class AgentClaimApiTests(unittest.TestCase):
         return asyncio.run(
             self.service.create_claim(
                 user_id,
-                ClaimCreate(
+                DirectClaimCreate(
+                    client_request_id=uuid4(),
                     policy_id=policy_id,
                     amount=Decimal(amount) if amount is not None else None,
                     description="住院费用理赔报案",
@@ -805,6 +810,9 @@ class AgentClaimApiTests(unittest.TestCase):
                     503,
                 )
 
+    def current_version(self, claim):
+        return asyncio.run(self.service.get_claim(self.owner, claim.id)).updated_at.isoformat()
+
     def test_lists_all_users_claims_and_filters_by_status(self):
         claim_a = self.create_sample_claim(self.owner, self.owner_policy_id)
         self.create_sample_claim(self.other_user, self.other_policy_id)
@@ -821,7 +829,7 @@ class AgentClaimApiTests(unittest.TestCase):
             patched = client.patch(
                 f"/api/v1/agent/claims/{claim_a.id}",
                 headers=headers,
-                json={"status": "reviewing", "review_note": "已受理核查病历"},
+                json={"expected_updated_at": self.current_version(claim_a), "status": "reviewing", "review_note": "已受理核查病历"},
             )
             self.assertEqual(patched.status_code, 200)
 
@@ -844,7 +852,7 @@ class AgentClaimApiTests(unittest.TestCase):
         url = f"/api/v1/agent/claims/{claim.id}"
         with TestClient(self.make_app(include_user_router=True)) as client:
             def review(status, **fields):
-                return client.patch(url, headers=self.headers(self.key), json={"status": status, **fields})
+                return client.patch(url, headers=self.headers(self.key), json={"expected_updated_at": self.current_version(claim), "status": status, **fields})
 
             self.assertEqual(review("reviewing").status_code, 200)
             for fields in ({}, {"amount": None}, {"approved_amount": ""}):
@@ -869,7 +877,7 @@ class AgentClaimApiTests(unittest.TestCase):
         url = f"/api/v1/agent/claims/{claim.id}"
         with TestClient(self.make_app()) as client:
             def update(**fields):
-                return client.patch(url, headers=self.headers(self.key), json=fields)
+                return client.patch(url, headers=self.headers(self.key), json=dict(fields, expected_updated_at=self.current_version(claim)))
 
             self.assertEqual(update(status="approved", amount=900).status_code, 200)
             reopened = update(status="reviewing").json()
@@ -879,16 +887,16 @@ class AgentClaimApiTests(unittest.TestCase):
             self.assertEqual(zero["approved_amount"], "0.00")
             self.assertEqual(zero["requested_amount"], "1200.00")
 
-    def test_concurrent_payout_survives_an_older_review_even_without_a_client_version(self):
+    def test_concurrent_payout_survives_an_older_review_after_version_check(self):
         claim = self.create_sample_claim(self.owner, self.owner_policy_id)
-        asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(status="approved", approved_amount="1000")))
+        asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(expected_updated_at=self.current_version(claim), status="approved", approved_amount="1000")))
         read = self.service.repository.find_any_with_relations
 
         async def read_then_pay(claim_id):
             original = await read(claim_id)
             with Session(self.engine, expire_on_commit=False) as other:
                 paid = await ClaimService(AsyncSessionFacade(other)).update_claim(
-                    claim_id, AgentClaimUpdate(status="paid", amount="1000", review_note="赔付完成")
+                    claim_id, AgentClaimUpdate(expected_updated_at=original[0].updated_at, status="paid", amount="1000", review_note="赔付完成")
                 )
                 self.assertEqual(paid.status, "paid")
             return original
@@ -899,7 +907,7 @@ class AgentClaimApiTests(unittest.TestCase):
         ):
             response = client.patch(
                 f"/api/v1/agent/claims/{claim.id}", headers=self.headers(self.key),
-                json={"status": "reviewing", "amount": "300", "review_note": "过时的审核"},
+                json={"expected_updated_at": self.current_version(claim), "status": "reviewing", "amount": "300", "review_note": "过时的审核"},
             )
             self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual(response.json()["code"], "CLAIM_REVIEW_CONFLICT")
@@ -913,7 +921,8 @@ class AgentClaimApiTests(unittest.TestCase):
         url = f"/api/v1/agent/claims/{claim.id}"
         with TestClient(self.make_app()) as client:
             headers = self.headers(self.key)
-            first = client.patch(url, headers=headers, json={"status": "reviewing"}).json()
+            self.assertEqual(client.patch(url, headers=headers, json={"status": "reviewing"}).status_code, 422)
+            first = client.patch(url, headers=headers, json={"expected_updated_at": self.current_version(claim), "status": "reviewing"}).json()
             payload = {"status": "reviewing", "expected_updated_at": first["updated_at"]}
             saved = client.patch(url, headers=headers, json={**payload, "review_note": "已核对材料"})
             self.assertEqual(saved.status_code, 200, saved.text)
@@ -935,7 +944,7 @@ class AgentClaimApiTests(unittest.TestCase):
                 client.patch(
                     f"/api/v1/agent/claims/{claim.id}",
                     headers=headers,
-                    json={"status": "rejected", "review_note": "   "},
+                    json={"expected_updated_at": self.current_version(claim), "status": "rejected", "review_note": "   "},
                 ).status_code,
                 422,
             )
@@ -944,7 +953,7 @@ class AgentClaimApiTests(unittest.TestCase):
             no_amount = client.patch(
                 f"/api/v1/agent/claims/{claim.id}",
                 headers=headers,
-                json={"status": "approved", "review_note": "拟通过"},
+                json={"expected_updated_at": self.current_version(claim), "status": "approved", "review_note": "拟通过"},
             )
             self.assertEqual(no_amount.status_code, 422)
             self.assertEqual(no_amount.json()["code"], "CLAIM_AMOUNT_REQUIRED")
@@ -953,7 +962,7 @@ class AgentClaimApiTests(unittest.TestCase):
             bad_jump = client.patch(
                 f"/api/v1/agent/claims/{claim.id}",
                 headers=headers,
-                json={"status": "paid", "amount": 800},
+                json={"expected_updated_at": self.current_version(claim), "status": "paid", "amount": 800},
             )
             self.assertEqual(bad_jump.status_code, 409)
             self.assertEqual(bad_jump.json()["code"], "INVALID_CLAIM_TRANSITION")
@@ -963,7 +972,7 @@ class AgentClaimApiTests(unittest.TestCase):
                 client.patch(
                     f"/api/v1/agent/claims/{claim.id}",
                     headers=headers,
-                    json={"status": "rejected", "review_note": "缺少住院发票原件"},
+                    json={"expected_updated_at": self.current_version(claim), "status": "rejected", "review_note": "缺少住院发票原件"},
                 ).status_code,
                 200,
             )
@@ -971,14 +980,14 @@ class AgentClaimApiTests(unittest.TestCase):
                 client.patch(
                     f"/api/v1/agent/claims/{claim.id}",
                     headers=headers,
-                    json={"status": "reviewing", "review_note": "用户已补交发票，重审中"},
+                    json={"expected_updated_at": self.current_version(claim), "status": "reviewing", "review_note": "用户已补交发票，重审中"},
                 ).status_code,
                 200,
             )
             approved = client.patch(
                 f"/api/v1/agent/claims/{claim.id}",
                 headers=headers,
-                json={"status": "approved", "amount": 980.5, "review_note": "核定赔付 980.50 元"},
+                json={"expected_updated_at": self.current_version(claim), "status": "approved", "amount": 980.5, "review_note": "核定赔付 980.50 元"},
             )
             self.assertEqual(approved.status_code, 200)
             self.assertEqual(approved.json()["amount"], "980.50")
@@ -986,7 +995,7 @@ class AgentClaimApiTests(unittest.TestCase):
             paid = client.patch(
                 f"/api/v1/agent/claims/{claim.id}",
                 headers=headers,
-                json={"status": "paid", "review_note": "已完成打款"},
+                json={"expected_updated_at": self.current_version(claim), "status": "paid", "review_note": "已完成打款"},
             )
             self.assertEqual(paid.status_code, 200)
             self.assertIsNotNone(paid.json()["reviewed_at"])
@@ -995,7 +1004,7 @@ class AgentClaimApiTests(unittest.TestCase):
             reopen = client.patch(
                 f"/api/v1/agent/claims/{claim.id}",
                 headers=headers,
-                json={"status": "reviewing"},
+                json={"expected_updated_at": self.current_version(claim), "status": "reviewing"},
             )
             self.assertEqual(reopen.status_code, 409)
 
@@ -1003,7 +1012,7 @@ class AgentClaimApiTests(unittest.TestCase):
             missing = client.patch(
                 f"/api/v1/agent/claims/{uuid4()}",
                 headers=headers,
-                json={"status": "reviewing"},
+                json={"expected_updated_at": self.current_version(claim), "status": "reviewing"},
             )
             self.assertEqual(missing.status_code, 404)
             self.assertEqual(missing.json()["code"], "AGENT_CLAIM_NOT_FOUND")

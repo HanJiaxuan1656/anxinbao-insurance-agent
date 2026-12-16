@@ -167,7 +167,7 @@ class AgentTicketApiTests(unittest.TestCase):
                 patched = client.patch(
                     f"/api/v1/agent/human-tickets/{ticket.id}",
                     headers=self.headers(self.key),
-                    json={"status": "resolved"},
+                    json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "resolved"},
                 )
         self.assertEqual(listed.status_code, 503)
         self.assertEqual(patched.status_code, 503)
@@ -197,7 +197,7 @@ class AgentTicketApiTests(unittest.TestCase):
             updated = client.patch(
                 f"/api/v1/agent/human-tickets/{created.id}",
                 headers=self.headers(self.key),
-                json={"status": "unreachable", "handler_note": "初次拨打无人接听"},
+                json={"expected_updated_at": created.updated_at.isoformat(), "status": "unreachable", "handler_note": "初次拨打无人接听"},
             )
             self.assertEqual(updated.status_code, 200)
             user_rows = client.get("/api/v1/human-tickets").json()
@@ -213,6 +213,21 @@ class AgentTicketApiTests(unittest.TestCase):
         self.assertEqual(agent_rows[0]["policy_no"], "POL-2026-0001")
         self.assertNotIn("user_id", user_rows[0])
 
+    def test_stale_ticket_update_is_rejected(self):
+        ticket = self.make_ticket(self.owner)
+        with TestClient(self.make_app()) as client:
+            url = f"/api/v1/agent/human-tickets/{ticket.id}"
+            headers = self.headers(self.key)
+            self.assertEqual(client.patch(url, headers=headers, json={"status": "resolved"}).status_code, 422)
+            data = dict(status="resolved", handler_note="处理完毕", expected_updated_at=ticket.updated_at.isoformat())
+            saved = client.patch(url, headers=headers, json=data)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            stale = client.patch(url, headers=headers, json=dict(data, status="in_progress", handler_note="旧备注"))
+            self.assertEqual(stale.status_code, 409)
+            latest = client.get("/api/v1/agent/human-tickets", headers=headers).json()[0]
+            self.assertEqual(latest["handler_note"], "处理完毕")
+            self.assertEqual(latest["status"], "resolved")
+
     def test_status_filter_and_invalid_filter(self):
         ticket = self.make_ticket(self.owner)
         self.make_ticket(self.other_user)
@@ -222,7 +237,7 @@ class AgentTicketApiTests(unittest.TestCase):
             updated = client.patch(
                 f"/api/v1/agent/human-tickets/{ticket.id}",
                 headers=headers,
-                json={"status": "escalated", "handler_note": "已上报理赔组复核"},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "escalated", "handler_note": "已上报理赔组复核"},
             )
             self.assertEqual(updated.status_code, 200)
             filtered = client.get(
@@ -249,7 +264,7 @@ class AgentTicketApiTests(unittest.TestCase):
             response = client.patch(
                 f"/api/v1/agent/human-tickets/{ticket.id}",
                 headers=headers,
-                json={"status": "unreachable", "handler_note": "  两次回电无人接听  "},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "unreachable", "handler_note": "  两次回电无人接听  "},
             )
             self.assertEqual(response.status_code, 200)
             body = response.json()
@@ -268,12 +283,12 @@ class AgentTicketApiTests(unittest.TestCase):
             missing = client.patch(
                 f"/api/v1/agent/human-tickets/{ticket.id}",
                 headers=headers,
-                json={"status": "escalated", "handler_note": "   "},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "escalated", "handler_note": "   "},
             )
             valid = client.patch(
                 f"/api/v1/agent/human-tickets/{ticket.id}",
                 headers=headers,
-                json={"status": "escalated", "handler_note": "需上级介入"},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "escalated", "handler_note": "需上级介入"},
             )
         self.assertEqual(missing.status_code, 422)
         self.assertEqual(valid.status_code, 200)
@@ -287,12 +302,12 @@ class AgentTicketApiTests(unittest.TestCase):
             invalid = client.patch(
                 f"/api/v1/agent/human-tickets/{ticket.id}",
                 headers=headers,
-                json={"status": "bogus"},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "bogus"},
             )
             missing = client.patch(
                 f"/api/v1/agent/human-tickets/{uuid4()}",
                 headers=headers,
-                json={"status": "resolved"},
+                json={"expected_updated_at": ticket.updated_at.isoformat(), "status": "resolved"},
             )
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(missing.status_code, 404)
@@ -321,7 +336,7 @@ class AgentTicketApiTests(unittest.TestCase):
             response = client.patch(
                 f"/api/v1/agent/human-tickets/{created.id}",
                 headers=self.headers(self.key),
-                json={"status": "in_progress", "handler_note": "正在核实"},
+                json={"expected_updated_at": created.updated_at.isoformat(), "status": "in_progress", "handler_note": "正在核实"},
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(refreshed, [created.id])

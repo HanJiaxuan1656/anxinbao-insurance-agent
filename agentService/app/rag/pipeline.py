@@ -41,6 +41,30 @@ MARKDOWN_OPTIMIZATION_PROMPT = """
 """.strip()
 
 
+def _source_hash(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _cache_metadata(source_hash: str, markdown: str) -> dict[str, str]:
+    # 嵌入模型由向量清单单独核对，切换嵌入模型不必重做 PDF 解析。
+    return {
+        "source_sha256": source_hash,
+        "optimized_sha256": hashlib.sha256(markdown.strip().encode()).hexdigest(),
+        "prompt_sha256": hashlib.sha256(MARKDOWN_OPTIMIZATION_PROMPT.encode()).hexdigest(),
+        "parser_version": "mineru-markdown-v1",
+    }
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes(content.encode("utf-8"))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class RAGPipeline:
     """通过 async with 使用，确保同步和异步客户端均被释放。"""
 
@@ -225,7 +249,7 @@ class RAGPipeline:
     def _optimized_markdown_path(self, source_path: Path) -> Path:
         return self._optimized_dir / f"{source_path.stem}.md"
 
-    def _load_optimized_markdown(self, file_path: Path) -> str | None:
+    def _load_optimized_markdown(self, file_path: Path, source_hash: str) -> str | None:
         """尝试读取已优化 Markdown 缓存；缺失、读取异常或空文件时返回 None 以便回退。"""
         optimized_path = self._optimized_markdown_path(file_path)
         if not optimized_path.is_file():
@@ -237,7 +261,11 @@ class RAGPipeline:
             return None
         try:
             cached = optimized_path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError) as exc:
+            metadata = json.loads(optimized_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+            if metadata != _cache_metadata(source_hash, cached):
+                logger.info("原条款、优化内容或解析版本已变化，重新解析", clause_name=file_path.name)
+                return None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             logger.warning(
                 "读取已优化 Markdown 缓存失败，回退到正常解析与模型优化",
                 clause_name=file_path.name,
@@ -279,8 +307,9 @@ class RAGPipeline:
                 output_chars=len(markdown),
             )
             return markdown
+        source_hash = _source_hash(file_path)
         if self.prefer_optimized:
-            cached_markdown = self._load_optimized_markdown(file_path)
+            cached_markdown = self._load_optimized_markdown(file_path, source_hash)
             if cached_markdown is not None:
                 return cached_markdown
 
@@ -313,21 +342,20 @@ class RAGPipeline:
         if not isinstance(response.content, str) or not response.content.strip():
             raise ValueError(f"条款优化结果不是有效的 Markdown 正文：{clause_name}")
         optimized_markdown = response.content.strip()
-        self._save_optimized_markdown(file_path, optimized_markdown)
+        if _source_hash(file_path) != source_hash:
+            raise ValueError(f"条款在解析期间已变化，请重新导入：{clause_name}")
+        self._save_optimized_markdown(file_path, optimized_markdown, source_hash)
         return optimized_markdown
 
-    def _save_optimized_markdown(self, source_path: Path, markdown: str) -> Path:
+    def _save_optimized_markdown(self, source_path: Path, markdown: str, source_hash: str | None = None) -> Path:
         """将已通过完成状态和非空检查的完整 Markdown 原子保存到本地。"""
         output_path = self._optimized_markdown_path(source_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = output_path.with_name(
-            f".{output_path.name}.{uuid4().hex}.tmp"
-        )
-        try:
-            temporary_path.write_text(markdown, encoding="utf-8")
-            temporary_path.replace(output_path)
-        finally:
-            temporary_path.unlink(missing_ok=True)
+        _atomic_write(output_path, markdown)
+        if source_hash:
+            # 先发布正文，再发布匹配的校验信息。中途失败时下一次校验会拒绝旧缓存。
+            metadata = json.dumps(_cache_metadata(source_hash, markdown), indent=2)
+            _atomic_write(output_path.with_suffix(".meta.json"), metadata + "\n")
 
         logger.info(
             "优化后的 Markdown 已保存到本地",

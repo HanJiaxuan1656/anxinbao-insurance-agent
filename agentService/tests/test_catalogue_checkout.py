@@ -31,7 +31,7 @@ def load_catalogue(engine):
                 statement = statement.replace('target_group, highlights)', 'target_group, status)')
                 statement = re.sub(r'ARRAY\[.*?\]', "'active'", statement)
                 statement += (' ON CONFLICT(id) DO UPDATE SET name=excluded.name,clause_name=excluded.clause_name,'
-                              'min_premium=excluded.min_premium,target_group=excluded.target_group')
+                              'min_premium=excluded.min_premium,max_premium=excluded.max_premium,target_group=excluded.target_group')
             statement = re.sub(r"'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'",
                                lambda m: m[0].replace('-', ''), statement)
             conn.exec_driver_sql(statement.replace('::jsonb', ''))
@@ -60,6 +60,12 @@ class CatalogueTests(unittest.TestCase):
         for pid in range(1, 49):
             with self.subTest(pid=pid):
                 q = self.quote(pid)
+                low, high = self.app.db_session.execute(text(
+                    "SELECT min_premium,max_premium FROM products WHERE id=:pid"
+                ), {"pid": pid}).one()
+                self.assertGreaterEqual(Decimal(q["total_premium"]), Decimal(str(low)))
+                if high is not None:
+                    self.assertLessEqual(Decimal(q["total_premium"]), Decimal(str(high)))
                 payload = self.app._checkout_payload(q['id'], q['answers']['insured.age'])
                 if pid == 14:
                     payload['holder'] = self.app._checkout_payload(q['id'], 35)['holder']
@@ -69,6 +75,22 @@ class CatalogueTests(unittest.TestCase):
                 paid = self.client.post('/api/v1/orders/' + order.json()['id'] + '/pay')
                 self.assertEqual(paid.status_code, 200, paid.text[:300])
                 self.assertEqual(Decimal(paid.json()['policy']['coverage_amount']), q['answers']['coverage.coverage_amount'])
+
+    def test_budget_uses_quote_engine_before_limit_without_writing_quotes(self):
+        service = ProductService(self.app.facade)
+        before = self.app.db_session.scalar(text("SELECT count(*) FROM premium_quotes"))
+        rows = asyncio.run(service.list_candidates(["accident"], Decimal("100"), 10, insured_age=30))
+        self.assertIn(36, [row.id for row in rows])
+        self.assertEqual(self.app.db_session.scalar(text("SELECT count(*) FROM premium_quotes")), before)
+        for row in rows:
+            quote = self.quote(row.id, row.estimate_answers)
+            self.assertEqual(Decimal(quote["total_premium"]), row.estimated_premium)
+            self.assertLessEqual(row.estimated_premium, 100)
+        cheapest = asyncio.run(service.list_candidates(["accident"], rows[0].estimated_premium, 1, insured_age=30))
+        self.assertEqual(cheapest[0].id, rows[0].id)
+        seniors = asyncio.run(service.list_candidates(["critical_illness"], Decimal("10000"), 5, insured_age=75))
+        self.assertEqual([r.id for r in seniors], [45])
+        self.assertEqual(seniors[0].estimate_answers["coverage.coverage_period"], "lifetime")
 
     def test_product_limits_apply_before_creating_a_quote(self):
         for pid, changes in [

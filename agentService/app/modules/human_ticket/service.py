@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +28,12 @@ class AgentTicketNotFoundError(ApplicationError):
     status_code = 404
     code = "AGENT_TICKET_NOT_FOUND"
     message = "人工服务工单不存在"
+
+
+class TicketUpdateConflictError(ApplicationError):
+    status_code = 409
+    code = "TICKET_UPDATE_CONFLICT"
+    message = "工单已被其他客服更新，请刷新后核对最新处理记录"
 
 
 class HumanTicketService:
@@ -114,13 +120,19 @@ class HumanTicketService:
     async def update_ticket(
         self, ticket_id: UUID, data: AgentTicketUpdate
     ) -> AgentTicketRead:
-        ticket = await self.repository.find_any(ticket_id)
-        if ticket is None:
-            raise AgentTicketNotFoundError
-        ticket.status = data.status
-        ticket.handler_note = data.handler_note
-        ticket.handled_at = datetime.now(timezone.utc)
         try:
+            ticket = await self.repository.lock_for_update(ticket_id)
+            if ticket is None:
+                raise AgentTicketNotFoundError
+            if ticket.updated_at != data.expected_updated_at:
+                raise TicketUpdateConflictError
+            previous = ticket.updated_at
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=timezone.utc)
+            ticket.status = data.status
+            ticket.handler_note = data.handler_note
+            ticket.handled_at = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
+            ticket.updated_at = ticket.handled_at
             await self.session.flush()
             await self.session.refresh(ticket)
             await self.session.commit()

@@ -5,6 +5,7 @@ from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.product.schemas import (
     CandidateCategories,
+    CandidateProduct,
     CandidateLimit,
     InsuredAge,
     PremiumThreshold,
@@ -12,7 +13,7 @@ from app.modules.product.schemas import (
     ProductResponse,
 )
 from app.modules.product.service import ProductService
-from typing import Annotated
+from typing import Annotated, Literal
 
 router = APIRouter(prefix="/api/v1/products", tags=["products"])
 
@@ -39,17 +40,19 @@ async def list_products_paged(
     return await service.list_products_paged(category, pagination)
 
 
-@router.get("/candidates", response_model=list[ProductResponse])
+@router.get("/candidates", response_model=list[CandidateProduct])
 async def list_candidates(
     categories: Annotated[CandidateCategories, Query()],
     premium_min: PremiumThreshold | None = None,
     limit_per_category: CandidateLimit = 5,
     insured_age: InsuredAge | None = None,
+    gender: Literal["male", "female"] | None = None,
+    social_security: Literal["yes", "no"] | None = None,
     service: ProductService = Depends(get_product_service),
-) -> list[ProductResponse]:
+) -> list[CandidateProduct]:
     return await service.list_candidates(
         categories=categories,
         premium_min=premium_min,
         limit_per_category=limit_per_category,
-        insured_age=insured_age,
+        insured_age=insured_age, gender=gender, social_security=social_security,
     )

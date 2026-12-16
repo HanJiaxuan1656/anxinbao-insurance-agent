@@ -802,124 +802,101 @@ def try_calculate_from_binding(
     )
 
 
+def default_period_combination(schema: PricingSchemaRead, answers: dict) -> dict:
+    def choices(key):
+        field = next((f for f in schema.fields if f.key == key), None)
+        if not field:
+            return [None]
+        return list(dict.fromkeys([answers.get(key), *(
+            opt.value for opt in _resolve_field_options(field, schema.plan_options)
+        )]))
+
+    payment = "coverage.payment_period"
+    for period in choices(PERIOD_KEY):
+        for pay in choices(payment):
+            try:
+                return validate_and_normalize_answers(schema, {**answers, PERIOD_KEY: period, payment: pay})
+            except InvalidPricingParamsError:
+                continue
+    raise InvalidPricingParamsError("没有符合画像的试算组合")
+
+
+def _age_factor(age: int) -> float:
+    return next(factor for limit, factor in (
+        (17, 0.85), (30, 1.0), (45, 1.38), (60, 2.05), (105, 2.75)
+    ) if age <= limit)
+
+
 def calculate_demo_formula(
-    product: Product,
-    schema: PricingSchemaRead,
-    answers: dict[str, Any],
+    product: Product, schema: PricingSchemaRead, answers: dict[str, Any],
 ) -> QuoteCalculationOutcome:
-    """当费率表与适配器绑定尚未覆盖该产品/参数组合时，使用可解释参考公式兜底估算。"""
-    category_defaults = {
-        "medical": Decimal("260.00"),
-        "critical_illness": Decimal("620.00"),
-        "life": Decimal("1200.00"),
-        "accident": Decimal("150.00"),
-    }
-    anchor = (
-        round_money(product.min_premium)
-        if product.min_premium is not None and product.min_premium > 0
-        else category_defaults.get(product.category, Decimal("300.00"))
-    )
+    """以本产品可选档位为基准，按相对系数在演示价格区间内插值。"""
+    defaults = {"medical": 260, "critical_illness": 620, "life": 1200, "accident": 150}
+    base = product.min_premium or Decimal(defaults.get(product.category, 300))
+    if base <= 0 or (product.max_premium is not None and product.max_premium < base):
+        raise InvalidPricingParamsError("产品参考保费区间无效，请联系管理员核对")
+    breakdown = [QuoteBreakdownItem(label="产品参考起价", value=product.name, amount=base)]
+    relative = Decimal(1)
+    age = answers["insured.age"]
 
-    plan_code = str(answers.get("plan_code") or "standard")
-    plan_factors = {
-        "basic": 1.0,
-        "standard": 1.0,
-        "classic": 1.35,
-        "plus": 1.45,
-        "premium": 1.80,
-    }
-    plan_factor = plan_factors.get(plan_code, 1.15)
-    plan_label = next(
-        (opt.label for opt in schema.plan_options if str(opt.value) == plan_code),
-        plan_code,
-    )
+    def factor(key: str, value: Any) -> float:
+        if key == "plan_code":
+            return {"basic": 1, "standard": 1, "classic": 1.35, "plus": 1.45, "premium": 1.8}.get(value, 1.15)
+        if key == "insured.age":
+            return _age_factor(value)
+        if key == "insured.gender":
+            return 1.08 if value == "male" else 1
+        if key == "insured.social_security":
+            return 1.35 if value == "no" else 1
+        if key == "insured.occupation_class" and product.category == "accident":
+            return 1.65 if "5" in str(value) or "6" in str(value) else (1.25 if str(value) == "4" else 1)
+        if key == "coverage.deductible":
+            return 1.55 if float(value) == 0 else 1
+        if key == "coverage.coverage_amount":
+            return float(value)
+        if key == "coverage.payment_period":
+            if value.startswith("to_"):
+                value = f"{period_years(value, age)}y"
+            return _DEFAULT_PAYMENT_PERIOD_FACTOR.get(value, ("", 1))[1]
+        if key == PERIOD_KEY and product.category == "critical_illness":
+            return _DEFAULT_COVERAGE_PERIOD_FACTOR.get(value, ("", 1))[1]
+        return 1
 
-    total = anchor * Decimal(str(plan_factor))
-    breakdown: list[QuoteBreakdownItem] = [
-        QuoteBreakdownItem(label="产品参考基数", value=f"¥{anchor}", amount=anchor),
-        QuoteBreakdownItem(label="保障计划系数", value=plan_label, factor=plan_factor),
-    ]
+    for field in schema.fields:
+        key = field.key
+        if key not in answers:
+            continue
+        selected = answers[key]
+        options = _resolve_field_options(field, schema.plan_options)
+        choices = [opt.value for opt in options]
+        if key == "insured.age":
+            choices = [int(field.min or 0)]
+        if key == "coverage.payment_period":
+            choices = [v for v in choices if not v.startswith("to_") or int(v[3:]) > age]
+        # 固定档位自身就是基准，例如航空意外 800 万和门诊 2 万均为 ×1。
+        lowest = min(factor(key, v) for v in [selected, *choices])
+        if lowest <= 0:
+            raise InvalidPricingParamsError("保额档位必须为正数")
+        ratio = factor(key, selected) / lowest
+        if key == "coverage.coverage_amount" and product.category == "medical":
+            ratio = 1 + (ratio - 1) * 0.25
+        multiplier = round(ratio, 6)
+        relative *= Decimal(str(multiplier))
+        label = next((opt.label for opt in options if opt.value == selected), str(selected))
+        breakdown.append(QuoteBreakdownItem(label=field.label, value=label, factor=multiplier))
 
-    age = answers.get("insured.age")
-    if age is not None:
-        if age <= 17:
-            age_factor = 0.85
-        elif age <= 30:
-            age_factor = 1.00
-        elif age <= 45:
-            age_factor = 1.38
-        elif age <= 60:
-            age_factor = 2.05
-        else:
-            age_factor = 2.75
-        total *= Decimal(str(age_factor))
-        breakdown.append(QuoteBreakdownItem(label="年龄费率系数", value=f"{age} 岁", factor=age_factor))
-
-    gender = answers.get("insured.gender")
-    if gender in {"male", "female"}:
-        g_factor = 1.08 if gender == "male" else 1.00
-        total *= Decimal(str(g_factor))
-        breakdown.append(QuoteBreakdownItem(label="性别系数", value="男" if gender == "male" else "女", factor=g_factor))
-
-    ss = answers.get("insured.social_security")
-    if ss in {"yes", "no"}:
-        ss_factor = 1.00 if ss == "yes" else 1.35
-        total *= Decimal(str(ss_factor))
-        breakdown.append(QuoteBreakdownItem(label="社保状态系数", value="有社保" if ss == "yes" else "无社保", factor=ss_factor))
-
-    occ = answers.get("insured.occupation_class")
-    if occ is not None and product.category == "accident":
-        occ_str = str(occ)
-        occ_factor = 1.65 if ("5" in occ_str or "6" in occ_str) else (1.25 if occ_str == "4" else 1.00)
-        total *= Decimal(str(occ_factor))
-        breakdown.append(QuoteBreakdownItem(label="职业类别系数", value=f"{occ_str}类", factor=occ_factor))
-
-    deductible = answers.get("coverage.deductible")
-    if deductible is not None:
-        ded_factor = 1.55 if float(deductible) == 0 else 1.00
-        total *= Decimal(str(ded_factor))
-        breakdown.append(QuoteBreakdownItem(label="免赔额调节系数", value=_format_money_label(deductible), factor=ded_factor))
-
-    cov_amount = answers.get("coverage.coverage_amount")
-    if cov_amount is not None:
-        base_unit_by_cat = {
-            "medical": 1000000.0,
-            "critical_illness": 300000.0,
-            "life": 500000.0,
-            "accident": 300000.0,
-        }
-        base_unit = base_unit_by_cat.get(product.category, 500000.0)
-        cov_ratio = max(0.5, float(cov_amount) / base_unit)
-        # 医疗险百万保额边际递减，避免 300 万保额保费翻 3 倍失真
-        if product.category == "medical" and cov_ratio > 1.0:
-            cov_factor = round(1.0 + (cov_ratio - 1.0) * 0.25, 4)
-        else:
-            cov_factor = round(cov_ratio, 4)
-        total *= Decimal(str(cov_factor))
-        breakdown.append(QuoteBreakdownItem(label="保额调节系数", value=_format_money_label(cov_amount), factor=cov_factor))
-
-    pay_period = answers.get("coverage.payment_period")
-    if isinstance(pay_period, str) and pay_period.startswith('to_'):
-        pay_period = f'{period_years(pay_period, age)}y'
-    if pay_period in _DEFAULT_PAYMENT_PERIOD_FACTOR:
-        pay_label, pay_factor = _DEFAULT_PAYMENT_PERIOD_FACTOR[pay_period]
-        total *= Decimal(str(pay_factor))
-        breakdown.append(QuoteBreakdownItem(label="缴费年限折算", value=pay_label, factor=pay_factor))
-
-    cov_period = answers.get("coverage.coverage_period")
-    if product.category == "critical_illness" and cov_period in _DEFAULT_COVERAGE_PERIOD_FACTOR:
-        cp_label, cp_factor = _DEFAULT_COVERAGE_PERIOD_FACTOR[cov_period]
-        if cp_factor != 1.0:
-            total *= Decimal(str(cp_factor))
-            breakdown.append(QuoteBreakdownItem(label="保障期限折算", value=cp_label, factor=cp_factor))
-
-    final_premium = max(round_money(total), Decimal("1.00"))
+    # 起价对应基础组合。随着附加系数增大，增量平滑趋近区间宽度，保留档位差异。
+    extra = base * (relative - 1)
+    if product.max_premium is not None and extra:
+        span = product.max_premium - base
+        extra = span * extra / (span + extra)
+        breakdown.append(QuoteBreakdownItem(
+            label="区间折算后加费", value=f"参考上限 ¥{product.max_premium}", amount=round_money(extra),
+        ))
     return QuoteCalculationOutcome(
-        total_premium=final_premium,
+        total_premium=round_money(base + extra),
         pricing_mode="demo_formula",
         breakdown=breakdown,
-        mode_description="基于产品参考保费与险种因子公式估算（未匹配到专属费率表）",
-        notes=[
-            "当前产品暂未导入完整精算费率表，本报价为演示公式参考估算，有效期 24 小时。",
-        ],
+        mode_description="按本产品可选档位和参考年保费估算",
+        notes=["系数相对本产品基础档位计算。有参考上限时，加费按区间宽度折算。仅供演示，有效期 24 小时。"],
     )

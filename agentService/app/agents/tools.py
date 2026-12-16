@@ -2,11 +2,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from uuid import UUID
 import json
 import re
 import time
 import unicodedata
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from langgraph.config import get_config, get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
@@ -21,10 +22,11 @@ from app.agents.schemas import InsuranceAgentContext
 from app.modules.claim.schemas import ClaimCreate
 from app.modules.claim.service import ClaimService
 from app.modules.human_ticket.schemas import HandoffTicketDraft
-from app.modules.insurance_plan.exceptions import InsurancePlanNotDeletableError
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanNotDeletableError, InsurancePlanNotFoundError, InvalidPlanProductsError,
+)
 from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete,
-    InsurancePlanDeleteResult,
     InsurancePlanCreate,
     InsurancePlanRead,
 )
@@ -153,13 +155,17 @@ async def query_candidate_products(
     premium_min: PremiumThreshold | None = None,
     limit_per_category: CandidateLimit = 5,
     insured_age: InsuredAge | None = None,
+    gender: Literal["male", "female"] | None = None,
+    social_security: Literal["yes", "no"] | None = None,
 ):
     """
     根据险种和保费条件查询可用于推荐的候选保险产品。当用户咨询具体保险产品或需要保险产品推荐时使用。
 
     Args:
         categories: 产品分类列表，可选值为 medical、critical_illness、life、accident。
-        premium_min: 最低保费上限，可选参数，只返回最低保费小于该值的产品。
+        premium_min: 单款年缴预算上限（含），按画像及其余默认档位试算后筛选和排序。
+        gender: 已知被保人性别时传入，male 或 female。
+        social_security: 已知被保人社保情况时传入，yes 或 no。
         limit_per_category: 每个险种最多返回的产品数量，范围1至100，可选参数，默认5。
         insured_age: 被保人实际周岁（0 到 105），已知时必须传入，先筛选投保年龄再按价格取候选。
     """
@@ -168,11 +174,11 @@ async def query_candidate_products(
         # 1.初始化Service
         service = ProductService(session)
         # 2.调用Service，得到候选产品
-        products: list[Product] = await service.list_candidates(
+        products = await service.list_candidates(
             categories,
             premium_min,
             limit_per_category,
-            insured_age=insured_age,
+            insured_age=insured_age, gender=gender, social_security=social_security,
         )
         # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
         return jsonable_encoder(products)
@@ -434,48 +440,43 @@ async def find_personal_profile(
     return jsonable_encoder(result)
 
 
+async def _prepare_plan_change(
+    request: InsurancePlanDelete, runtime: ToolRuntime[InsuranceAgentContext],
+    replacement: InsurancePlanCreate | None = None,
+) -> Command:
+    if runtime.stream_writer:
+        runtime.stream_writer({"type": "plan_draft_pending"})
+    change = None
+    try:
+        async with AsyncSessionFactory() as session:
+            change = await InsurancePlanService(session).prepare_change(
+                runtime.context.user_id, request, replacement
+            )
+        text = "变更草稿已生成，等待用户确认，尚未修改或删除任何方案。"
+    except (InsurancePlanNotDeletableError, InsurancePlanNotFoundError):
+        text = "没有可操作的未投保方案，请核对方案编号和投保状态。"
+    except InvalidPlanProductsError as exc:
+        text = f"新方案未通过校验，原方案保留。{exc}"
+    return Command(update={
+        "pending_plan": change.model_dump(mode="json") if change else None,
+        "messages": [ToolMessage(content=text, tool_call_id=runtime.tool_call_id)],
+    })
+
+
 @tool
 async def delete_insurance_plan(
-        request: InsurancePlanDelete,
-        runtime: ToolRuntime[InsuranceAgentContext],
-) -> dict[str, Any]:
-    """按用户明确要求，删除其未投保的保险推荐方案及关联明细。
+    request: InsurancePlanDelete, runtime: ToolRuntime[InsuranceAgentContext],
+) -> Command:
+    """仅准备删除确认卡，不直接删除。明确要求全部删除才可传 all_plans=true，否则指定 plan_id。"""
+    return await _prepare_plan_change(request, runtime)
 
-    Args:
-        request: 指定plan_id，或在用户明确要求删除全部方案时设置all_plans=true。
-            仅能删除未投保方案；已有产品投保或投保中的方案受保护不可删除。
-            不能用于单独清空画像，不清除聊天历史或正式保单。
-    """
-    async with AsyncSessionFactory() as session:
-        service = InsurancePlanService(session)
-        try:
-            result = await service.delete_plan(
-                user_id=runtime.context.user_id, data=request
-            )
-        except InsurancePlanNotDeletableError as exc:
-            blocked_result = InsurancePlanDeleteResult(
-                protected_plan_ids=[request.plan_id] if request.plan_id else []
-            )
-            return {
-                **jsonable_encoder(blocked_result),
-                "blocked": True,
-                "message": exc.message,
-            }
 
-    if result.affected_count and result.protected_count:
-        message = (
-            f"已删除{result.affected_count}个未投保保险方案及关联明细；"
-            f"另有{result.protected_count}个方案已有产品投保或处于投保中，受保护未删除"
-        )
-    elif result.affected_count:
-        message = f"已删除{result.affected_count}个保险方案及关联明细"
-    elif result.protected_count:
-        message = (
-            f"未删除任何方案：当前{result.protected_count}个方案已有产品投保或处于投保中，受保护不可删除"
-        )
-    else:
-        message = "未找到需要删除的保险方案，可能已删除"
-    return {**jsonable_encoder(result), "message": message}
+@tool
+async def update_insurance_plan(
+    plan_id: UUID, replacement: InsurancePlanCreate, runtime: ToolRuntime[InsuranceAgentContext],
+) -> Command:
+    """修改已有未投保方案或画像。先查询原方案，提交真实编号和保留未改字段的完整新方案，等待确认。"""
+    return await _prepare_plan_change(InsurancePlanDelete(plan_id=plan_id), runtime, replacement)
 
 
 # MinerU 解析 PDF 时把脚注编号转成 <sup>N</sup>，前端轻量 Markdown
@@ -592,7 +593,7 @@ for _tool in (
     save_insurance_plan, save_handoff_draft, save_claim_draft,
     list_my_policies, list_my_claims,
     find_insurance_plan, find_personal_profile,
-    delete_insurance_plan, query_product_clause,
+    delete_insurance_plan, update_insurance_plan, query_product_clause,
 ):
     _tool.handle_validation_error = _validation_error_message
 

@@ -183,6 +183,8 @@ class ProfileAssetsApiTests(unittest.TestCase):
             """)
             connection.exec_driver_sql("""
                 CREATE TABLE claims (
+                    client_request_id CHAR(32),
+                    request_fingerprint VARCHAR(64),
                     incident_at DATETIME,
                     id CHAR(32) PRIMARY KEY,
                     user_id BIGINT NOT NULL,
@@ -199,7 +201,8 @@ class ProfileAssetsApiTests(unittest.TestCase):
                     review_note TEXT,
                     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     reviewed_at DATETIME,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    UNIQUE(user_id, client_request_id)
                 )
             """)
 
@@ -345,10 +348,26 @@ class ProfileAssetsApiTests(unittest.TestCase):
                 with self.assertRaises(PolicyNotClaimableError):
                     asyncio.run(service.create_or_get_claim_from_draft(user_id=self.owner, thread_id=uuid4(),
                                                                        draft_id=uuid4(), data=data))
-                self.assertEqual(self.client.post('/api/v1/claims', json=data.model_dump(mode='json')).status_code, 409)
+                self.assertEqual(self.client.post('/api/v1/claims', json={**data.model_dump(mode='json'), 'client_request_id': str(uuid4())}).status_code, 409)
+
+    def test_direct_claim_requires_request_id_and_replays_normalized_request(self):
+        url = "/api/v1/claims"
+        data = dict(policy_id=str(self.expired_policy_id), description="补报住院",
+                    incident_at="2024-01-01T08:00:00+08:00", amount="100.00")
+        self.assertEqual(self.client.post(url, json=data).status_code, 422)
+        data["client_request_id"] = str(uuid4())
+        first = self.client.post(url, json=data)
+        self.assertEqual(first.status_code, 201, first.text)
+        retry = self.client.post(url, json=dict(data, amount=100, incident_at="2024-01-01T00:00:00Z"))
+        self.assertEqual(retry.json()["id"], first.json()["id"])
+        conflict = self.client.post(url, json=dict(data, description="另一次住院"))
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(len(self.client.get(url).json()), 1)
+        other = self.client.post(url, json=dict(data, client_request_id=str(uuid4())))
+        self.assertNotEqual(other.json()["id"], first.json()["id"])
 
     def test_late_report_only_accepts_incidents_in_coverage_window(self):
-        data = {'policy_id': str(self.expired_policy_id), 'description': '住院补报'}
+        data = {'client_request_id': str(uuid4()), 'policy_id': str(self.expired_policy_id), 'description': '住院补报'}
         for incident in ['2024-01-01T07:59:59+08:00', '2025-01-01T08:00:00+08:00', '2099-01-01T00:00:00Z']:
             response = self.client.post('/api/v1/claims', json={**data, 'incident_at': incident})
             self.assertEqual(response.status_code, 409, response.text)
@@ -366,7 +385,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(asyncio.run(service.create_or_get_claim_from_draft(**params)).id, created.id)
 
     def test_closed_policy_and_ambiguous_incident_time_are_not_accepted(self):
-        data = {'policy_id': str(self.expired_policy_id), 'description': '理赔测试'}
+        data = {'client_request_id': str(uuid4()), 'policy_id': str(self.expired_policy_id), 'description': '理赔测试'}
         naive = self.client.post('/api/v1/claims', json={**data, 'incident_at': '2024-05-01T09:00:00'})
         self.assertEqual(naive.status_code, 422)
         with self.engine.begin() as c:
@@ -381,7 +400,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
             c.exec_driver_sql("UPDATE policies SET effective_at='2022-01-01' WHERE policy_number='POL-EXIST-002'")
         pid = next(p['id'] for p in self.client.get('/api/v1/policies').json() if p['policy_number']=='POL-EXIST-002')
         for instant in ('2021-12-31T23:59:59Z', '2099-01-01T00:00:00Z'):
-            response = self.client.post('/api/v1/claims', json={'policy_id': pid, 'incident_at': instant, 'description': '住院'})
+            response = self.client.post('/api/v1/claims', json={'client_request_id': str(uuid4()), 'policy_id': pid, 'incident_at': instant, 'description': '住院'})
             self.assertEqual(response.status_code, 409, response.text)
 
     def test_create_claim_validates_active_policy_ownership_and_persists(self):
@@ -389,6 +408,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         expired_res = self.client.post(
             "/api/v1/claims",
             json={
+                "client_request_id": str(uuid4()),
                 "policy_id": str(self.expired_policy_id),
                 "amount": 500,
                 "description": "过期保单测试理赔",
@@ -401,6 +421,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         foreign_res = self.client.post(
             "/api/v1/claims",
             json={
+                "client_request_id": str(uuid4()),
                 "policy_id": str(self.other_policy_id),
                 "description": "跨用户保单测试理赔",
             },
@@ -416,6 +437,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         created = self.client.post(
             "/api/v1/claims",
             json={
+                "client_request_id": str(uuid4()),
                 "policy_id": active_policy["id"],
                 "amount": "1880.50",
                 "description": "住院治疗医疗费用申请理赔",

@@ -301,15 +301,10 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                     "runtime": runtime,
                 },
             })
-        self.assertEqual(blocked.status, "success")
-        blocked_payload = json.loads(blocked.content)
-        self.assertTrue(blocked_payload["blocked"])
-        self.assertEqual(blocked_payload["affected_count"], 0)
-        self.assertEqual(blocked_payload["protected_plan_ids"], [str(self.owned_a)])
-        self.assertIn("不可删除", blocked_payload["message"])
+        self.assertIsNone(blocked.update["pending_plan"])
+        self.assertIn("没有可操作", blocked.update["messages"][0].content)
         self.assertEqual(self.snapshot(), before)
 
-        before_plans, before_items = before
         with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session) as factory:
             message = await delete_insurance_plan.ainvoke({
                 "type": "tool_call", "name": delete_insurance_plan.name,
@@ -318,32 +313,13 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                     "runtime": runtime,
                 },
             })
-        self.assertEqual(message.status, "success")
-        payload = json.loads(message.content)
-        self.assertNotIn("target", payload)
-        self.assertEqual(set(payload["affected_plan_ids"]), {
-            str(self.owned_b), str(self.empty_owned),
-        })
-        self.assertEqual(payload["affected_count"], 2)
-        self.assertEqual(payload["protected_plan_ids"], [str(self.owned_a)])
-        self.assertEqual(payload["protected_count"], 1)
-        self.assertIn("受保护未删除", payload["message"])
+        change = message.update["pending_plan"]
+        self.assertEqual(change["operation"], "delete")
+        self.assertEqual({row["id"] for row in change["targets"]}, {str(self.owned_b), str(self.empty_owned)})
+        self.assertEqual(change["protected_count"], 1)
         factory.assert_called_once_with()
-        after_plans, after_items = self.snapshot()
-        self.assertEqual(
-            after_plans,
-            {
-                self.owned_a.hex: before_plans[self.owned_a.hex],
-                self.foreign.hex: before_plans[self.foreign.hex],
-            },
-        )
-        self.assertEqual(
-            after_items,
-            {
-                k: v for k, v in before_items.items()
-                if v["plan_id"] in {self.owned_a.hex, self.foreign.hex}
-            },
-        )
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.session.commit_calls, 0)
 
 
 class DeleteToolWiringTests(unittest.IsolatedAsyncioTestCase):

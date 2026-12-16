@@ -4,7 +4,7 @@ import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -995,6 +995,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
     ):
         from app.agents.middleware import load_profile_on_first_turn
         from app.agents.tools import (
+            delete_insurance_plan,
             query_candidate_products,
             query_product_clause,
             save_insurance_plan,
@@ -1002,7 +1003,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
         advisor = create_agent(
             model=model_cls(turns),
-            tools=[query_candidate_products, query_product_clause, save_insurance_plan],
+            tools=[query_candidate_products, query_product_clause, save_insurance_plan, delete_insurance_plan],
             middleware=[load_profile_on_first_turn],
             checkpointer=True,
             context_schema=InsuranceAgentContext,
@@ -1067,6 +1068,49 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         reply = history.messages[-1].content
         self.assertIn("保存方案不等于投保", reply)
         self.assertEqual(response.text.count(json.dumps(reply, ensure_ascii=False)), 1)
+
+    def test_delete_waits_for_matching_operation_and_uses_server_targets(self):
+        from datetime import datetime, timezone
+        from app.modules.insurance_plan.schemas import PlanChange, PlanTarget
+
+        target = PlanTarget(id=uuid4(), plan_name="保留直到确认", updated_at=datetime.now(timezone.utc))
+        change = PlanChange(operation="delete", targets=[target], protected_count=1)
+        service = SimpleNamespace(
+            find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}),
+            prepare_change=AsyncMock(return_value=change),
+            confirm_change=AsyncMock(return_value=True),
+        )
+        client = self._build_client([[
+            AIMessage(content="", tool_calls=[{
+                "name": "delete_insurance_plan", "args": {"request": {"all_plans": True}}, "id": "delete",
+            }]),
+            AIMessage(content="已经删除全部方案"),
+        ]], model_cls=_StreamingPlanModel)
+        thread = str(self.thread_id)
+        with (
+            patch("app.agents.tools.AsyncSessionFactory"),
+            patch("app.agents.tools.InsurancePlanService", return_value=service),
+            patch("app.agents.middleware.AsyncSessionFactory"),
+            patch("app.agents.middleware.InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "AsyncSessionFactory"),
+            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
+        ):
+            res = client.post("/api/v1/chat", json={"thread_id": thread, "message": "请删除全部未投保方案"})
+            self.assertIn("event: done", res.text)
+            self.assertNotIn("已经删除", res.text)
+            card = self._parse_sse_interrupt(res.text)
+            self.assertEqual(card["change"]["targets"][0]["id"], str(target.id))
+            self.assertEqual(card["action"], ["approve", "discard"])
+            base = {"draft_id": card["draft_id"], "action": "approve"}
+            for invalid in [base, dict(base, operation="update")]:
+                response = client.post("/api/v1/chat", json={"thread_id": thread, "decision": invalid})
+                self.assertEqual(response.status_code, 409)
+            service.confirm_change.assert_not_awaited()
+            ok = client.post("/api/v1/chat", json={
+                "thread_id": thread, "decision": dict(base, operation="delete", payload={"targets": []})
+            })
+            self.assertIn("已删除 1 份", ok.text)
+            service.confirm_change.assert_awaited_once_with(7, self.thread_id, UUID(card["draft_id"]), change)
 
     def test_recommend_persists_candidates_keeps_interrupt_and_approves(self):
         saved_plan_id = uuid4()

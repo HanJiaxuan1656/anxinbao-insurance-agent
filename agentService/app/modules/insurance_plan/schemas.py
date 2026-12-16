@@ -134,3 +134,31 @@ class InsurancePlanRead(BaseModel):
     updated_at: datetime
     items: list[InsurancePlanItemRead]
     model_config = {"from_attributes": True}
+
+
+class PlanTarget(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    plan_name: str
+    updated_at: datetime
+
+
+class PlanChange(BaseModel):
+    """目标列表由后端生成，确认请求只接受草稿编号和决策。"""
+
+    operation: Literal["update", "delete"]
+    targets: list[PlanTarget] = Field(min_length=1)
+    protected_count: int = 0
+    original: InsurancePlanRead | None = None
+    replacement: InsurancePlanCreate | None = None
+
+    @model_validator(mode="after")
+    def check_operation(self):
+        if self.operation == "update":
+            if (len(self.targets) != 1 or self.replacement is None or self.original is None
+                    or self.original.id != self.targets[0].id):
+                raise ValueError("修改方案需要唯一原方案和完整新草稿")
+        elif self.replacement is not None:
+            raise ValueError("删除方案不能同时提交新草稿")
+        return self

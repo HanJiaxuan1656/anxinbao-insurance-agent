@@ -102,8 +102,8 @@ class AgentClaimUpdate(BaseModel):
     """审核员提交的理赔审核结果。"""
 
     status: ClaimStatus
-    expected_updated_at: datetime | None = Field(
-        default=None, description="打开审核表单时案件的 updated_at，防止旧表单覆盖新审核"
+    expected_updated_at: datetime = Field(
+        description="打开审核表单时案件的 updated_at，防止旧表单覆盖新审核"
     )
     approved_amount: Decimal | None = Field(
         default=None, ge=Decimal("0"), max_digits=14, decimal_places=2,

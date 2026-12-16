@@ -1,3 +1,4 @@
+import { makeClientRequestId } from './requestId';
 import {
   ArrowLeftOutlined,
   AuditOutlined,
@@ -139,6 +140,7 @@ export function ProfilePage({
   const [claimDescription, setClaimDescription] = useState('');
   const [incidentTime, setIncidentTime] = useState('');
   const [claimFormError, setClaimFormError] = useState<string | null>(null);
+  const claimRequestId = useRef('');
   const [submittingClaim, setSubmittingClaim] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const accessToken = session.accessToken;
@@ -338,6 +340,7 @@ export function ProfilePage({
   }
 
   function openClaimModal(preferredPolicyId?: string) {
+    claimRequestId.current = makeClientRequestId();
     const fallbackId = preferredPolicyId || claimPolicies[0]?.id || '';
     setClaimPolicyId(fallbackId);
     setClaimAmount('');
@@ -367,6 +370,7 @@ export function ProfilePage({
     setClaimFormError(null);
     try {
       await createClaim(accessToken, {
+        client_request_id: claimRequestId.current,
         policy_id: claimPolicyId,
         incident_at: incidentPayload(incidentTime),
         amount: validated.amount,
@@ -1206,7 +1210,9 @@ export function ProfilePage({
         cancelText="取消"
         confirmLoading={submittingClaim}
         onOk={() => void handleSubmitClaim()}
-        onCancel={() => setClaimModalOpen(false)}
+        cancelButtonProps={{ disabled: submittingClaim }}
+        closable={!submittingClaim}
+        onCancel={() => { if (!submittingClaim) setClaimModalOpen(false); }}
       >
         <div className="profile-claim-form">
           {claimFormError ? <Alert type="error" showIcon message={claimFormError} /> : null}

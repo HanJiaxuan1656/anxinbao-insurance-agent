@@ -28,9 +28,10 @@ from app.infra.database import AsyncSessionFactory
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanDraftConflictError,
     InsurancePlanNotFoundError,
+    InsurancePlanNotDeletableError,
     InvalidPlanProductsError,
 )
-from app.modules.insurance_plan.schemas import InsurancePlanCreate
+from app.modules.insurance_plan.schemas import InsurancePlanCreate, PlanChange
 from app.modules.insurance_plan.service import InsurancePlanService
 
 # 拒绝后重做与产品校验失败共用方案重试计数，普通轮次漏调工具单独计数。
@@ -57,6 +58,17 @@ async def validate_plan_node(
     pending_plan = state.get("pending_plan")
     if not pending_plan:
         return Command(update=_clear_plan_draft(), goto=END)
+
+    if pending_plan.get("operation") in ("delete", "update"):
+        change = PlanChange.model_validate(pending_plan)
+        # 变更工具已从当前用户资产中选定目标。确认前统一展示未执行状态。
+        notice = "请核对变更内容，确认前原方案保持不变。"
+        reply = latest_attempt_reply(state.get("messages", []))
+        return Command(update={
+            "messages": [AIMessage(id=reply.id if reply else None, content=notice)],
+            "pending_plan": change.model_dump(mode="json"),
+            "pending_draft_id": str(uuid4()),
+        }, goto="confirm_plan")
 
     try:
         plan = InsurancePlanCreate.model_validate(pending_plan)
@@ -105,6 +117,43 @@ async def validate_plan_node(
     )
 
 
+async def _confirm_change(
+    change: PlanChange, draft_id: str | None,
+    runtime: Runtime[InsuranceAgentContext], config: RunnableConfig | None,
+) -> dict[str, Any]:
+    deleting = change.operation == "delete"
+    title = f"确认删除以下 {len(change.targets)} 份方案？删除后无法撤销。" if deleting else "确认用新版内容更新原方案？"
+    decision = interrupt({
+        "interrupt_type": "plan_confirm", "draft_id": draft_id, "confirm_info": title,
+        "plan": change.replacement.model_dump(mode="json") if change.replacement else {},
+        "change": change.model_dump(mode="json", exclude={"replacement"}),
+        "action": ["approve", "discard"],
+    })
+
+    def finish(message: str) -> dict:
+        return {**clear_plan_state(), "messages": [AIMessage(content=message)]}
+
+    if not isinstance(decision, dict) or decision.get("action") != "approve":
+        return finish("已取消本次操作，原方案保持不变。")
+    thread_id = resolve_thread_uuid(runtime, config)
+    key = parse_draft_uuid(draft_id)
+    if (thread_id is None or key is None or decision.get("operation") != change.operation
+            or decision.get("draft_id") != str(key)):
+        return finish("确认信息与当前操作不匹配，未执行变更，请刷新后重试。")
+    try:
+        async with AsyncSessionFactory() as session:
+            applied = await InsurancePlanService(session).confirm_change(
+                runtime.context.user_id, thread_id, key, change
+            )
+    except (InsurancePlanNotDeletableError, InsurancePlanDraftConflictError, InvalidPlanProductsError):
+        return finish("方案、投保状态或产品条件已变化，本次操作未执行，请重新查询并核对。")
+    if not applied:
+        return finish("该操作已处理过，本次没有重复执行。")
+    if deleting:
+        return finish(f"已删除 {len(change.targets)} 份未投保方案，跳过 {change.protected_count} 份受保护方案。")
+    return finish(f"已更新保险方案，方案编号：{change.targets[0].id}。未下单或扣款。")
+
+
 async def confirm_plan_node(
     state: InsuranceAgentState,
     runtime: Runtime[InsuranceAgentContext],
@@ -120,6 +169,9 @@ async def confirm_plan_node(
     user_id = runtime.context.user_id
     if not pending_plan:
         return {"messages": [AIMessage("没有待确认的保险方案。")]}
+
+    if pending_plan.get("operation") in ("update", "delete"):
+        return await _confirm_change(PlanChange.model_validate(pending_plan), draft_id, runtime, config)
 
     decision = interrupt(
         {

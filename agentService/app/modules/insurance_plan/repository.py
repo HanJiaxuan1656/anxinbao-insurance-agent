@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanItemRead,
     InsurancePlanRead,
     PersonalProfileRead,
+    PlanChange,
 )
 from app.modules.order.repository import OrderRepository
 from app.modules.product.models import Product
@@ -110,7 +112,7 @@ class InsurancePlanRepository:
     async def get_or_create_confirmation(
         self, *, user_id: int, thread_id: UUID, draft_id: UUID
     ) -> tuple[InsurancePlanConfirmation, bool]:
-        """用复合主键争取首次保存权，只有插入成功的事务可以创建方案。"""
+        """同一会话草稿仅允许首次插入回执的事务执行方案写入。"""
         receipt = InsurancePlanConfirmation
         created = await self.session.scalar(
             insert(receipt)
@@ -136,31 +138,19 @@ class InsurancePlanRepository:
     ) -> InsurancePlan:
         await self.validate_products(data, for_update=True)
 
-        # 1.计算方案年缴总预算
-        item_budgets = [
-            item.annual_premium_budget
-            for item in data.items
-            if item.annual_premium_budget is not None
-        ]
-        annual_premium_budget = (
-            sum(item_budgets, Decimal("0"))
-            if item_budgets
-            else None
-        )
-
-        # 2.保存保险方案
-        plan = InsurancePlan(
-            user_id=user_id,
-            plan_name=data.plan_name,
-            summary=data.summary,
-            insured_profile=data.insured_profile,
-            annual_premium_budget=annual_premium_budget,
-            status=data.status,
-        )
+        plan = InsurancePlan(user_id=user_id, status=data.status)
         self.session.add(plan)
+        await self._write_contents(plan, data)
+        return plan
+
+    async def _write_contents(self, plan: InsurancePlan, data: InsurancePlanCreate) -> None:
+        budgets = [item.annual_premium_budget for item in data.items if item.annual_premium_budget is not None]
+        plan.plan_name = data.plan_name
+        plan.summary = data.summary
+        plan.insured_profile = data.insured_profile
+        plan.annual_premium_budget = sum(budgets, Decimal(0)) if budgets else None
         await self.session.flush()
 
-        # 3.保存方案项
         plan_items = [
             InsurancePlanItem(
                 plan_id=plan.id,
@@ -172,33 +162,17 @@ class InsurancePlanRepository:
             for item in data.items
         ]
         self.session.add_all(plan_items)
-        return plan
 
-    async def delete(
-        self,
-        user_id: int,
-        data: InsurancePlanDelete,
-        *,
-        require_found: bool = False,
-    ) -> tuple[list[UUID], list[UUID]]:
-        conditions = [InsurancePlan.user_id == user_id]
-        if data.plan_id is not None:
-            conditions.append(InsurancePlan.id == data.plan_id)
-
-        plans = list(
-            (
-                await self.session.scalars(
-                    select(InsurancePlan)
-                    .where(*conditions)
-                    .order_by(InsurancePlan.id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                )
-            ).all()
-        )
+    async def editable_plans(
+        self, user_id: int, ids: list[UUID] | None, *, lock: bool,
+    ) -> tuple[list[InsurancePlan], list[UUID]]:
+        statement = select(InsurancePlan).where(InsurancePlan.user_id == user_id).order_by(InsurancePlan.id)
+        if ids is not None:
+            statement = statement.where(InsurancePlan.id.in_(ids))
+        if lock:
+            statement = statement.with_for_update()
+        plans = list((await self.session.scalars(statement.execution_options(populate_existing=True))).all())
         if not plans:
-            if require_found and data.plan_id is not None:
-                raise InsurancePlanNotFoundError
             return [], []
 
         candidate_ids = [plan.id for plan in plans]
@@ -214,20 +188,51 @@ class InsurancePlanRepository:
                 user_id, candidate_ids, items=items, protect_unresolved=True
             )
         )
-        deletable_ids: list[UUID] = []
-        protected_ids: list[UUID] = []
+        editable, protected = [], []
         for plan in plans:
             if plan.status != "uninsured" or plan.id in protected_plan_ids:
-                protected_ids.append(plan.id)
+                protected.append(plan.id)
             else:
-                deletable_ids.append(plan.id)
+                editable.append(plan)
+        return editable, protected
 
+    async def apply_change(self, user_id: int, change: PlanChange) -> None:
+        versions = {target.id: target.updated_at for target in change.targets}
+        plans, protected = await self.editable_plans(user_id, list(versions), lock=True)
+        if protected or len(plans) != len(change.targets) or any(
+            plan.updated_at != versions[plan.id] for plan in plans
+        ):
+            raise InsurancePlanNotDeletableError
+        if change.operation == "delete":
+            await self._delete_ids(user_id, list(versions))
+            return
+
+        plan = plans[0]
+        data = change.replacement
+        assert data is not None
+        await self.validate_products(data, for_update=True)
+        await self.session.execute(delete(InsurancePlanItem).where(InsurancePlanItem.plan_id == plan.id))
+        previous = plan.updated_at
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        plan.updated_at = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
+        await self._write_contents(plan, data)
+
+    async def delete(
+        self, user_id: int, data: InsurancePlanDelete, *, require_found: bool = False,
+    ) -> tuple[list[UUID], list[UUID]]:
+        plans, protected_ids = await self.editable_plans(
+            user_id, [data.plan_id] if data.plan_id else None, lock=True
+        )
         if data.plan_id is not None and protected_ids:
             raise InsurancePlanNotDeletableError
-
-        if not deletable_ids:
+        if not plans:
+            if require_found and data.plan_id is not None:
+                raise InsurancePlanNotFoundError
             return [], protected_ids
+        return await self._delete_ids(user_id, [p.id for p in plans]), protected_ids
 
+    async def _delete_ids(self, user_id: int, deletable_ids: list[UUID]) -> list[UUID]:
         # 数据库的 ON DELETE CASCADE 同时删除对应方案明细。
         statement = (
             delete(InsurancePlan)
@@ -238,7 +243,7 @@ class InsurancePlanRepository:
             .returning(InsurancePlan.id)
         )
         result = await self.session.scalars(statement)
-        return list(result.all()), protected_ids
+        return list(result.all())
 
     async def find_profiles(self, user_id: int) -> list[PersonalProfileRead]:
         statement = (

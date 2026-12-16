@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -17,7 +19,7 @@ from .agent_schemas import (
     AgentClaimUpdate,
 )
 from .repository import ClaimRepository
-from .schemas import ClaimCreate, ClaimDraft, ClaimRead
+from .schemas import ClaimCreate, ClaimDraft, ClaimRead, DirectClaimCreate
 
 
 class ClaimNotFoundError(ApplicationError):
@@ -36,6 +38,12 @@ class ClaimConflictError(ApplicationError):
     status_code = 409
     code = "CLAIM_CONFLICT"
     message = "该会话草稿已绑定其他用户的理赔申请"
+
+
+class ClaimRequestConflictError(ApplicationError):
+    status_code = 409
+    code = "CLAIM_REQUEST_CONFLICT"
+    message = "本次报案已提交，内容与原申请不同，请先核对理赔记录"
 
 
 class AgentClaimNotFoundError(ApplicationError):
@@ -115,25 +123,45 @@ class ClaimService:
             claim_type=product.category,
         )
 
-    async def create_claim(self, user_id: int, data: ClaimCreate) -> ClaimRead:
-        owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
-        if owned is None:
-            raise PolicyNotFoundError
-        policy, product = owned
-        if not can_report(policy, data.incident_at):
-            raise PolicyNotClaimableError
+    async def create_claim(self, user_id: int, data: DirectClaimCreate) -> ClaimRead:
+        # 时间统一为 UTC，金额统一到分，避免等价的序列化形式导致误冲突。
+        fields = [
+            str(data.policy_id), data.description,
+            format(data.amount, ".2f") if data.amount is not None else None,
+            data.incident_at.astimezone(timezone.utc).isoformat() if data.incident_at else None,
+        ]
+        fingerprint = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+        async def replay() -> ClaimRead | None:
+            existing = await self.repository.find_by_request(user_id, data.client_request_id)
+            if existing is None:
+                return None
+            if existing.request_fingerprint != fingerprint:
+                raise ClaimRequestConflictError
+            return await self.get_claim(user_id, existing.id)
 
         try:
+            # 已受理的报案即使重试时保单已到期也应返回原案件。
+            if existing := await replay():
+                return existing
+            owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
+            if owned is None:
+                raise PolicyNotFoundError
+            policy, product = owned
+            if not can_report(policy, data.incident_at):
+                raise PolicyNotClaimableError
             created = await self.repository.create_for_policy(
-                user_id=user_id,
-                policy=policy,
-                product=product,
-                amount=data.amount,
-                description=data.description,
-                incident_at=data.incident_at,
+                user_id=user_id, policy=policy, product=product,
+                amount=data.amount, description=data.description, incident_at=data.incident_at,
+                client_request_id=data.client_request_id, request_fingerprint=fingerprint,
             )
             await self.session.commit()
             return created
+        except IntegrityError:
+            await self.session.rollback()
+            if existing := await replay():
+                return existing
+            raise
         except BaseException:
             await self.session.rollback()
             raise
@@ -211,7 +239,7 @@ class ClaimService:
             raise AgentClaimNotFoundError
         claim, policy, product, user = found
 
-        if data.expected_updated_at is not None and data.expected_updated_at != claim.updated_at:
+        if data.expected_updated_at != claim.updated_at:
             raise ClaimReviewConflictError
 
         allowed = CLAIM_ALLOWED_TRANSITIONS.get(claim.status, frozenset())

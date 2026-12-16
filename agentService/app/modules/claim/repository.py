@@ -48,6 +48,11 @@ class ClaimRepository:
             updated_at=claim.updated_at,
         )
 
+    async def find_by_request(self, user_id: int, request_id: UUID) -> Claim | None:
+        return await self.session.scalar(
+            select(Claim).where(Claim.user_id == user_id, Claim.client_request_id == request_id)
+        )
+
     async def find_by_idempotency(
         self, thread_id: UUID, draft_id: UUID
     ) -> tuple[Claim, Policy | None, Product | None] | None:
@@ -111,6 +116,8 @@ class ClaimRepository:
         amount: Decimal | None,
         description: str,
         incident_at: datetime | None = None,
+        client_request_id: UUID | None = None,
+        request_fingerprint: str | None = None,
         thread_id: UUID | None = None,
         draft_id: UUID | None = None,
     ) -> ClaimRead:
@@ -118,6 +125,8 @@ class ClaimRepository:
         claim = Claim(
             id=uuid4(),
             user_id=user_id,
+            client_request_id=client_request_id,
+            request_fingerprint=request_fingerprint,
             thread_id=thread_id,
             draft_id=draft_id,
             policy_id=policy.id,

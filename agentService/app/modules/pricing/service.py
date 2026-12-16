@@ -5,6 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.pricing.engine import (
     build_schema_read,
+    default_period_combination,
+    QuoteCalculationOutcome,
     calculate_demo_formula,
     try_calculate_from_binding,
     try_calculate_from_rate_table,
@@ -12,6 +14,7 @@ from app.modules.pricing.engine import (
 )
 from app.modules.pricing.exceptions import (
     ProductNotQuotableError,
+    InvalidPricingParamsError,
     QuoteNotFoundError,
 )
 from app.modules.pricing.models import PremiumQuote
@@ -52,6 +55,39 @@ class PricingService:
         )
         return build_schema_read(product, schema_orm, scenario=scenario)
 
+    async def _calculate(self, requests: list[tuple[Product, PricingSchemaRead, dict]]) -> dict[int, QuoteCalculationOutcome]:
+        codes = {p.id: str(a.get("plan_code") or "standard") for p, _, a in requests}
+        schema_ids = {s.schema_id for _, s, _ in requests if s.schema_id is not None}
+        plans, items, bindings = await self.repository.load_rates(codes, schema_ids)
+        results = {}
+        for product, schema, answers in requests:
+            pid = product.id
+            outcome = try_calculate_from_rate_table(plans[pid], items[pid], answers)
+            binding = bindings.get((pid, schema.schema_id))
+            if outcome is None and binding:
+                outcome = try_calculate_from_binding(*binding, answers)
+            results[pid] = outcome or calculate_demo_formula(product, schema, answers)
+        return results
+
+    async def preview_candidates(
+        self, products: list[Product], profile: dict,
+    ) -> list[tuple[Product, dict, QuoteCalculationOutcome]]:
+        """按画像更新默认答案，筛选前试算，不生成或占用用户报价单。"""
+        configured = await self.repository.active_schemas({p.id for p in products})
+        requests = []
+        for product in products:
+            try:
+                schema = build_schema_read(product, configured.get(product.id))
+                answers = dict(schema.default_answers)
+                answers.update({k: v for k, v in profile.items() if k in answers and v is not None})
+                # 高龄被保人可能已超过默认保障期，依次尝试有效的保障、缴费组合。
+                answers = default_period_combination(schema, answers)
+                requests.append((product, schema, answers))
+            except InvalidPricingParamsError:
+                continue
+        outcomes = await self._calculate(requests) if requests else {}
+        return [(p, a, outcomes[p.id]) for p, _, a in requests]
+
     async def create_quote(
         self,
         user_id: int,
@@ -67,25 +103,7 @@ class PricingService:
         schema_read = build_schema_read(product, schema_orm, scenario=data.scenario)
         normalized_answers = validate_and_normalize_answers(schema_read, data.answers)
 
-        plan_code = str(normalized_answers.get("plan_code") or "standard")
-        rate_plans = await self.repository.list_active_rate_plans(product.id)
-        rate_items = (
-            await self.repository.list_active_rate_items(product.id, plan_code)
-            if rate_plans
-            else []
-        )
-
-        outcome = try_calculate_from_rate_table(rate_plans, rate_items, normalized_answers)
-        if outcome is None and schema_orm is not None:
-            binding_pair = await self.repository.get_active_binding_with_adapter(
-                product.id, schema_orm.id
-            )
-            if binding_pair is not None:
-                outcome = try_calculate_from_binding(
-                    binding_pair[0], binding_pair[1], normalized_answers
-                )
-        if outcome is None:
-            outcome = calculate_demo_formula(product, schema_read, normalized_answers)
+        outcome = (await self._calculate([(product, schema_read, normalized_answers)]))[product.id]
 
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(hours=QUOTE_TTL_HOURS)

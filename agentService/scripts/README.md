@@ -27,9 +27,11 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 `--if-empty` 逐产品校验本次选择的在售产品。导入清单记录条款文件名、实际使用的 Markdown、分块内容和嵌入模型组成的摘要，以及每个父块对应的向量数量。只有摘要一致、父块齐全、Milvus 总数及每个父块的向量数都吻合才跳过该产品。条款变更、导入中断或向量丢失时会自动补导。查询服务报错会中止本次任务，修复后用原命令重试。省略 `--if-empty` 会强制重建所选产品。
 
-升级旧库时先执行 [V19 迁移](../../deploy/postgres/migrations/README.md)。没有清单的产品会在首次运行时重建并消耗 Embedding 额度。建议配合 `--prefer-optimized`，避免校验时重新解析 PDF。如果替换了 PDF，请更新对应的优化缓存或用 `--no-prefer-optimized` 单独导入该产品。
+升级旧库时先执行 [V19 迁移](../../deploy/postgres/migrations/README.md)。没有清单的产品会在首次运行时重建并消耗 Embedding 额度。建议配合 `--prefer-optimized`，避免校验时重新解析 PDF。替换 PDF 后需要有效的 `MINERU_TOKEN`，可用 `--product-ids` 单独导入该产品。
 
-`--prefer-optimized`（或环境变量 `RAG_PREFER_OPTIMIZED=true`）用于**优先复用已优化 Markdown 文件**：导入 `.pdf` 条款时，若 `data/optimized/<条款文件名>.md` 已存在且非空，则直接跳过 MinerU 解析与整篇模型优化并切分入库；若对应文件缺失、损坏或为空，则自动回退到正常的解析与优化流程。传入 `--no-prefer-optimized` 可覆盖环境变量，强制重新解析与优化。
+`--prefer-optimized` 或 `RAG_PREFER_OPTIMIZED=true` 开启缓存。每份 PDF 对应同名 `.md` 和 `.meta.json`。导入前核对 PDF 原始字节、规范换行后的 Markdown 正文、优化提示词的 SHA-256，以及解析流程版本。任意一项不匹配、文件缺失或损坏都会重新解析并优化，缺少 MinerU 凭据时中止。修改解析逻辑时同步更新 `parser_version`。切换嵌入模型仅使向量清单失效。
+
+Compose 默认启用缓存，`rag-init` 只传 `--if-empty`，可在项目根目录的 `.env` 设置 `RAG_PREFER_OPTIMIZED=false` 强制重新解析。手动运行时 `--no-prefer-optimized` 和 `--prefer-optimized` 优先于环境变量。
 
 由于未开启 `--prefer-optimized` 时 PDF 条款每次导入都会重新调用 MinerU 解析并执行整篇优化模型，而仓库已在 `data/optimized/` 随附预优化文件，重跑已有产品或新环境一键复现建议直接加上 `--prefer-optimized`（可免配 `MINERU_TOKEN`）；新增未优化 PDF 产品时使用 `--product-ids` 只导入目标产品，避免对已有 PDF 重复产生模型调用与费用。
 
@@ -45,7 +47,7 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 每个产品依次执行：
 
-1. 校验条款路径必须位于 `data/kb/` 内且文件存在。若为 `.pdf` 且开启了 `--prefer-optimized`（或 `RAG_PREFER_OPTIMIZED=true`），优先检查 `data/optimized/<文件名>.md` 是否存在且非空，命中则直接跳过 MinerU 解析与第 2 步模型优化；否则 `.pdf` 需 MinerU 解析成功且正文非空，`.md` 直接读取，空内容立即报错。
+1. 校验条款路径必须位于 `data/kb/` 内且文件存在。若为 `.pdf` 且开启了 `--prefer-optimized`（或 `RAG_PREFER_OPTIMIZED=true`），先校验缓存正文与版本信息，命中则直接跳过 MinerU 解析与第 2 步模型优化；否则 `.pdf` 需 MinerU 解析成功且正文非空，`.md` 直接读取，空内容立即报错。
 2. 未跳过优化的 `.pdf` 将整份 Markdown 提交给模型优化一次，输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库；`.md` 原文件跳过该步骤，原样作为最终正文。
 3. 切分父子块，拒绝空的切分结果。
 4. 取得 PostgreSQL 全局事务咨询锁，再创建本次导入使用的 Milvus 实例。实例的 schema/index 缓存在锁内读取，避免空库上的多个导入进程缓存旧状态；全部数据库写入和向量更新串行执行。

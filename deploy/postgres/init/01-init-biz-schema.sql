@@ -951,3 +951,17 @@ CREATE TABLE IF NOT EXISTS insurance_plan_confirmations (
 COMMENT ON TABLE insurance_plan_confirmations IS '按会话和草稿唯一的方案保存回执';
 COMMENT ON COLUMN insurance_plan_confirmations.plan_id IS '首次保存的方案，方案删除后置空，草稿仍已使用';
 
+-- ==== V22__claim_request.sql ====
+-- 个人中心报案使用用户范围内的请求编号。对话报案继续使用 thread_id + draft_id。
+ALTER TABLE claims
+    ADD COLUMN IF NOT EXISTS client_request_id UUID,
+    ADD COLUMN IF NOT EXISTS request_fingerprint VARCHAR(64);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_claims_user_request
+    ON claims(user_id, client_request_id)
+    WHERE client_request_id IS NOT NULL;
+
+-- ==== V23__plan_change_receipts.sql ====
+-- 修改和删除使用同一确认键，指纹绑定操作、目标快照及新内容。
+ALTER TABLE insurance_plan_confirmations
+    ADD COLUMN IF NOT EXISTS change_fingerprint VARCHAR(64);

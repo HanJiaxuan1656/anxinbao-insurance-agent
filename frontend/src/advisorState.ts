@@ -267,6 +267,15 @@ export function buildDecisionSubmission(
     decision.draft_id = draftId;
   }
 
+  if ('change' in pending.interrupt && pending.interrupt.change) {
+    const operation = pending.interrupt.change.operation;
+    const verb = operation === 'delete' ? '删除' : '修改';
+    return {
+      decision: { ...decision, operation },
+      userText: `${action === 'approve' ? '确认' : '取消'}${verb}保险方案`,
+    };
+  }
+
   const userText = handoff
     ? action === 'approve'
       ? '确认提交人工服务工单'
@@ -321,6 +330,27 @@ export function parseSseErrorPayload(data: string): {
   const code =
     typeof rawCode === 'string' && rawCode.trim() ? rawCode : undefined;
   return { status, message, code };
+}
+
+export function decisionRecovery(code?: string) {
+  if (code === 'CHAT_THREAD_BUSY' || code === 'INVALID_HANDOFF_PAYLOAD' || code === 'INVALID_CLAIM_PAYLOAD') {
+    return 'restore';
+  }
+  if (code === 'STALE_INTERRUPT_DRAFT' || code === 'NO_PENDING_INTERRUPT') return 'stale';
+  return 'sync';
+}
+
+export function withDraftEdits(
+  pending: PendingInterrupt, handoff?: HandoffTicketDraft, claim?: ClaimCreatePayload,
+): PendingInterrupt {
+  const card = pending.interrupt;
+  if (handoff && isHandoffInterrupt(card)) {
+    return { ...pending, interrupt: { ...card, ticket: handoff } };
+  }
+  if (claim && isClaimInterrupt(card)) {
+    return { ...pending, interrupt: { ...card, claim: { ...card.claim, ...claim } } };
+  }
+  return pending;
 }
 
 export function rollbackFailedDecision(params: {

@@ -108,9 +108,9 @@ class HumanTicketRepository:
         )
         return await paginate_scalars(self.session, statement, pagination)
 
-    async def find_any(self, ticket_id: UUID) -> HumanHandoffTicket | None:
+    async def lock_for_update(self, ticket_id: UUID) -> HumanHandoffTicket | None:
         return await self.session.scalar(
             select(HumanHandoffTicket).where(
                 HumanHandoffTicket.id == ticket_id
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         )

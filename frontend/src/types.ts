@@ -81,6 +81,12 @@ export interface PlanInterrupt {
   interrupt_type?: 'plan_confirm';
   draft_id?: string | null;
   plan: unknown;
+  change?: {
+    operation: 'update' | 'delete';
+    targets: Array<{ id: string; plan_name: string; updated_at: string }>;
+    protected_count: number;
+    original?: InsurancePlan | null;
+  };
   confirm_info: string;
   action: InterruptAction[];
 }
@@ -170,6 +176,7 @@ export interface AgentTicket {
 }
 
 export interface AgentTicketUpdatePayload {
+  expected_updated_at: string;
   status: AgentTicketStatus;
   handler_note?: string | null;
 }
