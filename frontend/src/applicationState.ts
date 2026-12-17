@@ -48,6 +48,7 @@ export interface ApplicationPartyForm {
   insuredIdNo: string;
   insuredPhone: string;
   insuredBirthDate: string;
+  insuredGender: '' | 'male' | 'female';
   beneficiaryType: BeneficiaryType;
   beneficiaryName: string;
   beneficiaryRelation: string;
@@ -65,6 +66,7 @@ export function createInitialPartyForm(defaultName?: string | null): Application
     insuredIdNo: '',
     insuredPhone: '',
     insuredBirthDate: '',
+    insuredGender: '',
     beneficiaryType: 'legal',
     beneficiaryName: '',
     beneficiaryRelation: '',
@@ -89,6 +91,12 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isStandardCnId18(idNo: string): boolean {
   return CN_ID_18_RE.test(idNo.trim());
+}
+
+export function parseGenderFromIdNo(idNo: string): 'male' | 'female' | null {
+  const cleaned = idNo.trim();
+  if (!isStandardCnId18(cleaned)) return null;
+  return Number(cleaned[16]) % 2 === 1 ? 'male' : 'female';
 }
 
 export function parseAgeFromBirthDate(birthDateStr: string, referenceDate = new Date()): number | null {
@@ -156,6 +164,7 @@ export function validateApplicationPartyForm(
   form: ApplicationPartyForm,
   quotedAge?: unknown,
   guardianRequired = false,
+  quotedGender?: unknown,
 ): string | null {
   const effective = syncSelfInsuredFields(form);
 
@@ -209,6 +218,12 @@ export function validateApplicationPartyForm(
   }
   if (resolvedAge !== quotedAge) {
     return `被保人实际周岁（${resolvedAge} 周岁）与第 1 步试算年龄（${quotedAge} 周岁）不一致，请核对或返回重新试算`;
+  }
+
+  if (quotedGender === 'male' || quotedGender === 'female') {
+    const gender = parseGenderFromIdNo(trimmedInsuredId) ?? effective.insuredGender;
+    if (!gender) return '非 18 位居民身份证请填写被保人性别以核对报价';
+    if (gender !== quotedGender) return '被保人性别与试算性别不一致，请返回第 1 步重新试算保费';
   }
 
   if (effective.beneficiaryType === 'designated') {
@@ -297,6 +312,8 @@ export function buildOrderCreatePayload(input: {
         !isStandardCnId18(synced.insuredIdNo) && synced.insuredBirthDate.trim()
           ? synced.insuredBirthDate.trim()
           : undefined,
+      ...(!isStandardCnId18(synced.insuredIdNo) && synced.insuredGender
+        ? { gender: synced.insuredGender } : {}),
     },
     beneficiary,
   };

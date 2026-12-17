@@ -1,4 +1,5 @@
 export type InsuranceCategory = 'medical' | 'critical_illness' | 'life' | 'accident';
+export type LoginType = 'auto' | 'username' | 'email';
 
 export type InsurancePlanStatus = 'uninsured' | 'applying' | 'insured';
 
@@ -466,6 +467,7 @@ export interface ApplicantPartyPayload {
 export interface InsuredPartyPayload extends ApplicantPartyPayload {
   relation_to_holder: InsuredRelation;
   birth_date?: string | null;
+  gender?: 'male' | 'female';
 }
 
 export interface BeneficiaryPayload {

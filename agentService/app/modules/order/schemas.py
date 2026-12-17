@@ -70,6 +70,7 @@ class InsuredPartyInput(BaseModel):
     id_no: str = Field(min_length=6, max_length=24)
     phone: str = Field(min_length=11, max_length=20)
     birth_date: date | None = None
+    gender: Literal["male", "female"] | None = None
 
     @field_validator("name")
     @classmethod

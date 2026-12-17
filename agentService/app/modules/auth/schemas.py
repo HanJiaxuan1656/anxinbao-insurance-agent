@@ -1,9 +1,10 @@
 import re
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+LoginType = Literal["auto", "username", "email"]
 
 
 class RegisterRequest(BaseModel):
@@ -52,6 +53,7 @@ class LoginRequest(BaseModel):
 
     account: str = Field(min_length=1, max_length=160, description="用户名或邮箱")
     password: str = Field(min_length=1, max_length=128, description="登录密码")
+    login_type: LoginType = Field(default="auto", description="自动识别、用户名或邮箱登录")
 
     @model_validator(mode="before")
     @classmethod

@@ -30,6 +30,13 @@ logger = get_logger(__name__)
 
 # 全部导入进程共用同一把事务锁，也保护首次创建 Milvus collection。
 INGESTION_LOCK_ID = 0x484D524147
+# 解析/切分实现变更且现有参数无法体现时，推进此版本以重建知识库。
+PROCESSING_VERSION = "rag-input-v1"
+PARSER_VERSION = "mineru-markdown-v1"
+CHUNK_HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3"), ("####", "h4")]
+CHUNK_SIZE = 500
+CHUNK_OVERLAP = 50
+CHUNK_SEPARATORS = ["\n\n", "\n", "。", "；", ";", "，", ",", ""]
 
 
 MARKDOWN_OPTIMIZATION_PROMPT = """
@@ -52,7 +59,7 @@ def _cache_metadata(source_hash: str, markdown: str) -> dict[str, str]:
         "source_sha256": source_hash,
         "optimized_sha256": hashlib.sha256(markdown.strip().encode()).hexdigest(),
         "prompt_sha256": hashlib.sha256(MARKDOWN_OPTIMIZATION_PROMPT.encode()).hexdigest(),
-        "parser_version": "mineru-markdown-v1",
+        "parser_version": PARSER_VERSION,
     }
 
 
@@ -111,18 +118,13 @@ class RAGPipeline:
         self._optimized_dir = optimized_dir
 
         self._markdown_splitter = MarkdownHeaderTextSplitter(
-            headers_to_split_on=[
-                ("#", "h1"),
-                ("##", "h2"),
-                ("###", "h3"),
-                ("####", "h4"),
-            ],
+            headers_to_split_on=CHUNK_HEADERS,
             strip_headers=True,
         )
         self._child_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=500,
-            chunk_overlap=50,
-            separators=["\n\n", "\n", "。", "；", ";", "，", ",", ""],
+            chunk_size=CHUNK_SIZE,
+            chunk_overlap=CHUNK_OVERLAP,
+            separators=CHUNK_SEPARATORS,
             keep_separator="end",
         )
         logger.info(
@@ -162,12 +164,67 @@ class RAGPipeline:
         self._model = model
         return model
 
-    async def _is_complete(self, connection, store: Milvus, product: Product, digest: str) -> bool:
+    def _source_path(self, clause_name: str) -> Path:
+        clause_root = (APP_ROOT / "data" / "kb").resolve()
+        file_path = (clause_root / clause_name).resolve()
+        if not file_path.is_relative_to(clause_root):
+            raise ValueError(f"条款文件必须位于 {clause_root} 目录内")
+        if not file_path.is_file():
+            raise FileNotFoundError(f"条款文件不存在：{file_path}")
+        return file_path
+
+    def _input_hash(self, clause_name: str) -> str:
+        """只读输入即可确定版本，完整产品无需再次调用解析或优化服务。"""
+        file_path = self._source_path(clause_name)
+        rag = settings.rag
+        optimizer = None
+        if file_path.suffix.lower() != ".md":
+            llm = getattr(settings, "llm", None)
+            override = getattr(llm, "clause_provider", None)
+            provider = (
+                override.strip() if override and override.strip()
+                else getattr(llm, "provider", None)
+            )
+            optimizer = {
+                "provider": provider,
+                "max_tokens": getattr(rag, "optimization_max_tokens", None),
+                "prompt": MARKDOWN_OPTIMIZATION_PROMPT,
+                "parser_version": PARSER_VERSION,
+            }
+            if provider == "ollama":
+                optimizer.update(
+                    model=getattr(llm, "ollama_model", None),
+                    base_url=getattr(llm, "ollama_base_url", None),
+                    reasoning=getattr(llm, "ollama_reasoning", None),
+                )
+            elif provider == "dashscope":
+                optimizer.update(
+                    model=getattr(llm, "dashscope_chat_model", None),
+                    base_url=getattr(getattr(settings, "dashscope", None), "base_url", None),
+                )
+        inputs = {
+            "source_sha256": _source_hash(file_path),
+            "clause_name": clause_name,
+            "processing_version": PROCESSING_VERSION,
+            "optimizer": optimizer,
+            "embedding_model": rag.embedding_model,
+            "chunking": {
+                "headers": CHUNK_HEADERS, "strip_headers": True,
+                "size": CHUNK_SIZE, "overlap": CHUNK_OVERLAP,
+                "separators": CHUNK_SEPARATORS, "keep_separator": "end",
+            },
+        }
+        return hashlib.sha256(json.dumps(
+            inputs, sort_keys=True, ensure_ascii=False
+        ).encode("utf-8")).hexdigest()
+
+    async def _is_complete(self, connection, store: Milvus, product: Product, input_hash: str) -> bool:
         result = await connection.execute(text("""
-            SELECT content_hash, parent_counts FROM rag_ingestion_manifest WHERE product_id = :pid
+            SELECT input_hash, parent_counts FROM rag_ingestion_manifest WHERE product_id = :pid
         """), {'pid': product.id})
         record = result.mappings().first()
-        if not record or record['content_hash'] != digest:
+        # 升级前的清单缺少输入版本，必须构建一次，不能仅凭旧的输出 hash 跳过。
+        if not record or record.get('input_hash') != input_hash:
             return False
         counts = record['parent_counts']
         if not isinstance(counts, dict) or not counts or any(type(n) is not int or n <= 0 for n in counts.values()):
@@ -201,8 +258,9 @@ class RAGPipeline:
             actual.update(row['parent_id'] for row in rows)
         return actual == counts
 
-    async def ingest(self, product: Product, *, resume: bool = False) -> None:
-        # 解析、优化和切分均通过检查之后，才允许写数据库。
+    def _prepare_chunks(
+        self, product: Product
+    ) -> tuple[list[ParentChunk], list[Document], str]:
         markdown = self._parse_and_optimize(product.clause_name)
         parent_chunks, child_chunks = self._chunk(markdown, product)
         if not parent_chunks or not child_chunks:
@@ -212,7 +270,12 @@ class RAGPipeline:
         fingerprint = [product.clause_name, settings.rag.embedding_model, markdown,
                        [chunk.page_content for chunk in child_chunks]]
         digest = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False).encode('utf-8')).hexdigest()
-        counts = Counter(chunk.metadata['parent_id'] for chunk in child_chunks)
+        return parent_chunks, child_chunks, digest
+
+    async def ingest(self, product: Product, *, resume: bool = False) -> None:
+        # 输入 hash 不依赖解析结果，才能在 MinerU/整篇优化之前安全检查完整性。
+        input_hash = self._input_hash(product.clause_name)
+        prepared = None if resume else self._prepare_chunks(product)
 
         # 锁连接与父块写入使用不同连接，父块先提交且不删除历史快照。
         # 事务锁退出时自动释放，避免 session 锁随连接回到连接池。
@@ -221,23 +284,33 @@ class RAGPipeline:
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
                 {"lock_id": INGESTION_LOCK_ID},
             )
-            # Construct after acquiring the lock. Another importer may have
-            # created the collection while this process was parsing/waiting.
+            # 等待锁时源文件可能已经更新，不能用旧版本替新内容签发清单。
+            if self._input_hash(product.clause_name) != input_hash:
+                raise ValueError(f"条款或处理配置在导入期间已变化，请重新导入：{product.clause_name}")
             async with open_vector_store() as vector_store:
-                if resume and await self._is_complete(lock_connection, vector_store, product, digest):
+                if resume and await self._is_complete(lock_connection, vector_store, product, input_hash):
+                    if self._input_hash(product.clause_name) != input_hash:
+                        raise ValueError(f"条款或处理配置在校验期间已变化，请重新导入：{product.clause_name}")
                     logger.info('产品条款和向量已完整，跳过导入', product_id=product.id)
                     return
+                # resume 的解析也在导入锁内，另一个导入者完成后直接复用清单。
+                parent_chunks, child_chunks, digest = prepared or self._prepare_chunks(product)
+                if self._input_hash(product.clause_name) != input_hash:
+                    raise ValueError(f"条款或处理配置在解析期间已变化，请重新导入：{product.clause_name}")
+                counts = Counter(chunk.metadata['parent_id'] for chunk in child_chunks)
                 await self._save_parent_chunks(parent_chunks)
                 self._save_child_chunks(product.id, child_chunks, vector_store)
                 if not self._vectors_match(product.id, counts, vector_store):
                     raise RuntimeError(f'产品 {product.id} 的父块与向量不匹配，未标记完成')
                 # 只在两侧校验完成后更新清单，清单写入与事务锁一起提交。
                 await lock_connection.execute(text("""
-                    INSERT INTO rag_ingestion_manifest (product_id, content_hash, parent_counts)
-                    VALUES (:pid, :content_hash, CAST(:counts AS jsonb))
+                    INSERT INTO rag_ingestion_manifest (product_id, content_hash, input_hash, parent_counts)
+                    VALUES (:pid, :content_hash, :input_hash, CAST(:counts AS jsonb))
                     ON CONFLICT (product_id) DO UPDATE SET content_hash = EXCLUDED.content_hash,
-                        parent_counts = EXCLUDED.parent_counts, updated_at = CURRENT_TIMESTAMP
-                """), {'pid': product.id, 'content_hash': digest, 'counts': json.dumps(counts)})
+                        input_hash = EXCLUDED.input_hash, parent_counts = EXCLUDED.parent_counts,
+                        updated_at = CURRENT_TIMESTAMP
+                """), {'pid': product.id, 'content_hash': digest, 'input_hash': input_hash,
+                         'counts': json.dumps(counts)})
 
         logger.info(
             "保险产品入库完成",
@@ -251,7 +324,15 @@ class RAGPipeline:
 
     def _load_optimized_markdown(self, file_path: Path, source_hash: str) -> str | None:
         """尝试读取已优化 Markdown 缓存；缺失、读取异常或空文件时返回 None 以便回退。"""
-        optimized_path = self._optimized_markdown_path(file_path)
+        # 持久卷放在独立目录，镜像随代码更新的缓存始终可以参与校验。
+        directories = dict.fromkeys((self._optimized_dir, APP_ROOT / "data" / "optimized"))
+        for directory in directories:
+            cached = self._read_optimized_markdown(directory / f"{file_path.stem}.md", file_path, source_hash)
+            if cached is not None:
+                return cached
+        return None
+
+    def _read_optimized_markdown(self, optimized_path: Path, file_path: Path, source_hash: str) -> str | None:
         if not optimized_path.is_file():
             logger.info(
                 "未找到已优化 Markdown 缓存，回退到正常解析与模型优化",
@@ -290,12 +371,7 @@ class RAGPipeline:
 
     def _parse_and_optimize(self, clause_name: str) -> str:
         # 1.校验条款路径位于 data/kb 内且原始文件存在
-        clause_root = (APP_ROOT / "data" / "kb").resolve()
-        file_path = (clause_root / clause_name).resolve()
-        if not file_path.is_relative_to(clause_root):
-            raise ValueError(f"条款文件必须位于 {clause_root} 目录内")
-        if not file_path.is_file():
-            raise FileNotFoundError(f"条款文件不存在：{file_path}")
+        file_path = self._source_path(clause_name)
         if file_path.suffix.lower() == ".md":
             # 整篇优化提示词只用于修复 PDF 表格解析错乱。Markdown 条款
             # 由人工按章节编写，直接作为最终正文，避免一次无收益的模型调用。

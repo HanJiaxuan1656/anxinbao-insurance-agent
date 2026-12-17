@@ -25,15 +25,15 @@ python scripts/ingest_rag.py --product-ids 13,15,20
 
 `--product-ids` 支持逗号分隔的单个 ID 与闭区间（如 `13-24`），会自动去重并按 ID 升序处理；单个区间跨度上限为 1000。不传该参数时行为与旧版一致，导入全部 active 产品。指定的 ID 不存在或状态非 `active` 时直接报错，不静默跳过。
 
-`--if-empty` 逐产品校验本次选择的在售产品。导入清单记录条款文件名、实际使用的 Markdown、分块内容和嵌入模型组成的摘要，以及每个父块对应的向量数量。只有摘要一致、父块齐全、Milvus 总数及每个父块的向量数都吻合才跳过该产品。条款变更、导入中断或向量丢失时会自动补导。查询服务报错会中止本次任务，修复后用原命令重试。省略 `--if-empty` 会强制重建所选产品。
+`--if-empty` 在解析前逐产品核验输入摘要、父块与向量。`input_hash` 覆盖原条款字节、文件名、处理与切分版本、有效优化配置和 Embedding 模型；`content_hash` 继续保留实际 Markdown 与子块的输出摘要。输入摘要一致、父块齐全、Milvus 总数及每个父块的向量数都吻合时，直接跳过，不调用 MinerU 或整篇优化模型。条款或处理配置变化、导入中断、父块或向量丢失时会重建。查询服务报错会中止本次任务，修复后用原命令重试。省略 `--if-empty` 会强制重建所选产品。
 
-升级旧库时先执行 [V19 迁移](../../deploy/postgres/migrations/README.md)。没有清单的产品会在首次运行时重建并消耗 Embedding 额度。建议配合 `--prefer-optimized`，避免校验时重新解析 PDF。替换 PDF 后需要有效的 `MINERU_TOKEN`，可用 `--product-ids` 单独导入该产品。
+升级旧库时按[迁移说明](../../deploy/postgres/migrations/README.md)补齐至 V24。没有清单或缺少输入摘要的产品，首次运行时重建并消耗 Embedding 额度；后续完整产品在解析前跳过。需要重建 PDF 时，可配合 `--prefer-optimized` 复用有效缓存。替换 PDF 且没有匹配缓存时需要有效的 `MINERU_TOKEN`，可用 `--product-ids` 单独导入该产品。
 
 `--prefer-optimized` 或 `RAG_PREFER_OPTIMIZED=true` 开启缓存。每份 PDF 对应同名 `.md` 和 `.meta.json`。导入前核对 PDF 原始字节、规范换行后的 Markdown 正文、优化提示词的 SHA-256，以及解析流程版本。任意一项不匹配、文件缺失或损坏都会重新解析并优化，缺少 MinerU 凭据时中止。修改解析逻辑时同步更新 `parser_version`。切换嵌入模型仅使向量清单失效。
 
-Compose 默认启用缓存，`rag-init` 只传 `--if-empty`，可在项目根目录的 `.env` 设置 `RAG_PREFER_OPTIMIZED=false` 强制重新解析。手动运行时 `--no-prefer-optimized` 和 `--prefer-optimized` 优先于环境变量。
+Compose 默认启用缓存，`rag-init` 传 `--if-empty`，生成缓存保存到 `rag_optimized_data:/var/cache/hm-insurance/optimized`。该卷不遮住镜像的 `data/optimized/`，持久缓存缺失或无效时仍可核验并回退到镜像缓存。手动运行时 `--no-prefer-optimized` 和 `--prefer-optimized` 优先于环境变量。
 
-由于未开启 `--prefer-optimized` 时 PDF 条款每次导入都会重新调用 MinerU 解析并执行整篇优化模型，而仓库已在 `data/optimized/` 随附预优化文件，重跑已有产品或新环境一键复现建议直接加上 `--prefer-optimized`（可免配 `MINERU_TOKEN`）；新增未优化 PDF 产品时使用 `--product-ids` 只导入目标产品，避免对已有 PDF 重复产生模型调用与费用。
+`--if-empty` 与缓存开关相互独立：即使关闭缓存，已完整且输入未变化的产品仍在解析前跳过。要强制重新解析 PDF，手动运行时同时省略 `--if-empty` 并传 `--no-prefer-optimized`。新环境首次入库或缺块重建时，仓库随附的有效缓存可免去 MinerU 和生成模型调用，Embedding 仍可能产生费用。
 
 ### 新环境复现前置条件
 
@@ -47,10 +47,10 @@ Compose 默认启用缓存，`rag-init` 只传 `--if-empty`，可在项目根目
 
 每个产品依次执行：
 
-1. 校验条款路径必须位于 `data/kb/` 内且文件存在。若为 `.pdf` 且开启了 `--prefer-optimized`（或 `RAG_PREFER_OPTIMIZED=true`），先校验缓存正文与版本信息，命中则直接跳过 MinerU 解析与第 2 步模型优化；否则 `.pdf` 需 MinerU 解析成功且正文非空，`.md` 直接读取，空内容立即报错。
+1. 校验条款路径并计算输入摘要。使用 `--if-empty` 时先取得全局事务锁，核验清单、父块与向量；全部完整就返回，不解析条款。需要重建时，`.pdf` 在开启缓存后先校验缓存，未命中才调用 MinerU；`.md` 直接读取，空内容立即报错。
 2. 未跳过优化的 `.pdf` 将整份 Markdown 提交给模型优化一次，输出须为非空文本且 `finish_reason` 为 `stop`，截断或异常响应会停止入库；`.md` 原文件跳过该步骤，原样作为最终正文。
 3. 切分父子块，拒绝空的切分结果。
-4. 取得 PostgreSQL 全局事务咨询锁，再创建本次导入使用的 Milvus 实例。实例的 schema/index 缓存在锁内读取，避免空库上的多个导入进程缓存旧状态；全部数据库写入和向量更新串行执行。
+4. 强制重建模式在解析后取得 PostgreSQL 全局事务锁；`--if-empty` 模式继续持有第 1 步的锁。Milvus 实例在锁内创建，避免空库上的多个导入进程缓存旧 schema；写入前再次核对输入摘要，源文件或处理配置在导入期间变化时停止操作。全部数据库写入和向量更新串行执行。
 5. 在独立事务中插入并提交本次父块，保留历史父块。
 6. 添加新子块，检查返回数量，并使用 Milvus `Strong` 一致性查询核对实际数量。
 7. 仅在新子块完整后删除该产品的旧子块，检查删除返回值，再确认旧子块数量为零。
@@ -77,7 +77,7 @@ Compose 默认启用缓存，`rag-init` 只传 `--if-empty`，可在项目根目
 ## 配置和资源
 
 - 固定从 `agentService/.env` 加载配置；显式传入聊天模型服务地址和 embedding 密钥。
-- 保留现有 embedding 模型名、`insurance_collection`、`dense`/`sparse` 字段和 900 秒解析超时，需要 V19 的导入清单，无需变更 Milvus collection 结构。
+- 保留现有 embedding 模型名、`insurance_collection`、`dense`/`sparse` 字段和 900 秒解析超时，需要 V24 的导入输入摘要，无需变更 Milvus collection 结构。
 - 入口通过 `AsyncExitStack` 释放资源；初始化或任意关闭步骤失败时，其他已经注册的资源仍会执行清理。
 - `RAGPipeline` 使用异步上下文管理器，MinerU 与优化模型改为按需惰性初始化：仅在需要解析未跳过优化的 PDF 时才校验 `MINERU_TOKEN` 并创建 MinerU 客户端（仅导入 `.md`、启动 API 或通过 `--prefer-optimized` 命中已优化 Markdown 文件时可不配置 `MINERU_TOKEN`）；Milvus 实例按产品在咨询锁内创建和关闭。无论初始化失败还是正常退出，均会关闭已创建的 MinerU、聊天模型的同步/异步 HTTP 客户端，以及已创建的 Milvus 同步/异步客户端，最后释放数据库连接池。某个关闭步骤失败不会跳过其他资源。
 - `import app.rag` 不会连接外部服务。API 生命周期显式调用 `await init_rag()` 和 `await close_rag()`；查询侧只创建检索所需的资源，不创建 MinerU 或条款优化模型。`retriever` 是稳定代理，初始化前和关闭后调用会抛出明确错误。

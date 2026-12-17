@@ -23,6 +23,7 @@ import type {
   InsuranceCategory,
   InsurancePlan,
   InterruptAction,
+  LoginType,
   OrderCreatePayload,
   OrderPaymentResult,
   OrderRecord,
@@ -129,10 +130,10 @@ async function authorizedRequest<T>(
   return response.json() as Promise<T>;
 }
 
-export async function login(input: { account: string; password: string }): Promise<AuthSession> {
+export async function login(input: { account: string; password: string; login_type?: LoginType }): Promise<AuthSession> {
   const data = await request<BackendAuthPayload>('/auth/login', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, login_type: input.login_type ?? 'auto' }),
   });
   return normalizeAuthSession(data);
 }
@@ -308,10 +309,11 @@ export function listChatThreads(accessToken: string): Promise<ChatThread[]> {
   return authorizedRequest<ChatThread[]>('/chat-threads', accessToken);
 }
 
-export function createChatThread(accessToken: string, title = '保险咨询'): Promise<ChatThread> {
+export function createChatThread(accessToken: string, title = '保险咨询', signal?: AbortSignal): Promise<ChatThread> {
   return authorizedRequest<ChatThread>('/chat-threads', accessToken, {
     method: 'POST',
     body: JSON.stringify({ title }),
+    signal,
   });
 }
 

@@ -394,6 +394,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         ) as module:
             pipeline = module.RAGPipeline()
             pipeline._parse_and_optimize = Mock(return_value="body")
+            pipeline._input_hash = Mock(return_value="source-input")
             module.settings.rag = types.SimpleNamespace(embedding_model='test')
             child = types.SimpleNamespace(metadata={'parent_id': 'parent'}, page_content='body')
             pipeline._chunk = Mock(return_value=(["parent"], [child]))
@@ -416,7 +417,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         class Connection:
             async def execute(self, statement, params):
                 if 'INSERT INTO rag_ingestion_manifest' in statement:
-                    manifest.update(content_hash=params['content_hash'], parent_counts=json.loads(params['counts']))
+                    manifest.update(content_hash=params['content_hash'], input_hash=params['input_hash'],
+                                    parent_counts=json.loads(params['counts']))
                 elif 'FROM rag_ingestion_manifest' in statement:
                     return types.SimpleNamespace(mappings=lambda: types.SimpleNamespace(first=lambda: manifest or None))
                 elif 'FROM parent_chunks' in statement:
@@ -458,6 +460,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             module.settings.rag = types.SimpleNamespace(embedding_model='test')
             pipeline = module.RAGPipeline()
             pipeline._parse_and_optimize = lambda _: source[0]
+            pipeline._input_hash = lambda _: source[0]
             pipeline._chunk = chunk
             pipeline._save_parent_chunks = save_parents
             pipeline._save_child_chunks = save_children
@@ -488,6 +491,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         ) as module:
             pipeline = module.RAGPipeline()
             pipeline._parse_and_optimize = Mock(side_effect=ValueError("parse failed"))
+            pipeline._input_hash = Mock(return_value="source-input")
             with self.assertRaisesRegex(ValueError, "parse failed"):
                 await pipeline.ingest(types.SimpleNamespace(id=1, clause_name="a.pdf"))
         engine.begin.assert_not_called()

@@ -1,6 +1,7 @@
 """核对原报价与投保快照。仅用于待支付订单，不影响已出单重放与取消。"""
 
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -27,6 +28,8 @@ class _Holder(_Party):
 class _Insured(_Party):
     relation_to_holder: Literal['self', 'spouse', 'child', 'parent']
     id_age: int = Field(ge=0, le=105)
+    gender: Literal['male', 'female'] | None = None
+    gender_source: Literal['cn_id', 'declared'] | None = None
 
 
 class _LegalBeneficiary(BaseModel):
@@ -105,6 +108,19 @@ def verify_application(
         or application.holder.id_no_masked != application.insured.id_no_masked
     ):
         raise InvalidOrderQuoteError("本人投保的身份资料不一致，请取消后重新投保")
+
+    quoted_gender = answers.get('insured.gender')
+    insured = application.insured
+    if quoted_gender is not None:
+        if insured.gender != quoted_gender or insured.gender_source is None:
+            raise InvalidOrderQuoteError("该订单缺少一致的被保人性别核验，请取消后重新投保")
+        if insured.gender_source == 'cn_id':
+            masked = insured.id_no_masked
+            if not re.fullmatch(r'\d{6}\*{8}\d{3}[\dX]', masked):
+                raise InvalidOrderQuoteError("该订单的被保人证件性别无法核对，请取消后重新投保")
+            id_gender = 'male' if int(masked[16]) % 2 else 'female'
+            if id_gender != insured.gender:
+                raise InvalidOrderQuoteError("该订单的被保人性别与证件不一致，请取消后重新投保")
 
     # 老报价在升级前建单时保存原值，升级后建单时则明确记录已核对的一年期。
     # 两者只允许这一处差异，且订单明细和建单快照中的期间必须相同。

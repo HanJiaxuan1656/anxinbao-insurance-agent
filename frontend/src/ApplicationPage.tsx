@@ -32,6 +32,7 @@ import {
   isStandardCnId18,
   parseAgeFromBirthDate,
   parseAgeFromIdNo,
+  parseGenderFromIdNo,
   RELATION_OPTIONS,
   syncSelfInsuredFields,
   validateApplicationPartyForm,
@@ -189,7 +190,13 @@ export function ApplicationPage({
   }, []);
 
   function updatePartyForm(patch: Partial<ApplicationPartyForm>) {
-    setPartyForm((prev) => syncSelfInsuredFields({ ...prev, ...patch }));
+    setPartyForm((prev) => {
+      const next = syncSelfInsuredFields({ ...prev, ...patch });
+      if (next.insuredIdNo !== prev.insuredIdNo || next.relationToHolder !== prev.relationToHolder) {
+        next.insuredGender = '';
+      }
+      return next;
+    });
     setError(null);
     setManualReviewRequired(false);
   }
@@ -213,6 +220,7 @@ export function ApplicationPage({
       partyForm,
       quote.answers['insured.age'],
       quote.guardian_required,
+      quote.answers['insured.gender'],
     );
     if (validationError) {
       setError(validationError);
@@ -297,6 +305,9 @@ export function ApplicationPage({
   const needsManualBirthDate =
     syncedParty.insuredIdNo.trim().length > 0 && !isStandardCnId18(syncedParty.insuredIdNo);
   const quotedAge = quote?.answers['insured.age'];
+  const quotedGender = quote?.answers['insured.gender'];
+  const idGender = parseGenderFromIdNo(syncedParty.insuredIdNo);
+  const requiresGender = quotedGender === 'male' || quotedGender === 'female';
   const parsedIdAge = isStandardCnId18(syncedParty.insuredIdNo)
     ? parseAgeFromIdNo(syncedParty.insuredIdNo)
     : parseAgeFromBirthDate(syncedParty.insuredBirthDate);
@@ -627,6 +638,24 @@ export function ApplicationPage({
                             onChange={(e) => updatePartyForm({ insuredBirthDate: e.target.value })}
                           />
                           <small className="pricing-field__hint">非 18 位身份证需填写出生日期以核对投保年龄</small>
+                        </label>
+                      ) : null}
+                      {idGender ? (
+                        <div className="pricing-field">
+                          <span className="pricing-field__label">被保人性别</span>
+                          <span>{idGender === 'male' ? '男' : '女'}（根据居民身份证识别）</span>
+                        </div>
+                      ) : requiresGender ? (
+                        <label className="pricing-field">
+                          <span className="pricing-field__label">被保人性别 <span aria-hidden="true">*</span></span>
+                          <Select
+                            aria-label="被保人性别"
+                            value={partyForm.insuredGender || undefined}
+                            placeholder="请按证件信息选择被保人性别"
+                            options={[{ value: 'male', label: '男' }, { value: 'female', label: '女' }]}
+                            onChange={(value) => updatePartyForm({ insuredGender: value })}
+                          />
+                          <small className="pricing-field__hint">用于核对第 1 步的试算条件</small>
                         </label>
                       ) : null}
                     </div>

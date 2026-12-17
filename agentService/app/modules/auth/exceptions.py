@@ -17,6 +17,14 @@ class InvalidCredentialsError(ApplicationError):
     message = "用户名/邮箱或密码错误"
 
 
+class AmbiguousLoginAccountError(ApplicationError):
+    """历史登录标识匹配多个账户，需要显式选择登录方式。"""
+
+    status_code = 409
+    code = "AMBIGUOUS_LOGIN_ACCOUNT"
+    message = "此账号同时匹配多个用户，请选择“用户名”或“邮箱”登录"
+
+
 class InactiveUserError(ApplicationError):
     """账户已停用或不可用。"""
 

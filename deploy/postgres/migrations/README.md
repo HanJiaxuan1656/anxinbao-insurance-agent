@@ -2,7 +2,7 @@
 
 首次初始化与存量升级走两条路径：
 
-- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V23 的变更。
+- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V24 的变更。
 - **已初始化的库**：`initdb.d` 不会再次执行，按版本号顺序执行本目录脚本补齐增量字段与索引。
 
 ## 脚本清单
@@ -18,10 +18,17 @@
 | [`V21__unique_order_quote.sql`](V21__unique_order_quote.sql) | `01` 的订单索引 | 同一用户的单产品报价最多关联一笔未取消订单 |
 | [`V22__claim_request.sql`](V22__claim_request.sql) | `01` 的理赔表 | 增加个人中心报案请求编号、内容指纹和按用户隔离的部分唯一索引 |
 | [`V23__plan_change_receipts.sql`](V23__plan_change_receipts.sql) | `01` 的方案确认回执 | 增加方案修改和删除的操作指纹，已有回执保持不变 |
+| [`V24__rag_source_manifest.sql`](V24__rag_source_manifest.sql) | `02` 的导入清单 | 增加源文件与处理配置的输入摘要，在 PDF 解析和模型优化之前判断完整性 |
+
+## 从 V23 升级
+
+先执行 [V24](V24__rag_source_manifest.sql)，再更新后端和 RAG 导入任务。脚本可重复执行，旧清单的 `input_hash` 保持空值，不猜测历史输入版本。首次 `--if-empty` 会重新构建这些产品并写入输入摘要，可能产生 Embedding 费用；开启 `--prefer-optimized` 可复用有效 PDF 缓存。后续输入摘要、父块与向量均吻合时，在调用 MinerU 或整篇优化模型之前跳过。
+
+Compose 将新生成的优化缓存保存在 `rag_optimized_data` 命名卷，镜像中随附的缓存仍可在核验后回退使用。
 
 ## 从 V21 升级
 
-先备份并暂停写入，依次执行 [V22](V22__claim_request.sql)、[V23](V23__plan_change_receipts.sql)，再一起更新后端和前端。两个脚本均可重复执行，不回填旧案件的请求编号，也不修改原方案和明细。
+先备份并暂停写入，依次执行 [V22](V22__claim_request.sql)、[V23](V23__plan_change_receipts.sql)、[V24](V24__rag_source_manifest.sql)，再一起更新后端和前端。脚本均可重复执行，不回填旧案件的请求编号，也不修改原方案和明细。
 
 - 个人中心报案必须传 `client_request_id`（UUID）。网络重试复用原编号，用户主动另行报案使用新编号。对话报案仍由服务端签发草稿编号。
 - 工单处理和理赔审核必须将原始 `updated_at` 作为 `expected_updated_at` 提交，不要截掉微秒。缺少版本返回 422，旧版本返回 409。
@@ -50,6 +57,9 @@ docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-i
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V22__claim_request.sql
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V23__plan_change_receipts.sql
+
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V24__rag_source_manifest.sql
 ```
 
 若 PostgreSQL 直接运行在本机，使用 `psql` 客户端依次指定文件路径即可：
@@ -73,11 +83,14 @@ psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAM
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V22__claim_request.sql
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V23__plan_change_receipts.sql
+
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V24__rag_source_manifest.sql
 ```
 
 脚本可重复执行。V15 的状态约束新枚举是旧枚举的超集，重建不会与存量数据冲突。
 
-**V19 库依次执行 V20 至 V23。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库从 V21 开始执行。已有 V21 库只需依次执行 V22、V23。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
+**V19 库依次执行 V20 至 V24。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库从 V21 开始执行。已有 V21 库依次执行 V22、V23、V24，已有 V23 库只需 V24。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
 
 ```powershell
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V20__claim_amounts.sql
@@ -88,6 +101,8 @@ psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postg
 if ($LASTEXITCODE -ne 0) { throw 'V22 执行失败' }
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V23__plan_change_receipts.sql
 if ($LASTEXITCODE -ne 0) { throw 'V23 执行失败' }
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V24__rag_source_manifest.sql
+if ($LASTEXITCODE -ne 0) { throw 'V24 执行失败' }
 ```
 
 ### V20 历史理赔金额
@@ -132,6 +147,10 @@ SELECT to_regclass('uk_orders_active_quote');
 ### 其他升级注意事项
 
 旧版待支付订单若缺少当前产品要求的明确健康告知或成年监护人年龄，需取消后重新投保。免健康告知产品无需补填。已签发保单和已完成订单不受影响。
+
+含性别报价的待支付订单还需要被保人性别与核验来源快照。旧订单缺少该证据，或证件性别与报价不符时，支付会提示取消后重新投保；已完成订单仍返回原保单。居民身份证自动识别性别，其他证件由用户明确选择并与报价核对。
+
+注册新增用户名和邮箱交叉冲突校验，跨 worker 注册使用事务锁串行检查。历史冲突不会自动改名；自动登录遇到歧义返回 `409 AMBIGUOUS_LOGIN_ACCOUNT`，在登录框选择“用户名”或“邮箱”（API 的 `login_type`）后重试。
 
 V19 保留历史订单、报价、保单和理赔记录，旧理赔的出险时间留空。内置的 2、10 号模板升级到 `2026-12-15.v2`。旧报价或待支付订单如缺少当前必填字段、使用已停用的计划编号或不符合产品限制，需要重新试算，待支付订单可先取消。已完成订单仍返回原保单。
 

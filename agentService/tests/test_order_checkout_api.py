@@ -1,6 +1,7 @@
 """Offline tests for underwriting, quote-backed order checkout, mock payment, and policy issuance."""
 
 import asyncio
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -66,9 +67,12 @@ class AsyncSessionFacade:
         self.session.rollback()
 
 
-def _cn_id_for_age(age: int) -> str:
+def _cn_id_for_age(age: int, gender: str = "female") -> str:
     birth_year = datetime.now(timezone(timedelta(hours=8))).year - age
-    return f"110101{birth_year:04d}01011234"
+    stem = f"110101{birth_year:04d}0101{123 if gender == 'male' else 124}"
+    weights = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+    check = "10X98765432"[sum(int(digit) * weight for digit, weight in zip(stem, weights)) % 11]
+    return stem + check
 
 
 class OrderCheckoutApiTests(unittest.TestCase):
@@ -359,7 +363,8 @@ class OrderCheckoutApiTests(unittest.TestCase):
         return res.json()
 
     def _checkout_payload(self, quote_id: str, age: int = 30, **overrides) -> dict:
-        id_no = _cn_id_for_age(age)
+        quote = self.client.get(f"/api/v1/quotes/{quote_id}").json()
+        id_no = _cn_id_for_age(age, quote["answers"].get("insured.gender", "female"))
         base = {
             "quote_id": quote_id,
             "disclosures_accepted": True,
@@ -375,6 +380,103 @@ class OrderCheckoutApiTests(unittest.TestCase):
         }
         base.update(overrides)
         return base
+
+    def test_identity_gender_mismatch_rejects_checkout_before_order_creation(self):
+        quote = self._create_quote(product_id=13, age=30)
+        payload = self._checkout_payload(quote["id"], age=30)
+        for party in ("holder", "insured"):
+            payload[party]["id_no"] = _cn_id_for_age(30, "male")
+        response = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["code"], "UNDERWRITING_REJECTED")
+        self.assertEqual(self.db_session.scalar(text("SELECT count(*) FROM orders")), 0)
+
+    def test_identity_gender_is_verified_without_saving_raw_id(self):
+        quote = self._create_quote(product_id=13, age=30)
+        payload = self._checkout_payload(quote["id"], age=30)
+        response = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        order = response.json()
+        self.assertEqual(order["recommendation_snapshot"]["insured"].get("gender"), "female")
+        self.assertEqual(order["recommendation_snapshot"]["insured"].get("gender_source"), "cn_id")
+        self.assertNotIn(payload["insured"]["id_no"], json.dumps(order))
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/pay").status_code, 200)
+
+    def test_declared_gender_cannot_override_a_resident_identity(self):
+        quote = self._create_quote(product_id=13, age=30)
+        payload = self._checkout_payload(quote["id"], age=30)
+        payload["insured"]["gender"] = "male"
+        response = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(response.status_code, 422, response.text)
+
+    def test_non_resident_identity_requires_a_matching_declared_gender_for_gendered_quote(self):
+        quote = self._create_quote(product_id=13, age=30)
+        payload = self._checkout_payload(quote["id"], age=30)
+        for party in ("holder", "insured"):
+            payload[party]["id_no"] = "PASS123456"
+        year = datetime.now(timezone(timedelta(hours=8))).year - 30
+        payload["insured"]["birth_date"] = f"{year}-01-01"
+        for gender in (None, "male"):
+            with self.subTest(gender=gender):
+                payload["insured"]["gender"] = gender
+                response = self.client.post("/api/v1/orders", json=payload)
+                self.assertEqual(response.status_code, 422, response.text)
+        payload["insured"]["gender"] = "female"
+        response = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        order = response.json()
+        self.assertEqual(order["recommendation_snapshot"]["insured"].get("gender"), "female")
+        self.assertEqual(order["recommendation_snapshot"]["insured"].get("gender_source"), "declared")
+        self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/pay").status_code, 200)
+
+    def test_unverified_or_inconsistent_pending_gender_cannot_issue_but_can_cancel(self):
+        for change in (
+            "json_remove(recommendation_snapshot, '$.insured.gender', '$.insured.gender_source')",
+            "json_remove(recommendation_snapshot, '$.insured.gender_source')",
+            "json_set(recommendation_snapshot, '$.insured.gender', 'male')",
+            "json_set(recommendation_snapshot, '$.insured.id_no_masked', '110101********1234', '$.holder.id_no_masked', '110101********1234')",
+        ):
+            with self.subTest(change=change):
+                quote = self._create_quote(product_id=13, age=30)
+                response = self.client.post("/api/v1/orders", json=self._checkout_payload(quote["id"]))
+                self.assertEqual(response.status_code, 201, response.text)
+                order = response.json()
+                self.db_session.execute(text(f"UPDATE orders SET recommendation_snapshot={change} WHERE id=:id"),
+                                        {"id": UUID(order["id"]).hex})
+                self.db_session.commit()
+                self.db_session.expire_all()
+                self._assert_rejected_payment(order)
+                self.assertEqual(self.client.post(f"/api/v1/orders/{order['id']}/cancel").status_code, 200)
+
+    def test_completed_order_replay_keeps_policy_when_legacy_gender_evidence_is_missing(self):
+        quote = self._create_quote(product_id=13, age=30)
+        order = self.client.post("/api/v1/orders", json=self._checkout_payload(quote["id"])).json()
+        paid = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+        self.assertEqual(paid.status_code, 200, paid.text)
+        self.db_session.execute(text("""UPDATE orders SET recommendation_snapshot=
+            json_remove(recommendation_snapshot, '$.insured.gender', '$.insured.gender_source') WHERE id=:id"""),
+                                {"id": UUID(order["id"]).hex})
+        self.db_session.commit()
+        self.db_session.expire_all()
+        replay = self.client.post(f"/api/v1/orders/{order['id']}/pay")
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json()["policy"]["id"], paid.json()["policy"]["id"])
+
+    def test_legacy_checkout_fingerprint_replays_when_gender_was_not_declared(self):
+        quote = self._create_quote(product_id=13, age=30)
+        payload = self._checkout_payload(quote["id"], client_request_id="legacy-gender-replay")
+        order = self.client.post("/api/v1/orders", json=payload).json()
+        legacy_data = OrderCreate.model_validate(payload).model_dump(mode="json", exclude={"client_request_id"})
+        legacy_data["insured"].pop("gender", None)
+        encoded = json.dumps({"user_id": self.owner, **legacy_data}, sort_keys=True, ensure_ascii=False)
+        legacy_fingerprint = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        self.db_session.execute(text("UPDATE orders SET idempotency_fingerprint=:fingerprint WHERE id=:id"),
+                                {"fingerprint": legacy_fingerprint, "id": UUID(order["id"]).hex})
+        self.db_session.commit()
+        self.db_session.expire_all()
+        replay = self.client.post("/api/v1/orders", json=payload)
+        self.assertEqual(replay.status_code, 201, replay.text)
+        self.assertEqual(replay.json()["id"], order["id"])
 
     def test_standalone_checkout_pay_and_idempotent_policy_issuance(self):
         quote = self._create_quote(product_id=13, age=30)

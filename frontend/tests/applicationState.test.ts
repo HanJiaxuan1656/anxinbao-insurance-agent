@@ -180,6 +180,26 @@ test('继续投保只恢复当前方案、明细和产品匹配的待支付订�
   }, 'p1', 'i1', 13), false);
 });
 
+test('居民身份证性别与试算不一致时不能提交，自动识别不会重复声明字段', () => {
+  const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(new Date()));
+  const form = { ...createInitialPartyForm('林小安'), holderIdNo: idNoForBirth(year - 30), holderPhone: '13800138000' };
+  assert.match(validateApplicationPartyForm(form, 30, false, 'female') ?? '', /性别.*不一致/);
+  assert.equal(validateApplicationPartyForm(form, 30, false, 'male'), null);
+  const payload = buildOrderCreatePayload({ quoteId: 'q1', disclosuresAccepted: true, healthAbnormal: false, abnormalItems: [], healthNote: '', form });
+  assert.equal(payload.insured.gender, undefined);
+});
+
+test('其它证件须主动声明含性别报价的被保人性别，不能默认采用试算值', () => {
+  const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(new Date()));
+  const form = { ...createInitialPartyForm('林小安'), holderIdNo: 'PASS123456', holderPhone: '13800138000', insuredBirthDate: (year - 30) + '-01-01' };
+  assert.match(validateApplicationPartyForm(form, 30, false, 'female') ?? '', /填写被保人性别/);
+  assert.match(validateApplicationPartyForm({ ...form, insuredGender: 'male' }, 30, false, 'female') ?? '', /性别.*不一致/);
+  assert.equal(validateApplicationPartyForm({ ...form, insuredGender: 'female' }, 30, false, 'female'), null);
+  assert.equal(validateApplicationPartyForm(form, 30, false, undefined), null);
+  const payload = buildOrderCreatePayload({ quoteId: 'q2', disclosuresAccepted: true, healthAbnormal: false, abnormalItems: [], healthNote: '', form: { ...form, insuredGender: 'female' } });
+  assert.equal(payload.insured.gender, 'female');
+});
+
 test('监护人投保检查成年年龄，非本人投保不得重复使用同一证件', () => {
   const year = new Date(Date.now() + 8 * 3600_000).getUTCFullYear();
   const form = { ...createInitialPartyForm('家长甲'), holderIdNo: idNoForBirth(year - 17), holderPhone: '13800138000',

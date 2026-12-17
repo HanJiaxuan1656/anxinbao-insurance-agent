@@ -1,7 +1,13 @@
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import User
+from .exceptions import AmbiguousLoginAccountError
+from .schemas import LoginType
+
+# All API workers use the same short transaction lock before checking either
+# identifier namespace, including cross-field collisions.
+_REGISTRATION_LOCK_ID = 0x484D415554485245
 
 
 class UserRepository:
@@ -13,18 +19,31 @@ class UserRepository:
             select(User).where(User.id == user_id)
         )
 
-    async def find_by_account(self, account: str) -> User | None:
+    async def lock_registration(self) -> None:
+        if self.session.get_bind().dialect.name == "postgresql":
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": _REGISTRATION_LOCK_ID},
+            )
+
+    async def find_by_account(self, account: str, login_type: LoginType = "auto") -> User | None:
         normalized = account.strip()
         if not normalized:
             return None
-        return await self.session.scalar(
-            select(User).where(
-                or_(
-                    User.username == normalized,
-                    func.lower(User.email) == normalized.lower(),
-                )
-            )
-        )
+        username_match = User.username == normalized
+        email_match = func.lower(User.email) == normalized.lower()
+        if login_type == "username":
+            condition = username_match
+        elif login_type == "email":
+            condition = email_match
+        else:
+            condition = or_(username_match, email_match)
+        matches = list((await self.session.scalars(
+            select(User).where(condition).limit(2)
+        )).all())
+        if len(matches) > 1:
+            raise AmbiguousLoginAccountError
+        return matches[0] if matches else None
 
     async def exists_username_or_email(self, username: str, email: str) -> bool:
         existing = await self.session.scalar(
@@ -32,6 +51,8 @@ class UserRepository:
                 or_(
                     User.username == username,
                     func.lower(User.email) == email.lower(),
+                    func.lower(User.username) == email.lower(),
+                    func.lower(User.email) == username.lower(),
                 )
             )
         )

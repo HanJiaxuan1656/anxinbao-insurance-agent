@@ -1,9 +1,9 @@
 import { LockOutlined, MailOutlined, SmileOutlined, UserOutlined } from '@ant-design/icons';
-import { Alert, Form, Input, Modal, Segmented } from 'antd';
+import { Alert, Form, Input, Modal, Segmented, Select } from 'antd';
 import { useEffect, useState } from 'react';
 
 import { login, register } from './api';
-import type { AuthSession } from './types';
+import type { AuthSession, LoginType } from './types';
 
 const DEMO_ACCOUNT = import.meta.env.VITE_DEMO_ACCOUNT || 'test';
 const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || 'test123';
@@ -19,6 +19,7 @@ type AuthMode = 'login' | 'register';
 interface LoginFormValues {
   account: string;
   password: string;
+  loginType: LoginType;
 }
 
 interface RegisterFormValues {
@@ -66,6 +67,7 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
       const session = await login({
         account: values.account.trim(),
         password: values.password,
+        login_type: values.loginType,
       });
       loginForm.resetFields();
       onSuccess(session);
@@ -132,10 +134,17 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
         <Form<LoginFormValues>
           form={loginForm}
           layout="vertical"
-          initialValues={{ account: DEMO_ACCOUNT, password: DEMO_PASSWORD }}
+          initialValues={{ account: DEMO_ACCOUNT, password: DEMO_PASSWORD, loginType: 'auto' }}
           onFinish={(values) => void submitLogin(values)}
           requiredMark={false}
         >
+          <Form.Item label="登录方式" name="loginType">
+            <Select options={[
+              { label: '自动识别', value: 'auto' },
+              { label: '用户名', value: 'username' },
+              { label: '邮箱', value: 'email' },
+            ]} />
+          </Form.Item>
           <Form.Item
             label="用户名或邮箱"
             name="account"

@@ -130,6 +130,19 @@ def evaluate_underwriting(
     ):
         raise UnderwritingRejectedError("被保人出生日期不符合产品投保年龄范围，请核对投保条件")
 
+    id_gender = ("male" if int(data.insured.id_no[16]) % 2 else "female") if id_birth else None
+    if id_gender and data.insured.gender is not None and data.insured.gender != id_gender:
+        raise UnderwritingRejectedError("被保人填写的性别与身份证性别不一致，请核对")
+    gender = id_gender or data.insured.gender
+    quoted_gender = quote_answers.get("insured.gender")
+    if quoted_gender is not None:
+        if quoted_gender not in ("male", "female"):
+            raise InvalidOrderQuoteError("报价缺少有效的被保人性别，请重新试算")
+        if gender is None:
+            raise UnderwritingRejectedError("非 18 位居民身份证请填写被保人性别以核对报价")
+        if gender != quoted_gender:
+            raise UnderwritingRejectedError("被保人性别与试算性别不一致，请返回第 1 步重新试算保费")
+
     holder_id_masked = mask_id_no(data.holder.id_no)
     insured_id_masked = mask_id_no(data.insured.id_no)
     holder_phone_masked = mask_phone(data.holder.phone)
@@ -161,6 +174,7 @@ def evaluate_underwriting(
             "id_no_masked": insured_id_masked,
             "phone": insured_phone_masked,
             "id_age": actual_age,
+            **({"gender": gender, "gender_source": "cn_id" if id_gender else "declared"} if gender else {}),
         },
         "beneficiary": beneficiary_snapshot,
     }
@@ -185,9 +199,13 @@ def compute_policy_expiry(
 
 def build_order_fingerprint(user_id: int, data: OrderCreate) -> str:
     # 用规范化后的全部投保信息比对重试，原文仅用于本次计算，不写入订单快照。
+    application = data.model_dump(mode="json", exclude={"client_request_id"})
+    # 新增可选声明不改变未填写该字段的旧请求指纹。
+    if application["insured"]["gender"] is None:
+        application["insured"].pop("gender")
     payload = {
         "user_id": user_id,
-        **data.model_dump(mode="json", exclude={"client_request_id"}),
+        **application,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

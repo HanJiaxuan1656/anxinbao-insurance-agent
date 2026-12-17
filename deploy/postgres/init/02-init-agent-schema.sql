@@ -39,6 +39,10 @@ COMMENT ON COLUMN parent_chunks.created_at IS '创建时间';
 CREATE TABLE IF NOT EXISTS rag_ingestion_manifest (
     product_id BIGINT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
     content_hash CHAR(64) NOT NULL,
+    input_hash CHAR(64),
     parent_counts JSONB NOT NULL CHECK (jsonb_typeof(parent_counts) = 'object'),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+COMMENT ON COLUMN rag_ingestion_manifest.input_hash IS
+    '原条款、处理版本及配置的摘要；为空的旧清单需重建一次后才能在解析前跳过';

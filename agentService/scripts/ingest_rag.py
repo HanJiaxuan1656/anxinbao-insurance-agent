@@ -73,7 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--if-empty",
         action="store_true",
-        help="逐产品检查条款版本、父块和向量，跳过完整产品并修复缺失或中断的导入",
+        help="解析前逐产品检查原条款、处理配置、父块和向量；跳过完整产品并修复缺失或中断的导入",
     )
     return parser
 

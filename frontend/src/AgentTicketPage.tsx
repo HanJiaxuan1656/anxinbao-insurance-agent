@@ -59,9 +59,6 @@ import type {
 
 const { Text } = Typography;
 
-const DEFAULT_AGENT_TICKET_KEY =
-  import.meta.env.VITE_AGENT_TICKET_KEY || 'hm-insurance-agent-key-change-me';
-
 type WorkbenchTab = 'tickets' | 'claims';
 type TicketStatusFilter = AgentTicketStatus | 'all';
 type ClaimStatusFilter = ClaimStatus | 'all';
@@ -92,7 +89,7 @@ export function AgentTicketPage({
   onBackHome,
 }: AgentTicketPageProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(initialTab);
-  const [keyInput, setKeyInput] = useState(DEFAULT_AGENT_TICKET_KEY);
+  const [keyInput, setKeyInput] = useState('');
   const [agentKey, setAgentKey] = useState(() => readAgentKey());
   const [gateError, setGateError] = useState<string | null>(null);
 
@@ -715,7 +712,7 @@ export function AgentTicketPage({
                 进入工作台
               </Button>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                已预填默认演示密钥（对应根目录 .env 默认值）；若服务端自定义了 AGENT_TICKET_KEY 请手动替换。密钥仅保存在当前标签页（sessionStorage），关闭标签页即失效。
+                请填写工作人员提供的工作台密钥。密钥仅在当前标签页保留，关闭标签页后需重新输入。
               </Text>
             </div>
           </Card>

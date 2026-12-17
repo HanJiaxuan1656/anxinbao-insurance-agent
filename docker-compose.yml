@@ -7,7 +7,7 @@ x-backend-env: &backend_env
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:-hm-insurance-local-jwt-secret-change-in-prod}
   JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
   JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-10080}
-  AGENT_TICKET_KEY: ${AGENT_TICKET_KEY:-hm-insurance-agent-key-change-me}
+  AGENT_TICKET_KEY: ${AGENT_TICKET_KEY:-}
   DB_HOST: postgres
   DB_PORT: 5432
   DB_NAME: ${DB_NAME:-insurance}
@@ -131,7 +131,11 @@ services:
         condition: service_healthy
       milvus:
         condition: service_healthy
-    environment: *backend_env
+    environment:
+      <<: *backend_env
+      RAG_OPTIMIZED_DIR: /var/cache/hm-insurance/optimized
+    volumes:
+      - rag_optimized_data:/var/cache/hm-insurance/optimized
     command: ["python", "scripts/ingest_rag.py", "--if-empty"]
     restart: "no"
     networks:
@@ -202,6 +206,7 @@ volumes:
   minio_data:
   milvus_data:
   attu_data:
+  rag_optimized_data:
 
 networks:
   insurance-net:

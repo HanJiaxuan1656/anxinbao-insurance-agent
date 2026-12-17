@@ -25,17 +25,18 @@ class AuthService:
         self.repository = UserRepository(session)
 
     async def register(self, data: RegisterRequest) -> AuthTokenResponse:
-        if await self.repository.exists_username_or_email(data.username, data.email):
-            raise UserAlreadyExistsError
-
-        user = User(
-            username=data.username,
-            email=data.email,
-            password_hash=hash_password(data.password),
-            display_name=data.display_name or data.username,
-            status="active",
-        )
         try:
+            await self.repository.lock_registration()
+            if await self.repository.exists_username_or_email(data.username, data.email):
+                raise UserAlreadyExistsError
+
+            user = User(
+                username=data.username,
+                email=data.email,
+                password_hash=hash_password(data.password),
+                display_name=data.display_name or data.username,
+                status="active",
+            )
             await self.repository.create(user)
             await self.session.commit()
         except IntegrityError as exc:
@@ -48,7 +49,7 @@ class AuthService:
         return self._build_token_response(user)
 
     async def login(self, data: LoginRequest) -> AuthTokenResponse:
-        user = await self.repository.find_by_account(data.account)
+        user = await self.repository.find_by_account(data.account, data.login_type)
         if user is None or not verify_password(data.password, user.password_hash):
             raise InvalidCredentialsError
         if user.status != "active":

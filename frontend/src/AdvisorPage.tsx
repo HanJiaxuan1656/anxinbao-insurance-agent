@@ -129,6 +129,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [creatingThread, setCreatingThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null);
   const [renamingThread, setRenamingThread] = useState<ChatThread | null>(null);
@@ -156,6 +157,9 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
   const ticketsAbortRef = useRef<AbortController | null>(null);
   const plansAbortRef = useRef<AbortController | null>(null);
   const historySeqRef = useRef(0);
+  const createThreadAbortRef = useRef<AbortController | null>(null);
+  const createThreadSeqRef = useRef(0);
+  const threadSelectionSeqRef = useRef(0);
   const accessToken = session.accessToken;
   const visiblePendingInterrupt = getVisiblePendingInterrupt(pendingInterrupt, activeThreadId);
   const visibleInterrupt = visiblePendingInterrupt?.interrupt ?? null;
@@ -177,6 +181,13 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
     chatAbortRef.current = null;
   }, []);
 
+  const cancelThreadCreation = useCallback(() => {
+    createThreadSeqRef.current += 1;
+    createThreadAbortRef.current?.abort();
+    createThreadAbortRef.current = null;
+    setCreatingThread(false);
+  }, []);
+
   const handleStopGeneration = useCallback(() => {
     chatAbortRef.current?.abort('manual-stop');
     setSending(false);
@@ -185,13 +196,14 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
 
   const abortAllRequests = useCallback(() => {
     stopGeneration();
+    cancelThreadCreation();
     historyAbortRef.current?.abort();
     historyAbortRef.current = null;
     ticketsAbortRef.current?.abort();
     ticketsAbortRef.current = null;
     plansAbortRef.current?.abort();
     plansAbortRef.current = null;
-  }, [stopGeneration]);
+  }, [cancelThreadCreation, stopGeneration]);
 
   const loadInsurancePlans = useCallback(async (): Promise<boolean> => {
     plansAbortRef.current?.abort();
@@ -352,6 +364,8 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
   }, [onSessionExpired, accessToken]);
 
   const openThread = useCallback(async (threadId: string) => {
+    threadSelectionSeqRef.current += 1;
+    cancelThreadCreation();
     if (activeThreadIdRef.current === threadId && !loadingMessagesRef.current) {
       focusComposer();
       return;
@@ -368,19 +382,37 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
     setMessages([]);
     focusComposer();
     await loadMessages(threadId);
-  }, [focusComposer, loadMessages, stopGeneration]);
+  }, [cancelThreadCreation, focusComposer, loadMessages, stopGeneration]);
 
   const createThread = useCallback(async () => {
-    const thread = await createChatThread(accessToken);
-    setThreads((current) => [thread, ...current]);
-    activeThreadIdRef.current = thread.id;
-    setActiveThreadId(thread.id);
-    setMessages([]);
-    setPendingInterrupt(null);
-    return thread;
+    createThreadAbortRef.current?.abort();
+    const controller = new AbortController();
+    const requestSeq = ++createThreadSeqRef.current;
+    createThreadAbortRef.current = controller;
+    setCreatingThread(true);
+    try {
+      const thread = await createChatThread(accessToken, '保险咨询', controller.signal);
+      if (controller.signal.aborted || requestSeq !== createThreadSeqRef.current) return null;
+      setThreads((current) => [thread, ...current]);
+      setThreadTotal((current) => current + 1);
+      activeThreadIdRef.current = thread.id;
+      setActiveThreadId(thread.id);
+      setMessages([]);
+      setPendingInterrupt(null);
+      return thread;
+    } catch (reason) {
+      if (controller.signal.aborted || requestSeq !== createThreadSeqRef.current) return null;
+      throw reason;
+    } finally {
+      if (createThreadAbortRef.current === controller) {
+        createThreadAbortRef.current = null;
+        setCreatingThread(false);
+      }
+    }
   }, [accessToken]);
 
   async function startNewThread() {
+    threadSelectionSeqRef.current += 1;
     stopGeneration();
     historyAbortRef.current?.abort();
     historySeqRef.current += 1;
@@ -461,6 +493,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
 
   const loadThreadPage = useCallback(
     async (targetPage: number, ignore: () => boolean) => {
+      const selectionSeq = threadSelectionSeqRef.current;
       setLoadingThreads(true);
       setError(null);
       try {
@@ -468,17 +501,10 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
           page: targetPage,
           page_size: 20,
         });
-        if (ignore()) return;
+        if (ignore() || selectionSeq !== threadSelectionSeqRef.current) return;
         setThreadTotal(result.total);
         if (targetPage === 1 && result.items.length === 0) {
-          const thread = await createChatThread(accessToken);
-          if (ignore()) return;
-          setThreads([thread]);
-          setThreadTotal(1);
-          activeThreadIdRef.current = thread.id;
-          setActiveThreadId(thread.id);
-          setMessages([]);
-          setPendingInterrupt(null);
+          await createThread();
           return;
         }
         setThreads(result.items);
@@ -499,7 +525,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
         if (!ignore()) setLoadingThreads(false);
       }
     },
-    [accessToken, loadMessages, onSessionExpired],
+    [accessToken, createThread, loadMessages, onSessionExpired],
   );
 
   useEffect(() => {
@@ -511,6 +537,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
   }, [loadThreadPage]);
 
   function changeThreadPage(nextPage: number) {
+    threadSelectionSeqRef.current += 1;
     setThreadPage(nextPage);
     void loadThreadPage(nextPage, () => false);
   }
@@ -558,7 +585,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
       focusComposer();
     }
     const content = (overrideContent ?? input).trim();
-    if (!content || sending || loadingMessagesRef.current) return;
+    if (!content || sending || loadingThreads || createThreadAbortRef.current || loadingMessagesRef.current) return;
     historyAbortRef.current?.abort();
     historySeqRef.current += 1;
     if (overrideContent === undefined) {
@@ -571,7 +598,11 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
     chatAbortRef.current = controller;
     let threadId: string | null = activeThreadIdRef.current;
     try {
-      threadId = threadId ?? (await createThread()).id;
+      if (!threadId) {
+        const created = await createThread();
+        if (!created || controller.signal.aborted || chatAbortRef.current !== controller) return;
+        threadId = created.id;
+      }
       const existingThread = threads.find((thread) => thread.id === threadId);
       const autoTitle =
         !existingThread || existingThread.title === '保险咨询'
@@ -659,7 +690,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
       pendingInterrupt,
       activeThreadIdRef.current,
     );
-    if (!targetPending || sending || loadingMessagesRef.current) return;
+    if (!targetPending || sending || createThreadAbortRef.current || loadingMessagesRef.current) return;
     historyAbortRef.current?.abort();
     historySeqRef.current += 1;
     const threadId = targetPending.threadId;
@@ -935,7 +966,7 @@ export function AdvisorPage({ initialInput, onPrefillConsumed, session, onBack, 
               <Button
                 type="primary"
                 icon={<SendOutlined />}
-                disabled={loadingMessages}
+                disabled={loadingThreads || creatingThread || loadingMessages}
                 onClick={() => void sendMessage()}
               >
                 发送

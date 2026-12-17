@@ -66,6 +66,9 @@ class AsyncAuthSessionFacade:
         self.in_transaction = True
         self.session.add(value)
 
+    def get_bind(self):
+        return self.session.get_bind()
+
     async def execute(self, statement):
         self.in_transaction = True
         return self.session.execute(statement)
@@ -236,6 +239,78 @@ class AuthModuleTests(unittest.TestCase):
             },
         )
         self.assertEqual(blank_reg.status_code, 422)
+
+    def test_registration_rejects_username_email_cross_collisions(self) -> None:
+        self.db_session.add(User(
+            username="reserved@example.com", email="owner@example.com",
+            password_hash=hash_password("owner-password"), status="active",
+        ))
+        self.db_session.commit()
+        for username, email in (
+            ("other_user", "RESERVED@example.com"),
+            ("OWNER@EXAMPLE.COM", "unrelated@example.com"),
+        ):
+            with self.subTest(username=username, email=email):
+                response = self.client.post(
+                    "/api/v1/auth/register",
+                    json={"username": username, "email": email, "password": "new-password"},
+                )
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["code"], "USER_ALREADY_EXISTS")
+
+    def test_legacy_ambiguous_login_requires_explicit_identifier_type(self) -> None:
+        # Simulate existing accounts without rewriting either owner's identifier.
+        shared_hash = hash_password("shared-password")
+        username_owner = User(
+            username="alice@example.com", email="first@example.com",
+            password_hash=shared_hash, status="active",
+        )
+        email_owner = User(
+            username="alice", email="alice@example.com",
+            password_hash=shared_hash, status="active",
+        )
+        self.db_session.add_all([username_owner, email_owner])
+        self.db_session.commit()
+        automatic = self.client.post(
+            "/api/v1/auth/login",
+            json={"account": "alice@example.com", "password": "shared-password"},
+        )
+        self.assertEqual(automatic.status_code, 409)
+        self.assertEqual(automatic.json()["code"], "AMBIGUOUS_LOGIN_ACCOUNT")
+        for login_type, expected_id in (("username", username_owner.id), ("email", email_owner.id)):
+            with self.subTest(login_type=login_type):
+                response = self.client.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "account": "alice@example.com", "password": "shared-password",
+                        "login_type": login_type,
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["user"]["id"], expected_id)
+
+    def test_matching_username_and_email_for_same_user_is_not_ambiguous(self) -> None:
+        registered = self.client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "same@example.com", "email": "same@example.com",
+                "password": "same-password",
+            },
+        )
+        self.assertEqual(registered.status_code, 200)
+        response = self.client.post(
+            "/api/v1/auth/login",
+            json={"account": "same@example.com", "password": "same-password"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["user"]["id"], registered.json()["user"]["id"])
+
+    def test_login_rejects_unknown_identifier_type(self) -> None:
+        response = self.client.post(
+            "/api/v1/auth/login",
+            json={"account": "alice", "password": "password", "login_type": "guess"},
+        )
+        self.assertEqual(response.status_code, 422)
 
     def test_login_validation_errors_and_placeholder_hash_rejection(self) -> None:
         # 模拟 SQL 种子用户里的占位符哈希，应安全拒绝而不是抛异常
