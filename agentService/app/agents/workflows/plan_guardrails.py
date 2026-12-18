@@ -1,7 +1,7 @@
 """检测推荐回复中缺失的草稿和误导性的投保、支付表述。"""
 
 import re
-from typing import Any
+from collections.abc import Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
@@ -41,9 +41,16 @@ def latest_attempt_reply(messages: list[BaseMessage]) -> AIMessage | None:
     return None
 
 
-def claims_unissued_plan_draft(state: InsuranceAgentState) -> bool:
+def claims_unissued_plan_draft(
+    state_or_messages: InsuranceAgentState | Sequence[BaseMessage],
+) -> bool:
     """检查最后一次回复是否声称已生成草稿或提示在卡片上确认。"""
-    reply = latest_attempt_reply(state.get("messages", []))
+    messages = (
+        list(state_or_messages)
+        if isinstance(state_or_messages, Sequence)
+        else state_or_messages.get("messages", [])
+    )
+    reply = latest_attempt_reply(messages)
     return reply is not None and draft_claim_prefix(reply.text) is not None
 
 
@@ -104,18 +111,33 @@ def _misleading_plan_action(text: str) -> bool:
     return False
 
 
-def plan_message_update(messages: list[BaseMessage]) -> dict[str, Any]:
-    """只修正本轮草稿说明，保留正常的条款回答和引用，不改旧消息。"""
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            break
-        if isinstance(message, AIMessage) and not message.tool_calls and message.text:
-            if not _misleading_plan_action(message.text):
-                return {}
-            corrected = AIMessage(
-                id=message.id,
-                content="请核对方案卡片里的产品和预算。点击「确认保存方案」只会保存这份推荐方案，不会投保、扣款或出单。",
-            )
-            return {"messages": [corrected]}
-    prompt = AIMessage(content="请核对草稿，点击「确认保存方案」仅保存方案，不会投保或扣款。")
-    return {"messages": [prompt]}
+def replace_latest_reply(
+    messages: list[BaseMessage], content: str
+) -> list[BaseMessage]:
+    """在消息写入检查点前替换本轮最新文本回复，避免持久化后再按同 id 覆写。"""
+    reply = latest_attempt_reply(messages)
+    replacement = AIMessage(content=content)
+    if reply is None:
+        return [*messages, replacement]
+    return [replacement if msg is reply else msg for msg in messages]
+
+
+def sanitize_plan_messages(
+    messages: list[BaseMessage], *, prefix: str = ""
+) -> list[BaseMessage]:
+    """写入检查点前规范化推荐方案回复：合入保留前缀并拦截误导性交易表述。"""
+    reply = latest_attempt_reply(messages)
+    if reply is not None and _misleading_plan_action(reply.text):
+        return replace_latest_reply(
+            messages,
+            "请核对方案卡片里的产品和预算。点击「确认保存方案」只会保存这份推荐方案，不会投保、扣款或出单。",
+        )
+    if reply is None:
+        text = "请核对草稿，点击「确认保存方案」仅保存方案，不会投保或扣款。"
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return [*messages, AIMessage(content=text)]
+    if prefix and not reply.text.startswith(prefix):
+        combined = f"{prefix}\n\n{reply.text}" if reply.text else prefix
+        return replace_latest_reply(messages, combined)
+    return messages

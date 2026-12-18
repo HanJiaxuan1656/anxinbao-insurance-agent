@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -8,19 +9,19 @@ import re
 import time
 import unicodedata
 from typing import Annotated, Any, Literal
+from weakref import WeakKeyDictionary
 from langgraph.config import get_config, get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
 from fastapi.encoders import jsonable_encoder
 
 from app.infra.database import AsyncSessionFactory
-from app.modules.product.models import Product
 from app.modules.product.service import ProductService
+from app.usecases.recommendation import CandidateRecommendationService
 from langchain.tools import ToolRuntime, tool
 from pydantic import Field, ValidationError
 from app.agents.schemas import InsuranceAgentContext
 from app.modules.claim.schemas import ClaimCreate
-from app.modules.claim.service import ClaimService
 from app.modules.human_ticket.schemas import HandoffTicketDraft
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanNotDeletableError, InsurancePlanNotFoundError, InvalidPlanProductsError,
@@ -30,8 +31,11 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanCreate,
     InsurancePlanRead,
 )
-from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.policy.service import PolicyService
+from app.usecases.factories import (
+    build_claim_service,
+    build_insurance_plan_service,
+    build_policy_service,
+)
 from app.modules.pricing.exceptions import (
     InvalidPricingParamsError,
     ProductNotQuotableError,
@@ -66,6 +70,16 @@ class _ProductNameEntry:
 
 
 _product_name_cache: tuple[float, tuple[_ProductNameEntry, ...]] | None = None
+_product_name_cache_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _get_product_cache_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _product_name_cache_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _product_name_cache_locks[loop] = lock
+    return lock
 
 
 def clear_product_name_cache() -> None:
@@ -75,7 +89,7 @@ def clear_product_name_cache() -> None:
 
 
 async def _load_active_products_for_resolution() -> list[Any]:
-    """读取在售产品用于名称解析；未替换依赖时复用短 TTL 内存缓存。"""
+    """读取在售产品用于名称解析；未替换依赖时复用短 TTL 并发安全内存缓存。"""
     global _product_name_cache
     use_cache = (
         AsyncSessionFactory is _DEFAULT_SESSION_FACTORY
@@ -87,25 +101,35 @@ async def _load_active_products_for_resolution() -> list[Any]:
         if now - cached_at < _PRODUCT_NAME_CACHE_TTL_SECONDS:
             return list(cached_entries)
 
-    async with AsyncSessionFactory() as session:
-        products = await ProductService(session).list_products()
-
     if not use_cache:
+        async with AsyncSessionFactory() as session:
+            products = await ProductService(session).list_products()
         return list(products)
 
-    entries = tuple(
-        _ProductNameEntry(
-            id=int(product.id),
-            name=str(product.name),
-            clause_name=str(product.clause_name),
-            insurer=str(product.insurer),
-            category=str(product.category),
-            status=str(product.status),
+    # 使用单飞异步锁防缓存击穿，过期瞬间只允许一个协程回源查库。
+    async with _get_product_cache_lock():
+        now = time.monotonic()
+        if _product_name_cache is not None:
+            cached_at, cached_entries = _product_name_cache
+            if now - cached_at < _PRODUCT_NAME_CACHE_TTL_SECONDS:
+                return list(cached_entries)
+
+        async with AsyncSessionFactory() as session:
+            products = await ProductService(session).list_products()
+
+        entries = tuple(
+            _ProductNameEntry(
+                id=int(product.id),
+                name=str(product.name),
+                clause_name=str(product.clause_name),
+                insurer=str(product.insurer),
+                category=str(product.category),
+                status=str(product.status),
+            )
+            for product in products
         )
-        for product in products
-    )
-    _product_name_cache = (now, entries)
-    return list(entries)
+        _product_name_cache = (time.monotonic(), entries)
+        return list(entries)
 
 
 def normalize_product_name(value: str) -> str:
@@ -171,16 +195,15 @@ async def query_candidate_products(
     """
 
     async with AsyncSessionFactory() as session:
-        # 1.初始化Service
-        service = ProductService(session)
-        # 2.调用Service，得到候选产品
+        service = CandidateRecommendationService(session)
         products = await service.list_candidates(
             categories,
             premium_min,
             limit_per_category,
-            insured_age=insured_age, gender=gender, social_security=social_security,
+            insured_age=insured_age,
+            gender=gender,
+            social_security=social_security,
         )
-        # 3.仅返回给 AI 用于推理，不再向前端推送候选产品卡片
         return jsonable_encoder(products)
 
 
@@ -299,8 +322,11 @@ async def save_insurance_plan(
     # 产品合法性由父图确认节点在展示确认卡前和落库时统一校验；此处生成新草稿并清空旧草稿标识。
     return Command(
         update={
-            "pending_plan": plan.model_dump(mode="json"),
-            "pending_draft_id": None,
+            "pending_draft": {
+                "kind": "plan",
+                "payload": plan.model_dump(mode="json"),
+                "draft_id": None,
+            },
             "messages": [
                 ToolMessage(
                     content="已生成待核对的方案草稿。按钮为“确认保存方案”，仅保存未投保方案，不下单、不扣款。",
@@ -324,8 +350,11 @@ async def save_handoff_draft(
     """
     return Command(
         update={
-            "pending_handoff": ticket.model_dump(mode="json"),
-            "pending_handoff_draft_id": None,
+            "pending_draft": {
+                "kind": "handoff",
+                "payload": ticket.model_dump(mode="json"),
+                "draft_id": None,
+            },
             "messages": [
                 ToolMessage(
                     content="人工服务工单草稿已生成，等待用户确认提交。",
@@ -342,7 +371,7 @@ async def list_my_policies(
 ) -> list[dict[str, Any]]:
     """查询当前用户名下全部保单，用于理赔资格核验、保单关联与条款产品匹配。"""
     async with AsyncSessionFactory() as session:
-        service = PolicyService(session)
+        service = build_policy_service(session)
         policies = await service.list_policies(user_id=runtime.context.user_id)
 
     return jsonable_encoder(
@@ -373,7 +402,7 @@ async def list_my_claims(
 ) -> list[dict[str, Any]]:
     """查询当前用户历史及进行中的理赔案件记录与审核备注。"""
     async with AsyncSessionFactory() as session:
-        service = ClaimService(session)
+        service = build_claim_service(session)
         claims = await service.list_claims(user_id=runtime.context.user_id)
 
     return jsonable_encoder(claims)
@@ -392,8 +421,11 @@ async def save_claim_draft(
     """
     return Command(
         update={
-            "pending_claim": claim.model_dump(mode="json"),
-            "pending_claim_draft_id": None,
+            "pending_draft": {
+                "kind": "claim",
+                "payload": claim.model_dump(mode="json"),
+                "draft_id": None,
+            },
             "messages": [
                 ToolMessage(
                     content="理赔申请草稿已生成，等待用户确认提交。",
@@ -413,7 +445,7 @@ async def find_insurance_plan(
     """
 
     async with AsyncSessionFactory() as session:
-        service = InsurancePlanService(session)
+        service = build_insurance_plan_service(session)
         plans: list[InsurancePlanRead] = await service.find_plan(
             user_id=runtime.context.user_id
         )
@@ -432,7 +464,7 @@ async def find_personal_profile(
     只读取已保存的方案画像，不从聊天记录推断，也不查询其他用户。
     """
     async with AsyncSessionFactory() as session:
-        service = InsurancePlanService(session)
+        service = build_insurance_plan_service(session)
         result = await service.find_personal_profile(
             user_id=runtime.context.user_id
         )
@@ -449,7 +481,7 @@ async def _prepare_plan_change(
     change = None
     try:
         async with AsyncSessionFactory() as session:
-            change = await InsurancePlanService(session).prepare_change(
+            change = await build_insurance_plan_service(session).prepare_change(
                 runtime.context.user_id, request, replacement
             )
         text = "变更草稿已生成，等待用户确认，尚未修改或删除任何方案。"
@@ -457,10 +489,16 @@ async def _prepare_plan_change(
         text = "没有可操作的未投保方案，请核对方案编号和投保状态。"
     except InvalidPlanProductsError as exc:
         text = f"新方案未通过校验，原方案保留。{exc}"
-    return Command(update={
-        "pending_plan": change.model_dump(mode="json") if change else None,
-        "messages": [ToolMessage(content=text, tool_call_id=runtime.tool_call_id)],
-    })
+    return Command(
+        update={
+            "pending_draft": (
+                {"kind": "plan_change", "payload": change.model_dump(mode="json"), "draft_id": None}
+                if change
+                else None
+            ),
+            "messages": [ToolMessage(content=text, tool_call_id=runtime.tool_call_id)],
+        }
+    )
 
 
 @tool

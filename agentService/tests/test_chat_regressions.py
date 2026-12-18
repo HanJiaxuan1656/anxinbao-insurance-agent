@@ -860,7 +860,7 @@ class MultiProductClauseCitationTests(unittest.TestCase):
         sub = create_agent(
             model=_MultiClauseFakeChatModel(turns),
             tools=[query_product_clause],
-            checkpointer=True,
+            checkpointer=False,
             context_schema=InsuranceAgentContext,
         )
         builder = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
@@ -1005,7 +1005,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             model=model_cls(turns),
             tools=[query_candidate_products, query_product_clause, save_insurance_plan, delete_insurance_plan],
             middleware=[load_profile_on_first_turn],
-            checkpointer=True,
+            checkpointer=False,
             context_schema=InsuranceAgentContext,
         )
         fake_router = SimpleNamespace(
@@ -1089,11 +1089,11 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         thread = str(self.thread_id)
         with (
             patch("app.agents.tools.AsyncSessionFactory"),
-            patch("app.agents.tools.InsurancePlanService", return_value=service),
+            patch("app.agents.tools.build_insurance_plan_service", return_value=service),
             patch("app.agents.middleware.AsyncSessionFactory"),
             patch("app.agents.middleware.InsurancePlanService", return_value=service),
             patch.object(plan_workflow, "AsyncSessionFactory"),
-            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
         ):
             res = client.post("/api/v1/chat", json={"thread_id": thread, "message": "请删除全部未投保方案"})
             self.assertIn("event: done", res.text)
@@ -1130,11 +1130,11 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
 
         with (
             patch("app.agents.tools.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.tools.ProductService", return_value=product_service),
+            patch("app.agents.tools.CandidateRecommendationService", return_value=product_service),
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
             patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
         ):
             rec_res = self.client.post(
                 "/api/v1/chat",
@@ -1260,7 +1260,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
             patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
         ):
             rec_res = client.post(
                 "/api/v1/chat",
@@ -1348,7 +1348,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch("app.agents.middleware.AsyncSessionFactory"),
             patch("app.agents.middleware.InsurancePlanService", return_value=service),
             patch.object(plan_workflow, "AsyncSessionFactory"),
-            patch.object(plan_workflow, "InsurancePlanService", return_value=service),
+            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
         ):
             response = client.post("/api/v1/chat", json={**thread, "message": "请生成方案"})
             if reject:
@@ -1384,7 +1384,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
                 self.assertIn("未保存", history.messages[-1].content)
                 state = asyncio.run(self.agent.aget_state({"configurable": {"thread_id": str(self.thread_id)}}))
                 self.assertFalse(state.next)
-                for field in ("pending_plan", "pending_draft_id", "retry_after_reject", "retry_unissued_plan_count"):
+                for field in ("pending_draft", "retry_state"):
                     self.assertIsNone(state.values[field])
 
     def test_failed_draft_omits_intro_before_a_false_claim(self):
@@ -1412,7 +1412,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         self.assertNotIn("卡片确认", history.messages[-1].content)
         with (
             patch.object(plan_workflow, "AsyncSessionFactory"),
-            patch.object(plan_workflow.InsurancePlanService, "validate_plan_products", side_effect=lambda data: data),
+            patch("app.modules.insurance_plan.service.InsurancePlanService.validate_plan_products", side_effect=lambda data: data),
         ):
             follow_up = self.retry_client.post(
                 "/api/v1/chat", json={"thread_id": str(self.thread_id), "message": "再试一次"},
@@ -1493,7 +1493,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
             patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
             patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "InsurancePlanService", return_value=plan_service),
+            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
         ):
             rec_res = client.post(
                 "/api/v1/chat",

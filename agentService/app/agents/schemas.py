@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, NotRequired
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
+
 
 @dataclass(frozen=True)
 class InsuranceAgentContext:
@@ -11,7 +12,6 @@ class InsuranceAgentContext:
 
     user_id: int
     thread_id: UUID | None = None
-
 
 
 # 路由意图常量
@@ -35,6 +35,30 @@ class RouteResult(BaseModel):
 AdditionalInfo = dict[str, Any]
 
 
+DraftKind = Literal["plan", "plan_change", "claim", "handoff"]
+
+
+class PendingDraft(TypedDict, total=False):
+    """父图统一挂起草稿槽位，替代各业务分散的 pending_* 冗余字段。"""
+
+    kind: DraftKind
+    payload: dict[str, Any]
+    draft_id: str | None
+
+
+RetryKind = Literal["plan_rework", "plan_unissued", "claim", "handoff"]
+
+
+class RetryState(TypedDict, total=False):
+    """父图统一内部重试状态，纠偏提示不再污染持久化对话 messages。"""
+
+    kind: RetryKind
+    count: int
+    hint: str | None
+    failed_reply: str | None
+    reply_prefix: str | None
+
+
 def merge_additional_info(
     left: dict[str, AdditionalInfo] | None,
     right: dict[str, AdditionalInfo] | None,
@@ -46,34 +70,14 @@ def merge_additional_info(
 
 
 class InsuranceAgentState(MessagesState):
-    """保险顾问主Graph状态"""
+    """保险顾问主 Graph 精简状态。"""
 
     previous_workflow: Intent
     active_workflow: Intent
-    # 子图 ChitchatState 会写入该字段；父图也声明，
-    # 保证子图输出能正确合并回父图 state。
     chitchat_count: NotRequired[int]
-    # 各 AI 消息的引用来源，key 为 AIMessage.id；
-    # custom 事件不自动进 State，由 ChatService 流结束后写入。
-    additional_info: NotRequired[Annotated[
-        dict[str, AdditionalInfo], merge_additional_info
-    ]]
-    # 方案草稿：推荐子图生成、校验节点核对后由父图确认节点消费。
-    # 中断从工具内移到父图节点后，避免 resume 重跑整个 ReAct 循环。
-    pending_plan: NotRequired[dict[str, Any] | None]
-    # 与当前待确认草稿绑定的唯一标识，用于校验决策归属，防止跨会话或重复提交。
-    pending_draft_id: NotRequired[str | None]
-    # 当前用户 id 属于调用级元数据，由 Runtime Context 提供，不进 State。
-    # 拒绝后重做与产品核验失败共用计数。None 表示普通推荐，0 表示刚进入重做。
-    # 进入重做后不再使用普通推荐的漏调工具次数。
-    retry_after_reject: NotRequired[int | None]
-    # 普通推荐轮次里模型声称已出方案草稿/卡片却未调用 save_insurance_plan 时的补调计数。
-    retry_unissued_plan_count: NotRequired[int | None]
-    # 转人工工单草稿：由转人工子图收集、父图校验签发 draft_id 后交由确认节点消费。
-    pending_handoff: NotRequired[dict[str, Any] | None]
-    pending_handoff_draft_id: NotRequired[str | None]
-    retry_handoff_count: NotRequired[int | None]
-    # 理赔申请草稿：由理赔子图收集、父图校验保单并签发 draft_id 后交由确认节点消费。
-    pending_claim: NotRequired[dict[str, Any] | None]
-    pending_claim_draft_id: NotRequired[str | None]
-    retry_claim_count: NotRequired[int | None]
+    personal_profile_checked: NotRequired[bool]
+    additional_info: NotRequired[
+        Annotated[dict[str, AdditionalInfo], merge_additional_info]
+    ]
+    pending_draft: NotRequired[PendingDraft | None]
+    retry_state: NotRequired[RetryState | None]

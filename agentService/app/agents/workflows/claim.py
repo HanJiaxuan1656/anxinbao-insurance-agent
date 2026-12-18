@@ -14,7 +14,9 @@ from pydantic import ValidationError
 from app.agents.claim_agent import init_claim_agent
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows.common import (
-    internal_instruction_message,
+    clear_draft_and_retry_state,
+    get_pending_draft,
+    get_retry_count,
     parse_draft_uuid,
     resolve_thread_uuid,
 )
@@ -22,22 +24,18 @@ from app.infra.database import AsyncSessionFactory
 from app.modules.claim import (
     ClaimConflictError,
     ClaimCreate,
-    ClaimService,
     PolicyNotClaimableError,
     format_claim_validation_error,
     merge_claim_payload,
 )
 from app.modules.policy.service import PolicyNotFoundError
+from app.usecases.factories import build_claim_service
 
 MAX_CLAIM_RETRIES = 2
 
 
-def _clear_claim_draft() -> dict[str, None]:
-    return {"pending_claim": None, "pending_claim_draft_id": None}
-
-
 def clear_claim_state() -> dict[str, None]:
-    return {**_clear_claim_draft(), "retry_claim_count": None}
+    return clear_draft_and_retry_state()
 
 
 async def validate_claim_node(
@@ -45,9 +43,10 @@ async def validate_claim_node(
     runtime: Runtime[InsuranceAgentContext],
 ) -> Command[Literal["confirm_claim", "claim", "__end__"]]:
     """在展示理赔确认卡前核验保单归属、保障状态与字段合法性，并签发草稿标识。"""
-    pending_claim = state.get("pending_claim")
+    draft = get_pending_draft(state, "claim")
+    pending_claim = draft.get("payload") if draft else None
     if not pending_claim:
-        return Command(update=_clear_claim_draft(), goto=END)
+        return Command(update={"pending_draft": None}, goto=END)
 
     user_id = runtime.context.user_id
     detail: str | None = None
@@ -55,7 +54,7 @@ async def validate_claim_node(
     try:
         claim_data = ClaimCreate.model_validate(pending_claim)
         async with AsyncSessionFactory() as session:
-            validated_draft = await ClaimService(session).validate_claim_draft(
+            validated_draft = await build_claim_service(session).validate_claim_draft(
                 user_id=user_id,
                 data=claim_data,
             )
@@ -66,19 +65,20 @@ async def validate_claim_node(
 
     if detail is not None or validated_draft is None:
         cleared = clear_claim_state()
-        count = state.get("retry_claim_count", 0) or 0
+        count = get_retry_count(state, "claim")
         if count < MAX_CLAIM_RETRIES:
             return Command(
                 update={
-                    **cleared,
-                    "retry_claim_count": count + 1,
-                    "messages": [
-                        internal_instruction_message(
+                    "pending_draft": None,
+                    "retry_state": {
+                        "kind": "claim",
+                        "count": count + 1,
+                        "hint": (
                             f"刚才生成的理赔申请草稿校验未通过（{detail}）。"
                             "请先调用 list_my_policies 核对用户的保单列表与保障起止时间，"
                             "温和引导用户确认有效保单并补充清晰的出险说明，不要编造保单或内部报错。"
-                        )
-                    ],
+                        ),
+                    },
                 },
                 goto="claim",
             )
@@ -96,9 +96,12 @@ async def validate_claim_node(
 
     return Command(
         update={
-            "pending_claim": validated_draft.model_dump(mode="json"),
-            "pending_claim_draft_id": str(uuid4()),
-            "retry_claim_count": None,
+            "pending_draft": {
+                "kind": "claim",
+                "payload": validated_draft.model_dump(mode="json"),
+                "draft_id": str(uuid4()),
+            },
+            "retry_state": None,
         },
         goto="confirm_claim",
     )
@@ -110,8 +113,9 @@ async def confirm_claim_node(
     config: RunnableConfig | None = None,
 ) -> dict[str, Any] | Command:
     """展示理赔确认卡片并支持卡片内编辑后幂等落库。"""
-    pending_claim = state.get("pending_claim")
-    draft_id = state.get("pending_claim_draft_id")
+    draft = get_pending_draft(state, "claim")
+    pending_claim = draft.get("payload") if draft else None
+    draft_id = draft.get("draft_id") if draft else None
     user_id = runtime.context.user_id
     if not pending_claim:
         return {"messages": [AIMessage("没有待确认的理赔申请。")]}
@@ -151,17 +155,18 @@ async def confirm_claim_node(
         )
     except ValidationError as error:
         detail = format_claim_validation_error(error)
-        count = state.get("retry_claim_count", 0) or 0
+        count = get_retry_count(state, "claim")
         if count < MAX_CLAIM_RETRIES:
             return Command(
                 update={
-                    **cleared,
-                    "retry_claim_count": count + 1,
-                    "messages": [
-                        internal_instruction_message(
+                    "pending_draft": None,
+                    "retry_state": {
+                        "kind": "claim",
+                        "count": count + 1,
+                        "hint": (
                             f"提交的理赔信息未通过校验（{detail}）。请提示用户补充或修正后重新调用 save_claim_draft。"
-                        )
-                    ],
+                        ),
+                    },
                 },
                 goto="claim",
             )
@@ -185,7 +190,7 @@ async def confirm_claim_node(
 
     try:
         async with AsyncSessionFactory() as session:
-            created = await ClaimService(session).create_or_get_claim_from_draft(
+            created = await build_claim_service(session).create_or_get_claim_from_draft(
                 user_id=user_id,
                 thread_id=resolved_thread_id,
                 draft_id=draft_uuid,
@@ -199,18 +204,19 @@ async def confirm_claim_node(
             ],
         }
     except (PolicyNotFoundError, PolicyNotClaimableError) as error:
-        count = state.get("retry_claim_count", 0) or 0
+        count = get_retry_count(state, "claim")
         if count < MAX_CLAIM_RETRIES:
             return Command(
                 update={
-                    **cleared,
-                    "retry_claim_count": count + 1,
-                    "messages": [
-                        internal_instruction_message(
+                    "pending_draft": None,
+                    "retry_state": {
+                        "kind": "claim",
+                        "count": count + 1,
+                        "hint": (
                             f"提交理赔时保单核验未通过（{error.message}）。"
                             "请调用 list_my_policies 确认保障期间，并引导用户核对保单与出险时间。"
-                        )
-                    ],
+                        ),
+                    },
                 },
                 goto="claim",
             )
@@ -237,7 +243,7 @@ async def confirm_claim_node(
 
 def route_after_claim(state: InsuranceAgentState) -> str:
     """理赔子图跑完后的去向：有草稿去校验确认，否则结束本轮。"""
-    if state.get("pending_claim"):
+    if get_pending_draft(state, "claim"):
         return "validate_claim"
     return END
 

@@ -10,9 +10,7 @@ from langgraph.types import Command
 
 from app.agents.intent_router import IntentRouter
 from app.agents.schemas import InsuranceAgentState, Intent
-from app.agents.workflows.claim import clear_claim_state
-from app.agents.workflows.handoff import clear_handoff_state
-from app.agents.workflows.plan import clear_plan_state
+from app.agents.workflows.common import clear_draft_and_retry_state
 
 # 只处理一句话中明确要求执行交易的指令。带条件、咨询或否定的表达交给原工作流。
 _DIRECT_PURCHASE = re.compile(
@@ -50,9 +48,7 @@ async def route_node(
     previous = state.get("active_workflow", "")
     reset = {
         "previous_workflow": previous,
-        **clear_plan_state(),
-        **clear_claim_state(),
-        **clear_handoff_state(),
+        **clear_draft_and_retry_state(),
     }
     messages = state["messages"]
     current = messages[-1]

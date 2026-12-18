@@ -14,7 +14,9 @@ from pydantic import ValidationError
 from app.agents.human_handoff import init_human_handoff_agent
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows.common import (
-    internal_instruction_message,
+    clear_draft_and_retry_state,
+    get_pending_draft,
+    get_retry_count,
     parse_draft_uuid,
     resolve_thread_uuid,
 )
@@ -30,40 +32,38 @@ from app.modules.human_ticket.service import HumanTicketConflictError
 MAX_HANDOFF_RETRIES = 2
 
 
-def _clear_handoff_draft() -> dict[str, None]:
-    return {"pending_handoff": None, "pending_handoff_draft_id": None}
-
-
 def clear_handoff_state() -> dict[str, None]:
-    return {**_clear_handoff_draft(), "retry_handoff_count": None}
+    return clear_draft_and_retry_state()
 
 
 async def validate_handoff_node(
     state: InsuranceAgentState,
 ) -> Command[Literal["confirm_handoff", "human_handoff", "__end__"]]:
     """在展示人工工单确认卡前校验必填信息，避免不完整草稿进入确认。"""
-    pending_handoff = state.get("pending_handoff")
+    draft = get_pending_draft(state, "handoff")
+    pending_handoff = draft.get("payload") if draft else None
     if not pending_handoff:
-        return Command(update=_clear_handoff_draft(), goto=END)
+        return Command(update={"pending_draft": None}, goto=END)
 
     try:
         validated = HandoffTicketCreate.model_validate(pending_handoff)
     except ValidationError as error:
         cleared = clear_handoff_state()
         detail = format_handoff_validation_error(error)
-        count = state.get("retry_handoff_count", 0) or 0
+        count = get_retry_count(state, "handoff")
         if count < MAX_HANDOFF_RETRIES:
             return Command(
                 update={
-                    **cleared,
-                    "retry_handoff_count": count + 1,
-                    "messages": [
-                        internal_instruction_message(
+                    "pending_draft": None,
+                    "retry_state": {
+                        "kind": "handoff",
+                        "count": count + 1,
+                        "hint": (
                             f"刚才生成的工单草稿未通过校验（{detail}）。"
                             "请温和向用户追问或核实缺失/格式不符的姓名、联系电话或问题描述，"
                             "不要编造任何信息，也不要直接复述内部报错原文。"
-                        )
-                    ],
+                        ),
+                    },
                 },
                 goto="human_handoff",
             )
@@ -81,9 +81,12 @@ async def validate_handoff_node(
 
     return Command(
         update={
-            "pending_handoff": validated.model_dump(mode="json"),
-            "pending_handoff_draft_id": str(uuid4()),
-            "retry_handoff_count": None,
+            "pending_draft": {
+                "kind": "handoff",
+                "payload": validated.model_dump(mode="json"),
+                "draft_id": str(uuid4()),
+            },
+            "retry_state": None,
         },
         goto="confirm_handoff",
     )
@@ -95,8 +98,9 @@ async def confirm_handoff_node(
     config: RunnableConfig | None = None,
 ) -> dict[str, Any] | Command:
     """展示人工工单确认卡片并支持内联编辑后幂等落库。"""
-    pending_handoff = state.get("pending_handoff")
-    draft_id = state.get("pending_handoff_draft_id")
+    draft = get_pending_draft(state, "handoff")
+    pending_handoff = draft.get("payload") if draft else None
+    draft_id = draft.get("draft_id") if draft else None
     user_id = runtime.context.user_id
     if not pending_handoff:
         return {"messages": [AIMessage("没有待确认的人工服务工单。")]}
@@ -137,17 +141,18 @@ async def confirm_handoff_node(
         )
     except ValidationError as error:
         detail = format_handoff_validation_error(error)
-        count = state.get("retry_handoff_count", 0) or 0
+        count = get_retry_count(state, "handoff")
         if count < MAX_HANDOFF_RETRIES:
             return Command(
                 update={
-                    **cleared,
-                    "retry_handoff_count": count + 1,
-                    "messages": [
-                        internal_instruction_message(
+                    "pending_draft": None,
+                    "retry_state": {
+                        "kind": "handoff",
+                        "count": count + 1,
+                        "hint": (
                             f"提交的工单信息未通过校验（{detail}）。请提示用户补充或修正后重新调用 save_handoff_draft。"
-                        )
-                    ],
+                        ),
+                    },
                 },
                 goto="human_handoff",
             )
@@ -206,7 +211,7 @@ async def confirm_handoff_node(
 
 def route_after_handoff(state: InsuranceAgentState) -> str:
     """转人工子图跑完后的去向：有草稿去校验确认，否则结束本轮等待用户回复。"""
-    if state.get("pending_handoff"):
+    if get_pending_draft(state, "handoff"):
         return "validate_handoff"
     return END
 

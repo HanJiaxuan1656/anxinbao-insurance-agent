@@ -1,16 +1,15 @@
 from contextlib import AsyncExitStack
-from typing import NotRequired
+from typing import Annotated, NotRequired, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
-    BaseMessage,
-    HumanMessage,
+    AnyMessage,
     SystemMessage,
 )
-from langgraph.graph import StateGraph
+from langgraph.graph import StateGraph, add_messages
+from app.agents.workflows.common import build_dialogue_context
 from app.core.llm import build_chat_model, register_client_cleanup
-from app.agents.schemas import InsuranceAgentState
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -29,9 +28,11 @@ SYSTEM_MESSAGE = """
 
 
 
-class ChitchatState(InsuranceAgentState):
-    """闲聊子Agent状态"""
+class ChitchatState(TypedDict):
+    """闲聊子Agent窄状态：仅声明闲聊分支所需字段。"""
 
+    messages: Annotated[list[AnyMessage], add_messages]
+    previous_workflow: NotRequired[str]
     chitchat_count: NotRequired[int]
 
 
@@ -62,7 +63,9 @@ class ChitchatAgent:
 
         # 过滤工具调用链与空消息，避免未绑定 tools 的闲聊模型收到 tool_calls/ToolMessage 报错；
         # 用 astream 而非 ainvoke：astream 才能产出 chunk 供前端流式接收。
-        dialogue_messages = _plain_dialogue_messages(state["messages"])
+        dialogue_messages = build_dialogue_context(
+            state["messages"], strip_refs=True
+        )
         merged: AIMessageChunk | None = None
         async for chunk in self.model.astream(
             [SystemMessage(content=SYSTEM_MESSAGE), *dialogue_messages]
@@ -80,28 +83,18 @@ class ChitchatAgent:
             "chitchat_count": count + 1,
         }
 
-    def build(self):  #闲聊子Agent
+    def build(self, *, checkpointer: bool | object = False):  # 闲聊子Agent
         builder = StateGraph(ChitchatState)
         builder.add_node("handle_chitchat", self.handle_chitchat)
         builder.set_entry_point("handle_chitchat") # start->handle_chitchat
         builder.set_finish_point("handle_chitchat") # handle_chitchat->end
 
-        # 使用父Graph提供的Checkpointer，保存子图私有状态
-        return builder.compile(checkpointer=True)
+        return builder.compile(checkpointer=checkpointer)
 
 
-def _plain_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """仅保留纯文本对话消息，过滤推荐分支残留的工具调用与内部纠偏指令。"""
-    return [
-        message
-        for message in messages
-        if (
-            isinstance(message, HumanMessage)
-            and not message.additional_kwargs.get("internal_instruction")
-        )
-        or (isinstance(message, AIMessage) and not message.tool_calls and message.text)
-    ]
-
-
-def init_chitchat_agent(*, resources: AsyncExitStack | None = None):
-    return ChitchatAgent(resources=resources).build()
+def init_chitchat_agent(
+    *,
+    resources: AsyncExitStack | None = None,
+    checkpointer: bool | object = False,
+):
+    return ChitchatAgent(resources=resources).build(checkpointer=checkpointer)

@@ -12,6 +12,8 @@ from app.agents.orchestrator import init_insurance_orchestrator
 from app.agents.schemas import InsuranceAgentContext, RouteResult
 from app.agents.workflows import chitchat, claim, handoff, plan, routing
 from app.infra.checkpointer import resolve_pending_interrupts
+from app.modules.claim.service import ClaimService
+from app.modules.insurance_plan.service import InsurancePlanService
 
 
 class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
@@ -33,7 +35,13 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
         def generate_draft(state):
             draft = next(remaining, None)
             self.assertIsNotNone(draft, "子图生成草稿的次数超过预期")
-            return {f"pending_{kind}": draft}
+            return {
+                "pending_draft": {
+                    "kind": kind,
+                    "payload": draft,
+                    "draft_id": None,
+                }
+            }
 
         with (
             patch.object(routing, "IntentRouter") as router,
@@ -55,10 +63,10 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
             patch.object(plan, "AsyncSessionFactory"),
             patch.object(claim, "AsyncSessionFactory"),
             patch.object(
-                plan.InsurancePlanService, "validate_plan_products", side_effect=lambda data: data
+                InsurancePlanService, "validate_plan_products", side_effect=lambda data: data
             ),
             patch.object(
-                claim.ClaimService, "validate_claim_draft", side_effect=lambda user_id, data: data
+                ClaimService, "validate_claim_draft", side_effect=lambda user_id, data: data
             ),
         ):
             steps = []
@@ -133,23 +141,14 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(finished.next)
                 self.assertFalse(finished.interrupts)
                 self.assertEqual(finished.values["additional_info"], sources)
-                self.assertIsNone(finished.values[f"pending_{kind}"])
-                id_field = "pending_draft_id" if kind == "plan" else f"pending_{kind}_draft_id"
-                self.assertIsNone(finished.values[id_field])
+                self.assertIsNone(finished.values["pending_draft"])
+                self.assertIsNone(finished.values["retry_state"])
 
     async def test_direct_purchase_clears_all_draft_state_but_preserves_conversation(self):
         graph = self.build_graph("claim", "claim", [], InMemorySaver())
         stale = {
-            "pending_plan": {"old": True},
-            "pending_draft_id": "p",
-            "retry_after_reject": 1,
-            "retry_unissued_plan_count": 1,
-            "pending_claim": {"old": True},
-            "pending_claim_draft_id": "c",
-            "retry_claim_count": 1,
-            "pending_handoff": {"old": True},
-            "pending_handoff_draft_id": "h",
-            "retry_handoff_count": 1,
+            "pending_draft": {"kind": "plan", "payload": {"old": True}, "draft_id": "p"},
+            "retry_state": {"kind": "plan_rework", "count": 1, "hint": "retry"},
         }
         result = await graph.ainvoke(
             {

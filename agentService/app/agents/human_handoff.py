@@ -1,29 +1,19 @@
+"""转人工受理子图：基于 BaseToolAgent 收集联系信息并提交待确认工单草稿。"""
+
 from contextlib import AsyncExitStack
 from typing import Any
 
-from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
-from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode
-
-from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.base_tool_agent import BaseToolAgent, ToolAgentState
 from app.agents.tools import find_personal_profile, save_handoff_draft
 from app.core.config import settings
-from app.core.llm import build_chat_model, register_client_cleanup
+from app.core.llm import build_chat_model
 from app.core.logging import get_logger
 from app.modules.human_ticket.schemas import HANDOFF_CATEGORIES
 
 logger = get_logger(__name__)
 
-_HANDOFF_TOOL_NAMES = frozenset(
-    {save_handoff_draft.name, find_personal_profile.name}
-)
+_HANDOFF_TOOLS = (save_handoff_draft, find_personal_profile)
+_HANDOFF_TOOL_NAMES = frozenset(tool.name for tool in _HANDOFF_TOOLS)
 MAX_HANDOFF_TOOL_ROUNDS = 4
 
 SYSTEM_PROMPT = f"""
@@ -53,166 +43,36 @@ SYSTEM_PROMPT = f"""
 5. 当姓名、有效联系电话和问题描述均已明确时，直接调用 save_handoff_draft 提交工单草稿，不要在调用工具前输出过渡性回复文字；若系统因格式或校验原因返回错误，根据错误提示温和告知用户修正，不得泄露内部字段名或堆栈信息。
 """.strip()
 
-
-class HumanHandoffState(InsuranceAgentState):
-    """转人工子图状态，复用父图对话消息与草稿字段。"""
+HumanHandoffState = ToolAgentState
 
 
-def _last_real_user_index(messages: list[BaseMessage]) -> int:
-    for index in range(len(messages) - 1, -1, -1):
-        msg = messages[index]
-        if isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(
-            "internal_instruction"
-        ):
-            return index
-    return -1
-
-
-def _current_turn_tool_rounds(messages: list[BaseMessage]) -> int:
-    """统计本轮用户消息之后已发起的转人工工具调用轮次，防止模型死循环重试。"""
-    last_user_index = _last_real_user_index(messages)
-    scoped = messages[last_user_index:] if last_user_index >= 0 else messages
-    return sum(
-        1
-        for msg in scoped
-        if isinstance(msg, AIMessage) and bool(msg.tool_calls)
-    )
-
-
-def _handoff_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """清洗历史消息：历史轮次仅留纯文本对话，当前轮保留本子图工具链与纠偏指令。"""
-    last_user_index = _last_real_user_index(messages)
-
-    cleaned: list[BaseMessage] = []
-    allowed_call_ids: set[str] = set()
-
-    for index, message in enumerate(messages):
-        in_current_turn = last_user_index >= 0 and index >= last_user_index
-        if not in_current_turn:
-            if (
-                isinstance(message, HumanMessage)
-                and not message.additional_kwargs.get("internal_instruction")
-            ) or (
-                isinstance(message, AIMessage)
-                and not message.tool_calls
-                and message.text
-            ):
-                cleaned.append(message)
-            continue
-
-        if isinstance(message, HumanMessage):
-            cleaned.append(message)
-        elif isinstance(message, AIMessage):
-            if message.tool_calls:
-                valid_calls = [
-                    call
-                    for call in message.tool_calls
-                    if call.get("name") in _HANDOFF_TOOL_NAMES
-                ]
-                if not valid_calls:
-                    continue
-                for call in valid_calls:
-                    call_id = call.get("id")
-                    if call_id:
-                        allowed_call_ids.add(str(call_id))
-                cleaned.append(
-                    AIMessage(content="", tool_calls=valid_calls)
-                )
-            elif message.text:
-                cleaned.append(message)
-        elif isinstance(message, ToolMessage):
-            if message.tool_call_id and str(message.tool_call_id) in allowed_call_ids:
-                cleaned.append(message)
-
-    return cleaned
-
-
-class HumanHandoffAgent:
+class HumanHandoffAgent(BaseToolAgent):
     """转人工受理子图：收集必填联系信息并提交待确认工单草稿。"""
 
     def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
-        self.model = build_chat_model(settings.llm.handoff_provider)
-        register_client_cleanup(self.model, resources)
-        self.tools = [save_handoff_draft, find_personal_profile]
-        self.model_with_tools = self.model.bind_tools(self.tools)
-
-    async def collect_handoff(self, state: HumanHandoffState) -> dict[str, Any]:
-        raw_messages = state.get("messages", [])
-        if _current_turn_tool_rounds(raw_messages) >= MAX_HANDOFF_TOOL_ROUNDS:
-            logger.warning(
-                "转人工子图工具调用达到单轮上限，停止继续重试",
-                max_rounds=MAX_HANDOFF_TOOL_ROUNDS,
-            )
-            return {
-                "messages": [
-                    AIMessage(
-                        content="请直接回复您的姓名、有效联系电话（6至20位数字）以及遇到的问题，我将为您整理提交人工服务工单。"
-                    )
-                ]
-            }
-
-        dialogue = _handoff_dialogue_messages(raw_messages)
-        merged: AIMessageChunk | None = None
-        async for chunk in self.model_with_tools.astream(
-            [SystemMessage(content=SYSTEM_PROMPT), *dialogue]
-        ):
-            merged = chunk if merged is None else merged + chunk
-
-        if merged is None:
-            response = AIMessage(
-                content="请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。"
-            )
-        else:
-            tool_calls = list(getattr(merged, "tool_calls", None) or [])
-            text = "" if tool_calls else merged.text
-            if not text and not tool_calls:
-                text = "请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。"
-            response = AIMessage(
-                content=text,
-                tool_calls=tool_calls,
-                additional_kwargs=dict(getattr(merged, "additional_kwargs", None) or {}),
-                response_metadata=dict(getattr(merged, "response_metadata", None) or {}),
-            )
-
-        logger.info(
-            "转人工受理节点响应完成",
-            has_tool_calls=bool(response.tool_calls),
+        super().__init__(
+            model=build_chat_model(settings.llm.handoff_provider),
+            tools=_HANDOFF_TOOLS,
+            system_prompt=SYSTEM_PROMPT,
+            retry_kind="handoff",
+            draft_kind="handoff",
+            node_name="collect_handoff",
+            fallback_reply="请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。",
+            tool_limit_reply="请直接回复您的姓名、有效联系电话（6至20位数字）以及遇到的问题，我将为您整理提交人工服务工单。",
+            max_tool_rounds=MAX_HANDOFF_TOOL_ROUNDS,
+            strip_refs=False,
+            log_label="转人工受理节点",
+            resources=resources,
         )
-        return {"messages": [response]}
 
-    def build(self):
-        builder = StateGraph(
-            HumanHandoffState, context_schema=InsuranceAgentContext
-        )
-        builder.add_node("collect_handoff", self.collect_handoff)
-        builder.add_node("tools", ToolNode(self.tools))
-        builder.add_edge(START, "collect_handoff")
-        builder.add_conditional_edges(
-            "collect_handoff",
-            _route_after_model,
-            {"tools": "tools", END: END},
-        )
-        builder.add_conditional_edges(
-            "tools",
-            _route_after_tools,
-            {"collect_handoff": "collect_handoff", END: END},
-        )
-        return builder.compile(checkpointer=True)
+    async def collect_handoff(self, state: HumanHandoffState | dict[str, Any]) -> dict[str, Any]:
+        return await self.run_step(state)
 
 
-def _route_after_model(state: HumanHandoffState) -> str:
-    messages = state.get("messages", [])
-    if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls:
-        return "tools"
-    return END
-
-
-def _route_after_tools(state: HumanHandoffState) -> str:
-    if state.get("pending_handoff"):
-        return END
-    return "collect_handoff"
-
-
-def init_human_handoff_agent(*, resources: AsyncExitStack | None = None):
+def init_human_handoff_agent(
+    *,
+    resources: AsyncExitStack | None = None,
+    checkpointer: bool | object = False,
+):
     """初始化转人工受理子图。"""
-    return HumanHandoffAgent(resources=resources).build()
+    return HumanHandoffAgent(resources=resources).build(checkpointer=checkpointer)

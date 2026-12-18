@@ -1,20 +1,177 @@
-"""各工作流共用的内部消息和服务端标识处理。"""
+"""各工作流共用的消息投影、内部重试提示注入与标识解析。"""
 
-from uuid import UUID
+import json
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+from uuid import UUID, uuid4
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 
-from app.agents.schemas import InsuranceAgentContext
+from app.agents.schemas import (
+    AdditionalInfo,
+    DraftKind,
+    InsuranceAgentContext,
+    PendingDraft,
+    RetryKind,
+    RetryState,
+)
+
+_REF_MARKER_PATTERN = re.compile(r"\[ref-\d+\]", re.IGNORECASE)
 
 
-def internal_instruction_message(content: str) -> HumanMessage:
-    """构造仅用于驱动模型重做的内部提示，不在历史接口和闲聊中展示给用户。"""
-    return HumanMessage(
-        content=content,
-        additional_kwargs={"internal_instruction": True},
+def strip_ref_markers(text: str) -> str:
+    """移除传给模型的历史文本中的旧引用标记，避免后续轮次直接复用未检索的编号。"""
+    return _REF_MARKER_PATTERN.sub("", text).strip()
+
+
+def last_real_user_index(messages: list[BaseMessage]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        msg = messages[index]
+        if isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(
+            "internal_instruction"
+        ):
+            return index
+    return -1
+
+
+def current_turn_tool_rounds(messages: Sequence[BaseMessage]) -> int:
+    """统计本轮用户消息之后已发起的工具调用轮次，防止模型死循环重试。"""
+    msg_list = list(messages)
+    idx = last_real_user_index(msg_list)
+    scoped = msg_list[idx:] if idx >= 0 else msg_list
+    return sum(
+        1 for msg in scoped if isinstance(msg, AIMessage) and bool(msg.tool_calls)
     )
+
+
+def extract_turn_clause_sources(messages: Sequence[BaseMessage]) -> AdditionalInfo:
+    """从当前用户轮次的 query_product_clause 工具消息中提取引用来源映射。"""
+    msg_list = list(messages)
+    idx = last_real_user_index(msg_list)
+    scoped = msg_list[idx:] if idx >= 0 else msg_list
+    sources: AdditionalInfo = {}
+    for msg in scoped:
+        if not isinstance(msg, ToolMessage) or msg.name != "query_product_clause":
+            continue
+        raw_content = msg.content if isinstance(msg.content, str) else msg.text
+        if not raw_content:
+            continue
+        try:
+            parsed = json.loads(raw_content)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            sources.update(parsed)
+    return sources
+
+
+def build_dialogue_context(
+    messages: list[BaseMessage],
+    *,
+    allowed_tool_names: Iterable[str] = (),
+    strip_refs: bool = False,
+    retry_state: RetryState | None = None,
+) -> list[BaseMessage]:
+    """统一消息投影：隔离历史子图工具链与旧引用角标，并将当前重试提示临时注入末尾而不入库。"""
+    allowed = frozenset(allowed_tool_names)
+    last_user_idx = last_real_user_index(messages)
+    cleaned: list[BaseMessage] = []
+    allowed_call_ids: set[str] = set()
+
+    for index, message in enumerate(messages):
+        in_current_turn = last_user_idx >= 0 and index >= last_user_idx
+        if not in_current_turn or not allowed:
+            if (
+                isinstance(message, HumanMessage)
+                and not message.additional_kwargs.get("internal_instruction")
+            ):
+                cleaned.append(message)
+            elif (
+                isinstance(message, AIMessage)
+                and not message.tool_calls
+                and message.text
+                and not message.additional_kwargs.get("internal_instruction")
+            ):
+                text = strip_ref_markers(message.text) if strip_refs else message.text
+                if text:
+                    cleaned.append(
+                        AIMessage(content=text) if strip_refs else message
+                    )
+            continue
+
+        if isinstance(message, HumanMessage):
+            if not message.additional_kwargs.get("internal_instruction"):
+                cleaned.append(message)
+        elif isinstance(message, AIMessage):
+            if message.tool_calls:
+                valid_calls = [
+                    call
+                    for call in message.tool_calls
+                    if call.get("name") in allowed
+                ]
+                if not valid_calls:
+                    continue
+                for call in valid_calls:
+                    call_id = call.get("id")
+                    if call_id:
+                        allowed_call_ids.add(str(call_id))
+                cleaned.append(AIMessage(content="", tool_calls=valid_calls))
+            elif message.text and not message.additional_kwargs.get(
+                "internal_instruction"
+            ):
+                cleaned.append(message)
+        elif isinstance(message, ToolMessage):
+            if message.tool_call_id and str(message.tool_call_id) in allowed_call_ids:
+                cleaned.append(message)
+
+    if retry_state:
+        failed_reply = retry_state.get("failed_reply")
+        if failed_reply:
+            cleaned.append(AIMessage(content=failed_reply))
+        hint = retry_state.get("hint")
+        if hint:
+            cleaned.append(HumanMessage(id=f"retry-{uuid4().hex}", content=hint))
+
+    return cleaned
+
+
+def clear_draft_and_retry_state() -> dict[str, None]:
+    """统一清空父图的当前草稿与重试状态槽位。"""
+    return {"pending_draft": None, "retry_state": None}
+
+
+def get_pending_draft(
+    state: Mapping[str, Any], *kinds: DraftKind
+) -> PendingDraft | None:
+    """按期望草稿类型读取统一草稿槽位。"""
+    draft = state.get("pending_draft")
+    if not isinstance(draft, dict):
+        return None
+    if kinds and draft.get("kind") not in kinds:
+        return None
+    return draft  # type: ignore[return-value]
+
+
+def get_retry_state(
+    state: Mapping[str, Any], *kinds: RetryKind
+) -> RetryState | None:
+    """按期望重试类型读取统一重试槽位。"""
+    retry = state.get("retry_state")
+    if not isinstance(retry, dict):
+        return None
+    if kinds and retry.get("kind") not in kinds:
+        return None
+    return retry  # type: ignore[return-value]
+
+
+def get_retry_count(state: Mapping[str, Any], *kinds: RetryKind) -> int:
+    retry = get_retry_state(state, *kinds)
+    if retry is None:
+        return 0
+    return int(retry.get("count") or 0)
 
 
 def parse_draft_uuid(draft_id: str | None) -> UUID | None:

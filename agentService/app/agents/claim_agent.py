@@ -1,19 +1,9 @@
+"""智能理赔子图：基于 BaseToolAgent 提供保单/理赔查询、条款引用与自助报案草稿收集。"""
+
 from contextlib import AsyncExitStack
-import re
 from typing import Any
 
-from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
-from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode
-
-from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
+from app.agents.base_tool_agent import BaseToolAgent, ToolAgentState
 from app.agents.tools import (
     list_my_claims,
     list_my_policies,
@@ -21,21 +11,19 @@ from app.agents.tools import (
     save_claim_draft,
 )
 from app.core.config import settings
-from app.core.llm import build_chat_model, register_client_cleanup
+from app.core.llm import build_chat_model
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-_CLAIM_TOOL_NAMES = frozenset(
-    {
-        list_my_policies.name,
-        list_my_claims.name,
-        query_product_clause.name,
-        save_claim_draft.name,
-    }
+_CLAIM_TOOLS = (
+    list_my_policies,
+    list_my_claims,
+    query_product_clause,
+    save_claim_draft,
 )
+_CLAIM_TOOL_NAMES = frozenset(tool.name for tool in _CLAIM_TOOLS)
 MAX_CLAIM_TOOL_ROUNDS = 6
-_REF_MARKER_PATTERN = re.compile(r"\[ref-\d+\]", re.IGNORECASE)
 
 SYSTEM_PROMPT = """
 你是“安心保”的智能理赔服务助手，负责协助用户查询保单与理赔进度、解答理赔条款与所需材料，以及受理自助理赔报案草稿。
@@ -64,179 +52,36 @@ SYSTEM_PROMPT = """
 4. 遇到复杂理赔争议、重大案件纠纷或用户明确要求人工协助时，提醒用户可回复“转人工”创建人工客服工单。
 """.strip()
 
-
-class ClaimState(InsuranceAgentState):
-    """智能理赔子图状态，复用父图对话消息与理赔草稿字段。"""
+ClaimState = ToolAgentState
 
 
-def _last_real_user_index(messages: list[BaseMessage]) -> int:
-    for index in range(len(messages) - 1, -1, -1):
-        msg = messages[index]
-        if isinstance(msg, HumanMessage) and not msg.additional_kwargs.get(
-            "internal_instruction"
-        ):
-            return index
-    return -1
-
-
-def _current_turn_tool_rounds(messages: list[BaseMessage]) -> int:
-    """统计本轮用户消息之后已发起的理赔工具调用轮次，防止模型死循环重试。"""
-    last_user_index = _last_real_user_index(messages)
-    scoped = messages[last_user_index:] if last_user_index >= 0 else messages
-    return sum(
-        1
-        for msg in scoped
-        if isinstance(msg, AIMessage) and bool(msg.tool_calls)
-    )
-
-
-def _strip_ref_markers(text: str) -> str:
-    """移除传给模型的历史文本中的旧引用标记，避免后续轮次直接复用未检索的编号。"""
-    return _REF_MARKER_PATTERN.sub("", text).strip()
-
-
-def _claim_dialogue_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """清洗历史消息：历史轮次仅保留纯文本对话（剔除旧引用角标），当前轮保留理赔工具链与内部纠偏指令。"""
-    last_user_index = _last_real_user_index(messages)
-
-    cleaned: list[BaseMessage] = []
-    allowed_call_ids: set[str] = set()
-
-    for index, message in enumerate(messages):
-        in_current_turn = last_user_index >= 0 and index >= last_user_index
-        if not in_current_turn:
-            if (
-                isinstance(message, HumanMessage)
-                and not message.additional_kwargs.get("internal_instruction")
-            ):
-                cleaned.append(message)
-            elif (
-                isinstance(message, AIMessage)
-                and not message.tool_calls
-                and message.text
-            ):
-                stripped = _strip_ref_markers(message.text)
-                if stripped:
-                    cleaned.append(AIMessage(content=stripped))
-            continue
-
-        if isinstance(message, HumanMessage):
-            cleaned.append(message)
-        elif isinstance(message, AIMessage):
-            if message.tool_calls:
-                valid_calls = [
-                    call
-                    for call in message.tool_calls
-                    if call.get("name") in _CLAIM_TOOL_NAMES
-                ]
-                if not valid_calls:
-                    continue
-                for call in valid_calls:
-                    call_id = call.get("id")
-                    if call_id:
-                        allowed_call_ids.add(str(call_id))
-                cleaned.append(
-                    AIMessage(content="", tool_calls=valid_calls)
-                )
-            elif message.text:
-                cleaned.append(message)
-        elif isinstance(message, ToolMessage):
-            if message.tool_call_id and str(message.tool_call_id) in allowed_call_ids:
-                cleaned.append(message)
-
-    return cleaned
-
-
-class ClaimAgent:
+class ClaimAgent(BaseToolAgent):
     """智能理赔子图：支持保单/理赔查询、条款引用问答与自助报案草稿收集。"""
 
     def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
-        self.model = build_chat_model(settings.llm.claim_provider)
-        register_client_cleanup(self.model, resources)
-        self.tools = [
-            list_my_policies,
-            list_my_claims,
-            query_product_clause,
-            save_claim_draft,
-        ]
-        self.model_with_tools = self.model.bind_tools(self.tools)
-
-    async def handle_claim(self, state: ClaimState) -> dict[str, Any]:
-        raw_messages = state.get("messages", [])
-        if _current_turn_tool_rounds(raw_messages) >= MAX_CLAIM_TOOL_ROUNDS:
-            logger.warning(
-                "理赔子图工具调用达到单轮上限，停止继续重试",
-                max_rounds=MAX_CLAIM_TOOL_ROUNDS,
-            )
-            return {
-                "messages": [
-                    AIMessage(
-                        content="请直接说明您需要理赔的保单与出险情况（也可补充申请金额），或前往个人中心「理赔记录」发起理赔。"
-                    )
-                ]
-            }
-
-        dialogue = _claim_dialogue_messages(raw_messages)
-        merged: AIMessageChunk | None = None
-        async for chunk in self.model_with_tools.astream(
-            [SystemMessage(content=SYSTEM_PROMPT), *dialogue]
-        ):
-            merged = chunk if merged is None else merged + chunk
-
-        if merged is None:
-            response = AIMessage(
-                content="请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？"
-            )
-        else:
-            tool_calls = list(getattr(merged, "tool_calls", None) or [])
-            # 带工具调用的中间消息不保留模型前置过渡语，避免英文/冗余话术污染后续轮次上下文
-            text = "" if tool_calls else merged.text
-            if not text and not tool_calls:
-                text = "请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？"
-            response = AIMessage(
-                content=text,
-                tool_calls=tool_calls,
-                additional_kwargs=dict(getattr(merged, "additional_kwargs", None) or {}),
-                response_metadata=dict(getattr(merged, "response_metadata", None) or {}),
-            )
-
-        logger.info(
-            "智能理赔节点响应完成",
-            has_tool_calls=bool(response.tool_calls),
+        super().__init__(
+            model=build_chat_model(settings.llm.claim_provider),
+            tools=_CLAIM_TOOLS,
+            system_prompt=SYSTEM_PROMPT,
+            retry_kind="claim",
+            draft_kind="claim",
+            node_name="handle_claim",
+            fallback_reply="请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？",
+            tool_limit_reply="请直接说明您需要理赔的保单与出险情况（也可补充申请金额），或前往个人中心「理赔记录」发起理赔。",
+            max_tool_rounds=MAX_CLAIM_TOOL_ROUNDS,
+            strip_refs=True,
+            log_label="智能理赔节点",
+            resources=resources,
         )
-        return {"messages": [response]}
 
-    def build(self):
-        builder = StateGraph(ClaimState, context_schema=InsuranceAgentContext)
-        builder.add_node("handle_claim", self.handle_claim)
-        builder.add_node("tools", ToolNode(self.tools))
-        builder.add_edge(START, "handle_claim")
-        builder.add_conditional_edges(
-            "handle_claim",
-            _route_after_model,
-            {"tools": "tools", END: END},
-        )
-        builder.add_conditional_edges(
-            "tools",
-            _route_after_tools,
-            {"handle_claim": "handle_claim", END: END},
-        )
-        return builder.compile(checkpointer=True)
+    async def handle_claim(self, state: ClaimState | dict[str, Any]) -> dict[str, Any]:
+        return await self.run_step(state)
 
 
-def _route_after_model(state: ClaimState) -> str:
-    messages = state.get("messages", [])
-    if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls:
-        return "tools"
-    return END
-
-
-def _route_after_tools(state: ClaimState) -> str:
-    if state.get("pending_claim"):
-        return END
-    return "handle_claim"
-
-
-def init_claim_agent(*, resources: AsyncExitStack | None = None):
+def init_claim_agent(
+    *,
+    resources: AsyncExitStack | None = None,
+    checkpointer: bool | object = False,
+):
     """初始化智能理赔子图。"""
-    return ClaimAgent(resources=resources).build()
+    return ClaimAgent(resources=resources).build(checkpointer=checkpointer)
