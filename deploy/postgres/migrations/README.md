@@ -2,8 +2,8 @@
 
 首次初始化与存量升级走两条路径：
 
-- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V24 的变更。
-- **已初始化的库**：`initdb.d` 不会再次执行，按版本号顺序执行本目录脚本补齐增量字段与索引。
+- **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V26 的变更与全量 48 款产品规则种子；完成初始化后可通过 `agentService/` 内的 Alembic 执行 `alembic stamp head` 纳入版本追踪。**注意：纯空白库严禁跳过 `01~03` 初始化直接执行 `alembic upgrade head`**——`0001_v25_baseline` 仅包含建表结构快照，不含产品和规则种子数据。
+- **已初始化的库**：`initdb.d` 不会再次执行，请先按版本号顺序执行本目录 SQL 迁移脚本补齐增量字段、外键与规则数据。若接入 Alembic 增量升级：**存量库（V24 及更早）必须先手工执行至 [V25](V25__architecture_normalization.sql) 完成规则种子填充与订单外键回填，确认通过校验后再执行 `alembic stamp 0001_v25_baseline && alembic upgrade head`**（迁移脚本 `0002` 已内置前置校验，发现未完成 V25 存量回填时会主动中止升级）。
 
 ## 脚本清单
 
@@ -19,6 +19,46 @@
 | [`V22__claim_request.sql`](V22__claim_request.sql) | `01` 的理赔表 | 增加个人中心报案请求编号、内容指纹和按用户隔离的部分唯一索引 |
 | [`V23__plan_change_receipts.sql`](V23__plan_change_receipts.sql) | `01` 的方案确认回执 | 增加方案修改和删除的操作指纹，已有回执保持不变 |
 | [`V24__rag_source_manifest.sql`](V24__rag_source_manifest.sql) | `02` 的导入清单 | 增加源文件与处理配置的输入摘要，在 PDF 解析和模型优化之前判断完整性 |
+| [`V25__architecture_normalization.sql`](V25__architecture_normalization.sql) | `01` 的规则表与订单、`02` 的外键 | 创建并填充全部 48 款产品的结构化年龄与承保规则表 `product_underwriting_rules`，为 `orders` 增加 `quote_id` / `plan_id` / `plan_item_id` 显式外键并回填，补齐 `chat_threads` / `parent_chunks` 外键及迁移后硬校验 |
+| [`V26__normalize_rules_and_audit.sql`](V26__normalize_rules_and_audit.sql) | `01` 的规则列、角色与审计表 | 补全 `product_underwriting_rules.occupation_options` 与 1..48 号产品完整 `periods`（替代文案正则），为 `users` 增加 `role` 角色字段，新增工作台审计日志表 `agent_audit_logs`（对应 Alembic `0002_v26_rules_rbac_audit`） |
+
+## 从 V25 升级
+
+部署新版后端前请执行 [V26](V26__normalize_rules_and_audit.sql)（或在 `agentService` 目录执行 `alembic stamp 0001_v25_baseline && alembic upgrade head`）：
+
+- 补全 1..48 号产品的结构化 `occupation_options` 与 `periods`，`pricing/terms.py` 将直接优先读取结构化字段；
+- 为 `users` 新增 `role` 字段（默认 `'user'`，支持 `'agent'` / `'admin'` 登录后台工作台）；
+- 新增 `agent_audit_logs` 审计日志表，记录每次工单与理赔状态流转操作。
+
+## 从 V24 升级
+
+部署新版后端前**必须**执行 [V25](V25__architecture_normalization.sql)，否则会因缺少 `product_underwriting_rules` 表或 `orders` 新增外键列而启动/查询报错。
+
+- V25 会先核对并创建唯一索引 `uk_orders_active_quote_v2` 及外键约束；若历史库存在同一用户同一报价的多笔非取消订单，或存在孤儿 `chat_threads.user_id` / `parent_chunks.product_id`，脚本会直接 `RAISE EXCEPTION` 中止迁移，避免带病上线。
+- 脚本末尾内置完整性校验（验证 1~48 号产品规则齐全且唯一索引存在）。升级前后也可按下方校验语句手工核对。
+
+迁移前预检冲突订单（应返回 0 行）：
+
+```sql
+SELECT user_id, COALESCE(quote_id, quote_ids[1]) AS effective_quote_id, count(*)
+FROM orders
+WHERE status <> 'cancelled'
+  AND (quote_id IS NOT NULL OR cardinality(quote_ids) = 1)
+GROUP BY 1, 2
+HAVING count(*) > 1;
+```
+
+迁移后校验（应返回 `rule_count = 48`、`aged_count = 48`，且三个索引均为非空 regclass）：
+
+```sql
+SELECT
+  count(*) FILTER (WHERE product_id BETWEEN 1 AND 48) AS rule_count,
+  count(*) FILTER (WHERE product_id BETWEEN 1 AND 48 AND age_min IS NOT NULL AND age_max IS NOT NULL) AS aged_count,
+  to_regclass('uk_orders_active_quote_v2') AS active_quote_uk,
+  to_regclass('idx_orders_quote_id') AS quote_id_idx,
+  to_regclass('idx_orders_plan_item_status') AS plan_item_idx
+FROM product_underwriting_rules;
+```
 
 ## 从 V23 升级
 
@@ -60,6 +100,10 @@ docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-i
 
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V24__rag_source_manifest.sql
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V25__architecture_normalization.sql
+docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
+  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
 ```
 
 若 PostgreSQL 直接运行在本机，使用 `psql` 客户端依次指定文件路径即可：
@@ -86,11 +130,15 @@ psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAM
 
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V24__rag_source_manifest.sql
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V25__architecture_normalization.sql
+psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
+  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
 ```
 
 脚本可重复执行。V15 的状态约束新枚举是旧枚举的超集，重建不会与存量数据冲突。
 
-**V19 库依次执行 V20 至 V24。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库从 V21 开始执行。已有 V21 库依次执行 V22、V23、V24，已有 V23 库只需 V24。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
+**V19 库依次执行 V20 至 V26。运行过早期 V20 的库也请按此顺序执行，并核对下方历史金额说明。** 已有 `claims.legacy_amount` 的 V20 库从 V21 开始执行。已有 V21 库依次执行 V22 至 V26，已有 V23 库依次执行 V24 至 V26，已有 V24 库执行 V25、V26，已有 V25 库执行 V26（或执行 `alembic stamp 0001_v25_baseline && alembic upgrade head`）。更早版本按顺序补齐缺少的脚本。先备份数据库，暂停写入与导入任务，再执行迁移。PowerShell 可从仓库根目录运行下方命令，按本地数据库设置填写连接参数。
 
 ```powershell
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V20__claim_amounts.sql
@@ -103,6 +151,10 @@ psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postg
 if ($LASTEXITCODE -ne 0) { throw 'V23 执行失败' }
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V24__rag_source_manifest.sql
 if ($LASTEXITCODE -ne 0) { throw 'V24 执行失败' }
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V25__architecture_normalization.sql
+if ($LASTEXITCODE -ne 0) { throw 'V25 执行失败' }
+psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V26__normalize_rules_and_audit.sql
+if ($LASTEXITCODE -ne 0) { throw 'V26 执行失败' }
 ```
 
 ### V20 历史理赔金额
@@ -166,7 +218,7 @@ V18 仅在同一份订单明细或推荐快照中存在完整关联、其余编�
 
 ## 设计选择
 
-不引入 Alembic：迁移与首次初始化共用同一套 SQL 方言和幂等写法，与 compose 的 `initdb.d` 机制同构；执行不需要 Python 环境或额外依赖；脚本可重复执行且顺序由文件名确定。
+历史版本 `V15..V25` 保留在 `deploy/postgres/migrations/` 以兼容手工 SQL 执行链路；从 `V26` 起同时提供 `agentService/alembic` 版本链（`0001_v25_baseline` -> `0002_v26_rules_rbac_audit`），新环境既可走 Docker `initdb.d` 初始化，也可通过 Alembic 演进结构。
 
 ## 边界
 

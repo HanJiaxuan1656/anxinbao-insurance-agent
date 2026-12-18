@@ -20,9 +20,11 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(160) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     display_name VARCHAR(100),
+    role VARCHAR(30) NOT NULL DEFAULT 'user',
     status VARCHAR(30) NOT NULL DEFAULT 'active',
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_users_role CHECK (role IN ('user', 'agent', 'admin'))
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -965,3 +967,127 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_claims_user_request
 -- 修改和删除使用同一确认键，指纹绑定操作、目标快照及新内容。
 ALTER TABLE insurance_plan_confirmations
     ADD COLUMN IF NOT EXISTS change_fingerprint VARCHAR(64);
+
+-- ==== V25__architecture_normalization.sql ====
+-- 产品承保与试算约束规则表（取代 _CLAUSE_RULES 与 target_group 年龄正则硬编码）
+CREATE TABLE IF NOT EXISTS product_underwriting_rules (
+    product_id BIGINT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+    age_min INT,
+    age_max INT,
+    min_days INT NOT NULL DEFAULT 0,
+    min_months INT NOT NULL DEFAULT 0,
+    amounts JSONB NOT NULL DEFAULT '[]'::jsonb,
+    periods JSONB NOT NULL DEFAULT '[]'::jsonb,
+    payments JSONB NOT NULL DEFAULT '[]'::jsonb,
+    occupation_options JSONB DEFAULT NULL,
+    deductible INT,
+    match_payment BOOLEAN NOT NULL DEFAULT FALSE,
+    health_required BOOLEAN NOT NULL DEFAULT TRUE,
+    guardian_required BOOLEAN NOT NULL DEFAULT FALSE,
+    amount_label VARCHAR(120),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO product_underwriting_rules (
+    product_id, age_min, age_max, min_days, min_months,
+    amounts, periods, payments, occupation_options, deductible,
+    match_payment, health_required, guardian_required, amount_label
+)
+VALUES
+(1, 0, 17, 0, 0, '[]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(2, 0, 35, 28, 0, '[]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(3, 18, 59, 0, 0, '[]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(4, 1, 55, 0, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(5, 1, 70, 0, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(6, 0, 70, 30, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(7, 0, 57, 30, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(8, 0, 68, 5, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(9, 0, 70, 0, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(10, 18, 50, 0, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(11, 18, 50, 0, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(12, 3, 24, 0, 0, '[]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(13, 0, 50, 28, 0, '[500000]'::jsonb, '["lifetime"]'::jsonb, '["10y", "20y", "30y"]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(14, 0, 17, 28, 0, '[300000, 500000, 800000]'::jsonb, '["to_30"]'::jsonb, '["10y", "20y"]'::jsonb, '["1", "2"]'::jsonb, NULL, FALSE, TRUE, TRUE, NULL),
+(15, 18, 55, 0, 0, '[400000]'::jsonb, '["lifetime"]'::jsonb, '["15y", "20y", "30y"]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(16, 0, 70, 30, 0, '[3000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 10000, FALSE, TRUE, FALSE, NULL),
+(17, 0, 65, 30, 0, '[8000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, 0, FALSE, TRUE, FALSE, '住院医疗保额'),
+(18, 18, 70, 0, 0, '[20000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 100, FALSE, TRUE, FALSE, '门急诊医疗保额'),
+(19, 0, 60, 30, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '["3y", "5y", "10y"]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(20, 18, 60, 0, 0, '[500000, 1000000]'::jsonb, '["20y", "30y", "to_60", "to_70"]'::jsonb, '["20y", "30y", "to_60", "to_70"]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, TRUE, TRUE, FALSE, NULL),
+(21, 0, 65, 30, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(22, 18, 50, 0, 0, '[1000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(23, 50, 80, 0, 0, '[200000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, FALSE, FALSE, NULL),
+(24, 0, 75, 30, 0, '[5000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, TRUE, FALSE, '航空意外保额'),
+(25, 0, 70, 30, 0, '[3000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 10000, FALSE, FALSE, FALSE, NULL),
+(26, 0, 65, 30, 0, '[8000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, 0, FALSE, TRUE, FALSE, NULL),
+(27, 18, 70, 0, 0, '[2000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 5000, FALSE, TRUE, FALSE, NULL),
+(28, 0, 60, 28, 0, '[20000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, 100, FALSE, TRUE, FALSE, '门急诊医疗保额'),
+(29, 0, 80, 28, 0, '[4000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 0, FALSE, TRUE, FALSE, '防癌医疗保额'),
+(30, 0, 70, 30, 0, '[2000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 0, FALSE, TRUE, FALSE, '院外特药保额'),
+(31, 0, 55, 28, 0, '[4000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, 10000, FALSE, TRUE, FALSE, NULL),
+(32, 0, 17, 28, 0, '[500000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2"]'::jsonb, 0, FALSE, TRUE, FALSE, '住院医疗保额'),
+(33, 60, 80, 0, 0, '[2000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 20000, FALSE, TRUE, FALSE, NULL),
+(34, 18, 60, 0, 0, '[500000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(35, 55, 85, 0, 0, '[200000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, FALSE, FALSE, NULL),
+(36, 0, 75, 30, 0, '[8000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, TRUE, FALSE, '航空意外保额'),
+(37, 0, 17, 28, 0, '[200000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2"]'::jsonb, NULL, FALSE, TRUE, FALSE, '意外伤残保额（身故另有限额）'),
+(38, 0, 80, 30, 0, '[1000000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(39, 18, 55, 0, 0, '[600000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(40, 18, 70, 0, 0, '[300000]'::jsonb, '["1y"]'::jsonb, '[]'::jsonb, '["1-4", "5-6"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(41, 0, 55, 28, 0, '[600000]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(42, 0, 17, 28, 0, '[500000]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '["1", "2"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(43, 18, 50, 0, 0, '[750000]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(44, 0, 60, 28, 0, '[400000]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(45, 50, 75, 0, 0, '[300000]'::jsonb, '["to_70", "lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(46, 0, 65, 30, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(47, 18, 60, 0, 0, '[500000, 1000000, 1500000]'::jsonb, '["20y", "30y"]'::jsonb, '[]'::jsonb, '["1", "2", "3", "4"]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL),
+(48, 0, 60, 30, 0, '[]'::jsonb, '["lifetime"]'::jsonb, '[]'::jsonb, '[]'::jsonb, NULL, FALSE, TRUE, FALSE, NULL)
+ON CONFLICT (product_id) DO UPDATE
+SET age_min = EXCLUDED.age_min,
+    age_max = EXCLUDED.age_max,
+    min_days = EXCLUDED.min_days,
+    min_months = EXCLUDED.min_months,
+    amounts = EXCLUDED.amounts,
+    periods = EXCLUDED.periods,
+    payments = EXCLUDED.payments,
+    occupation_options = EXCLUDED.occupation_options,
+    deductible = EXCLUDED.deductible,
+    match_payment = EXCLUDED.match_payment,
+    health_required = EXCLUDED.health_required,
+    guardian_required = EXCLUDED.guardian_required,
+    amount_label = EXCLUDED.amount_label,
+    updated_at = CURRENT_TIMESTAMP;
+
+ALTER TABLE orders
+    ADD COLUMN IF NOT EXISTS quote_id UUID REFERENCES premium_quotes(id),
+    ADD COLUMN IF NOT EXISTS plan_id UUID REFERENCES insurance_plans(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS plan_item_id UUID REFERENCES insurance_plan_items(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_quote_id ON orders(quote_id) WHERE quote_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_plan_item_status ON orders(plan_item_id, status) WHERE plan_item_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_orders_active_quote_v2
+    ON orders (user_id, quote_id)
+    WHERE status <> 'cancelled' AND quote_id IS NOT NULL;
+
+-- ==== V26__normalize_rules_and_audit.sql ====
+CREATE TABLE IF NOT EXISTS agent_audit_logs (
+    id UUID PRIMARY KEY,
+    entity_type VARCHAR(30) NOT NULL,
+    entity_id UUID NOT NULL,
+    action VARCHAR(50) NOT NULL,
+    operator_type VARCHAR(30) NOT NULL,
+    operator_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    operator_name VARCHAR(120) NOT NULL,
+    before_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    after_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    note TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_agent_audit_entity_type CHECK (entity_type IN ('human_ticket', 'claim')),
+    CONSTRAINT chk_agent_audit_operator_type CHECK (operator_type IN ('agent_key', 'user_role'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_audit_logs_entity
+    ON agent_audit_logs(entity_type, entity_id, created_at DESC);
+
+COMMENT ON TABLE agent_audit_logs IS '客服工单与理赔审核工作台操作审计流水';

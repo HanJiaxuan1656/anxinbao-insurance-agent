@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS chat_threads (
     id UUID PRIMARY KEY,
-    user_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL CONSTRAINT fk_chat_threads_user_id REFERENCES users(id),
     title VARCHAR(200) NOT NULL DEFAULT '新会话',
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_threads_user_updated
 
 CREATE TABLE IF NOT EXISTS parent_chunks (
     id UUID PRIMARY KEY,
-    product_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL CONSTRAINT fk_parent_chunks_product_id REFERENCES products(id) ON DELETE CASCADE,
     clause_name VARCHAR(300) NOT NULL,
     section_path TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
     content TEXT NOT NULL,
