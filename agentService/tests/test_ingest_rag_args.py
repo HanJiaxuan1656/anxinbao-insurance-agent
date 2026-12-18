@@ -99,11 +99,21 @@ class ParseProductIdsTests(unittest.TestCase):
             self.assertIsNone(args.prefer_optimized)
             self.assertFalse(args.if_empty)
             args = module.build_arg_parser().parse_args(
-                ["--product-ids", "13-24", "--prefer-optimized", "--if-empty"]
+                [
+                    "--product-ids",
+                    "13-24",
+                    "--prefer-optimized",
+                    "--if-empty",
+                    "--prune-orphan-parents",
+                    "--orphan-grace-hours",
+                    "48",
+                ]
             )
             self.assertEqual(args.product_ids, "13-24")
             self.assertTrue(args.prefer_optimized)
             self.assertTrue(args.if_empty)
+            self.assertTrue(args.prune_orphan_parents)
+            self.assertEqual(args.orphan_grace_hours, 48)
             args = module.build_arg_parser().parse_args(["--no-prefer-optimized"])
             self.assertFalse(args.prefer_optimized)
 
@@ -152,6 +162,31 @@ class MainPipelineWiringTests(unittest.IsolatedAsyncioTestCase):
             await module.main([13, 15], prefer_optimized=True, if_empty=True)
             await module.main([14], prefer_optimized=True, if_empty=False)
         self.assertEqual(attempts, [(13, True), (15, True), (14, False)])
+
+    async def test_main_invokes_prune_orphan_parents_only_when_requested(self):
+        products = [types.SimpleNamespace(id=13, name="a")]
+        prune_calls = []
+
+        class Pipeline:
+            def __init__(self, *, prefer_optimized):
+                self.prefer_optimized = bool(prefer_optimized)
+                self.ingest = AsyncMock()
+
+            async def prune_orphan_parents(self, *, older_than_hours=24, product_ids=None):
+                prune_calls.append((older_than_hours, product_ids))
+                return 2
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+        with load_ingest_script(products) as module, patch.object(module, "RAGPipeline", Pipeline):
+            await module.main([13], prune_orphan_parents=False)
+            self.assertEqual(prune_calls, [])
+            await module.main([13], prune_orphan_parents=True, orphan_grace_hours=12)
+            self.assertEqual(prune_calls, [(12, [13])])
 
 
 class FindAllProductsTests(unittest.IsolatedAsyncioTestCase):

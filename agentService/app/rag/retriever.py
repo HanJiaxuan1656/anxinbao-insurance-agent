@@ -1,13 +1,15 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from langchain_milvus import Milvus
 from pymilvus import Function, FunctionType
 
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.infra.database import AsyncSessionFactory
 from app.rag.models import ParentChunk
 from app.rag.repository import ParentChunkRepository
-from app.core.logging import get_logger
+
 logger = get_logger(__name__)
 
 
@@ -27,37 +29,54 @@ def create_reranker(query: str) -> Function:
     )
 
 
+def _collection_indexes_ready(vector_store: Milvus) -> bool:
+    """通过公开 MilvusClient 元数据接口探测集合与向量索引是否就绪，避免触发建索引竞态。"""
+    client = vector_store.client
+    collection_name = vector_store.collection_name
+    if not client.has_collection(collection_name):
+        return False
+    vector_fields = list(getattr(vector_store, "vector_fields", None) or ("dense", "sparse"))
+    return all(
+        bool(client.list_indexes(collection_name, field_name=field))
+        for field in vector_fields
+    )
+
+
 class ParentChunkRetriever:
 
-    def __init__(self, vector_store: Milvus):
+    def __init__(
+        self,
+        vector_store: Milvus,
+        *,
+        store_factory: Callable[[], Awaitable[Milvus]] | None = None,
+    ):
         self.vector_store = vector_store
-        self._schema_ready = bool(vector_store.fields and vector_store.search_params)
+        self._store_factory = store_factory
+        self._schema_ready = bool(
+            getattr(vector_store, "fields", None)
+            and getattr(vector_store, "search_params", None)
+        )
         self._schema_lock = asyncio.Lock()
         logger.info("RAG Retriever 初始化完成")
 
     async def _ensure_schema(self) -> bool:
-        """Refresh an initially absent collection after the ingestion CLI creates it."""
+        """在集合晚于 API 启动创建时，通过异步元数据探针与公开工厂重建已就绪的 VectorStore。"""
         if self._schema_ready:
             return True
 
         async with self._schema_lock:
             if self._schema_ready:
                 return True
-            if not self.vector_store.client.has_collection(
-                self.vector_store.collection_name
-            ):
+            if not await asyncio.to_thread(_collection_indexes_ready, self.vector_store):
                 return False
 
-            # The SDK only initializes these caches in its constructor/_init.
-            # Read metadata only: querying must not race ingestion to create indexes.
-            self.vector_store._extract_fields()
-            self.vector_store.search_params = None
-            self.vector_store._create_search_params()
-            params = self.vector_store.search_params
-            fields = self.vector_store._vector_field
-            expected = len(fields) if isinstance(fields, list) else 1
-            actual = len(params) if isinstance(params, list) else int(bool(params))
-            self._schema_ready = bool(self.vector_store.fields) and actual == expected
+            if self._store_factory is not None:
+                self.vector_store = await self._store_factory()
+
+            self._schema_ready = bool(
+                getattr(self.vector_store, "fields", None)
+                and getattr(self.vector_store, "search_params", None)
+            )
             return self._schema_ready
 
     async def retrieve(self, query: str, k: int, product_id: int) -> list[ParentChunk]:

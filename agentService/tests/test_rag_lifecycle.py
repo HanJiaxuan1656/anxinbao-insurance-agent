@@ -215,39 +215,56 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             "app.core.logging": logging_dependency(),
         }
 
-        class Store:
-            fields = []
-            search_params = None
-            _vector_field = ["dense", "sparse"]
-            collection_name = "insurance_collection"
-            client = types.SimpleNamespace(
-                has_collection=lambda _: state["exists"]
+        def make_client():
+            return types.SimpleNamespace(
+                has_collection=lambda _: state["exists"],
+                list_indexes=lambda _, field_name="": (
+                    ["idx"]
+                    if (state["indexes_ready"] or field_name == "dense")
+                    else []
+                ),
             )
 
+        class Store:
+            vector_fields = ["dense", "sparse"]
+            collection_name = "insurance_collection"
+
+            def __init__(self, ready: bool) -> None:
+                self.fields = ["text", "dense", "sparse", "parent_id", "product_id"] if ready else []
+                self.search_params = [{}, {}] if ready else None
+                self.client = make_client()
+                self.asimilarity_search = AsyncMock(return_value=[
+                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+                ])
+
             def _extract_fields(self):
-                self.fields = ["text", "dense", "sparse", "parent_id", "product_id"]
+                raise AssertionError("不得调用私有 _extract_fields API")
 
             def _create_search_params(self):
-                self.search_params = [{}, {}] if state["indexes_ready"] else [{}]
+                raise AssertionError("不得调用私有 _create_search_params API")
 
-        store = Store()
-        store.asimilarity_search = AsyncMock(return_value=[
-            types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
-            types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
-        ])
+        initial_store = Store(ready=False)
+        refreshed_store = Store(ready=True)
+        factory = AsyncMock(return_value=refreshed_store)
+
         with load_source(
             "offline_retriever", "app/rag/retriever.py", dependencies
         ) as module:
-            retriever = module.ParentChunkRetriever(store)
+            retriever = module.ParentChunkRetriever(initial_store, store_factory=factory)
             self.assertEqual(await retriever.retrieve("question", 3, 1), [])
             state["exists"] = True
             self.assertEqual(await retriever.retrieve("question", 3, 1), [])
-            store.asimilarity_search.assert_not_awaited()
+            factory.assert_not_awaited()
+            refreshed_store.asimilarity_search.assert_not_awaited()
             state["indexes_ready"] = True
             self.assertEqual(await retriever.retrieve("question", 3, 1), [parent])
+            factory.assert_awaited_once()
             repository.list_by_ids.assert_awaited_once_with(["parent-1"])
-            self.assertEqual(len(store.search_params), 2)
-            self.assertEqual(store.asimilarity_search.await_args.kwargs["fetch_k"], 10)
+            self.assertEqual(len(retriever.vector_store.search_params), 2)
+            self.assertEqual(
+                refreshed_store.asimilarity_search.await_args.kwargs["fetch_k"], 10
+            )
 
     async def test_missing_parent_chunk_is_skipped_and_schema_refresh_is_serialized(self):
         import asyncio
@@ -284,37 +301,43 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             "app.core.logging": logging_dependency(),
         }
 
-        extract_calls = 0
+        rebuild_calls = 0
 
         class Store:
-            fields = []
-            search_params = None
-            _vector_field = ["dense", "sparse"]
+            vector_fields = ["dense", "sparse"]
             collection_name = "insurance_collection"
-            client = types.SimpleNamespace(has_collection=lambda _: True)
+            client = types.SimpleNamespace(
+                has_collection=lambda _: True,
+                list_indexes=lambda _, field_name="": ["idx"],
+            )
 
-            def _extract_fields(self):
-                nonlocal extract_calls
-                extract_calls += 1
-                self.fields = ["text", "dense", "sparse", "parent_id", "product_id"]
+            def __init__(self, ready: bool) -> None:
+                self.fields = ["text", "dense", "sparse", "parent_id", "product_id"] if ready else []
+                self.search_params = [{}, {}] if ready else None
+                self.asimilarity_search = AsyncMock(return_value=[
+                    types.SimpleNamespace(metadata={"parent_id": "parent-missing"}),
+                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+                ])
 
-            def _create_search_params(self):
-                self.search_params = [{}, {}]
+        initial_store = Store(ready=False)
+        ready_store = Store(ready=True)
 
-        store = Store()
-        store.asimilarity_search = AsyncMock(return_value=[
-            types.SimpleNamespace(metadata={"parent_id": "parent-missing"}),
-            types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
-        ])
+        async def store_factory():
+            nonlocal rebuild_calls
+            rebuild_calls += 1
+            return ready_store
+
         with load_source(
             "offline_retriever_safe", "app/rag/retriever.py", dependencies
         ) as module:
-            retriever = module.ParentChunkRetriever(store)
+            retriever = module.ParentChunkRetriever(
+                initial_store, store_factory=store_factory
+            )
             first, second = await asyncio.gather(
                 retriever.retrieve("q1", 3, 1),
                 retriever.retrieve("q2", 3, 1),
             )
-            self.assertEqual(extract_calls, 1)
+            self.assertEqual(rebuild_calls, 1)
             self.assertEqual(first, [parent])
             self.assertEqual(second, [parent])
 

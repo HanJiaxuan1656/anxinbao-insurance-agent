@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections import Counter
@@ -237,9 +238,14 @@ class RAGPipeline:
             SELECT count(*) FROM parent_chunks WHERE product_id = :pid AND clause_name = :name
               AND id = ANY(CAST(:parent_ids AS uuid[]))
         """), {'pid': product.id, 'name': product.clause_name, 'parent_ids': parent_ids})
-        if existing.scalar_one() != len(parent_ids) or not store.client.has_collection(store.collection_name):
+        if existing.scalar_one() != len(parent_ids):
             return False
-        return self._vectors_match(product.id, counts, store)
+        has_collection = await asyncio.to_thread(
+            store.client.has_collection, store.collection_name
+        )
+        if not has_collection:
+            return False
+        return await asyncio.to_thread(self._vectors_match, product.id, counts, store)
 
     def _vectors_match(self, product_id: int, counts: dict[str, int], store: Milvus) -> bool:
         # 总数相同也可能是新旧批次混杂，逐个核对父块的向量数量。
@@ -274,8 +280,8 @@ class RAGPipeline:
 
     async def ingest(self, product: Product, *, resume: bool = False) -> None:
         # 输入 hash 不依赖解析结果，才能在 MinerU/整篇优化之前安全检查完整性。
-        input_hash = self._input_hash(product.clause_name)
-        prepared = None if resume else self._prepare_chunks(product)
+        input_hash = await asyncio.to_thread(self._input_hash, product.clause_name)
+        prepared = None if resume else await asyncio.to_thread(self._prepare_chunks, product)
 
         # 锁连接与父块写入使用不同连接，父块先提交且不删除历史快照。
         # 事务锁退出时自动释放，避免 session 锁随连接回到连接池。
@@ -285,22 +291,28 @@ class RAGPipeline:
                 {"lock_id": INGESTION_LOCK_ID},
             )
             # 等待锁时源文件可能已经更新，不能用旧版本替新内容签发清单。
-            if self._input_hash(product.clause_name) != input_hash:
+            if await asyncio.to_thread(self._input_hash, product.clause_name) != input_hash:
                 raise ValueError(f"条款或处理配置在导入期间已变化，请重新导入：{product.clause_name}")
             async with open_vector_store() as vector_store:
                 if resume and await self._is_complete(lock_connection, vector_store, product, input_hash):
-                    if self._input_hash(product.clause_name) != input_hash:
+                    if await asyncio.to_thread(self._input_hash, product.clause_name) != input_hash:
                         raise ValueError(f"条款或处理配置在校验期间已变化，请重新导入：{product.clause_name}")
                     logger.info('产品条款和向量已完整，跳过导入', product_id=product.id)
                     return
                 # resume 的解析也在导入锁内，另一个导入者完成后直接复用清单。
-                parent_chunks, child_chunks, digest = prepared or self._prepare_chunks(product)
-                if self._input_hash(product.clause_name) != input_hash:
+                parent_chunks, child_chunks, digest = (
+                    prepared or await asyncio.to_thread(self._prepare_chunks, product)
+                )
+                if await asyncio.to_thread(self._input_hash, product.clause_name) != input_hash:
                     raise ValueError(f"条款或处理配置在解析期间已变化，请重新导入：{product.clause_name}")
                 counts = Counter(chunk.metadata['parent_id'] for chunk in child_chunks)
                 await self._save_parent_chunks(parent_chunks)
-                self._save_child_chunks(product.id, child_chunks, vector_store)
-                if not self._vectors_match(product.id, counts, vector_store):
+                await asyncio.to_thread(
+                    self._save_child_chunks, product.id, child_chunks, vector_store
+                )
+                if not await asyncio.to_thread(
+                    self._vectors_match, product.id, counts, vector_store
+                ):
                     raise RuntimeError(f'产品 {product.id} 的父块与向量不匹配，未标记完成')
                 # 只在两侧校验完成后更新清单，清单写入与事务锁一起提交。
                 await lock_connection.execute(text("""
@@ -573,6 +585,28 @@ class RAGPipeline:
                 # 父块是不可变历史快照；保留旧块以支持延迟和在途检索。
                 # 不能因本次入库失败或旧向量已删除就在线删除父块。
                 repository.add_all(parent_chunks)
+
+    async def prune_orphan_parents(
+        self,
+        *,
+        older_than_hours: int = 24,
+        product_ids: list[int] | None = None,
+    ) -> int:
+        """在导入完成后受控清理超过宽限期且不再被清单引用的历史孤儿父块。"""
+        async with AsyncSessionFactory() as session:
+            async with session.begin():
+                repository = ParentChunkRepository(session)
+                deleted = await repository.prune_orphan_parents(
+                    older_than_hours=older_than_hours,
+                    product_ids=product_ids,
+                )
+        logger.info(
+            "孤儿父块清理完成",
+            deleted_count=deleted,
+            older_than_hours=older_than_hours,
+            product_ids=product_ids,
+        )
+        return deleted
 
     async def aclose(self) -> None:
         """关闭全部客户端；重复关闭无副作用。"""

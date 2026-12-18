@@ -92,11 +92,10 @@ async def resolve_pending_interrupts(
     config: dict[str, Any],
     snapshot: Any | None = None,
 ) -> tuple[Any, tuple[Any, ...]]:
-    """获取最新状态及挂起中的中断；兼容流结束后 aupdate_state 生成 update 检查点的场景。
+    """获取最新状态及挂起中的中断。
 
-    LangGraph 在 interrupt 暂停后若再调用 aupdate_state 持久化附加信息，
-    会生成 source="update" 的新检查点，其 next 仍指向中断节点，但 __interrupt__
-    写入记录仍留在紧邻的上一条 loop 检查点中。
+    主图节点现已在图内直接写入 additional_info，不再在中断后额外拆分 update 检查点；
+    仅保留对历史旧 update 检查点及测试桩的兼容回溯。
     """
     if snapshot is None:
         snapshot = await agent.aget_state(config)

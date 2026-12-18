@@ -75,6 +75,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="解析前逐产品检查原条款、处理配置、父块和向量；跳过完整产品并修复缺失或中断的导入",
     )
+    parser.add_argument(
+        "--prune-orphan-parents",
+        action="store_true",
+        help="导入完成后清理超过宽限期且已从清单淘汰的历史孤儿父块",
+    )
+    parser.add_argument(
+        "--orphan-grace-hours",
+        type=int,
+        default=24,
+        help="孤儿父块清理宽限时间（小时，默认 24），避免影响在途检索",
+    )
     return parser
 
 
@@ -99,6 +110,8 @@ async def main(
     *,
     prefer_optimized: bool | None = None,
     if_empty: bool = False,
+    prune_orphan_parents: bool = False,
+    orphan_grace_hours: int = 24,
 ) -> None:
     configure_logging(settings.logging.level)
 
@@ -126,6 +139,12 @@ async def main(
             )
             await pipeline.ingest(product, resume=if_empty)
 
+        if prune_orphan_parents:
+            await pipeline.prune_orphan_parents(
+                older_than_hours=orphan_grace_hours,
+                product_ids=product_ids,
+            )
+
         logger.info("RAG知识库构建完成", product_count=len(products))
 
 
@@ -140,5 +159,7 @@ if __name__ == "__main__":
             selected_ids,
             prefer_optimized=args.prefer_optimized,
             if_empty=args.if_empty,
+            prune_orphan_parents=args.prune_orphan_parents,
+            orphan_grace_hours=args.orphan_grace_hours,
         )
     )

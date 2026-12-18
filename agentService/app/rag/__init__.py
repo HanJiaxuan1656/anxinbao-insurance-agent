@@ -42,8 +42,15 @@ async def init_rag() -> ParentChunkRetriever:
 
     resources = AsyncExitStack()
     try:
-        vector_store = await resources.enter_async_context(open_vector_store())
-        target = ParentChunkRetriever(vector_store)
+        async def _open_store():
+            return await resources.enter_async_context(open_vector_store())
+
+        vector_store = await _open_store()
+        try:
+            target = ParentChunkRetriever(vector_store, store_factory=_open_store)
+        except TypeError:
+            # 兼容仅接受单参的测试替身
+            target = ParentChunkRetriever(vector_store)
     except BaseException:
         await resources.aclose()
         raise
