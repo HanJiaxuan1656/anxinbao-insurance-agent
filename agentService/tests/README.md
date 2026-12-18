@@ -53,6 +53,7 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/claim_and_plan_replay.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/early_v20.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/unique_order_quote.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/rag_source_manifest.sql
+psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/architecture_normalization.sql
 ```
 
 注册并发集成测试单独运行。它只使用所提供测试库内新建的随机 schema，完成后删除该 schema，不使用应用连接配置。在 `agentService` 目录为隔离测试库设置连接地址：

@@ -135,6 +135,7 @@ services:
       <<: *backend_env
       RAG_OPTIMIZED_DIR: /var/cache/hm-insurance/optimized
     volumes:
+      - ./agentService/data:/app/data:ro
       - rag_optimized_data:/var/cache/hm-insurance/optimized
     command: ["python", "scripts/ingest_rag.py", "--if-empty"]
     restart: "no"
@@ -154,6 +155,8 @@ services:
       rag-init:
         condition: service_completed_successfully
     environment: *backend_env
+    volumes:
+      - ./agentService/data:/app/data:ro
     ports:
       - "${BACKEND_PORT:-8001}:8001"
     extra_hosts:

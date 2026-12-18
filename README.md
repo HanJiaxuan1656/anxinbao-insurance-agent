@@ -186,12 +186,14 @@ hm-insurance/
 │   │   │   ├── middleware.py     # 首轮自动注入用户画像
 │   │   │   └── schemas.py        # State / RouteResult / 引用 reducer
 │   │   ├── rag/                  # 检索侧：pipeline / retriever / vector_store
-│   │   ├── modules/              # auth / chat / chat_thread / claim（含审核专用路由）/ human_ticket（含客服专用路由）/ insurance_plan / order / policy / pricing / product
+│   │   ├── modules/              # auth / chat / chat_thread / claim / human_ticket / insurance_plan / order / policy / pricing / product / audit
+│   │   ├── usecases/             # 跨领域用例编排与服务工厂（下单核保、资产汇总、推荐）
 │   │   ├── infra/                # 数据库连接池、checkpointer、会话锁
 │   │   ├── core/                 # 配置、日志、模型通道工厂、异常
 │   │   └── main.py               # 应用入口与生命周期
+│   ├── alembic/                  # Alembic 数据库版本迁移环境与脚本（0001_v25_baseline -> 0002_v26_rules_rbac_audit）
 │   ├── scripts/                  # 维护脚本（ingest_rag.py 条款入库 / eval_rag.py 检索评测 / eval_e2e.py 多轮评测 / export_demo_seed.py 演示数据导出）
-│   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款）
+│   ├── data/                     # 数据目录（kb 原条款 / rate_tables 费率表 / optimized 优化后条款，容器运行时卷挂载）
 │   ├── tests/                    # unittest 离线回归与隔离 PostgreSQL 集成测试
 │   ├── Dockerfile                # 后端服务容器镜像
 │   └── requirements.txt          # 后端运行依赖清单
@@ -213,7 +215,7 @@ hm-insurance/
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   ├── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
-│   └── postgres/migrations/      # 已初始化库的 V15 至 V24 幂等增量迁移
+│   └── postgres/migrations/      # 已初始化库的 V15 至 V26 幂等增量迁移
 ├── docs/
 │   ├── evaluation/               # RAG 检索基准、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
@@ -246,11 +248,11 @@ docker compose up -d --build
 - 可选启用 Milvus 可视化工具 Attu：`docker compose --profile tools up -d`（访问 <http://localhost:3000>）
 - 查看知识库首次导入日志：`docker compose logs -f rag-init`
 
-> 初次启动时，`rag-init` 会对条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准。后续重启先核对输入摘要、父块和向量，完整产品在解析或模型优化前跳过；生成的优化缓存保存在 `rag_optimized_data` 命名卷，镜像缓存仍可核验后回退使用。已有数据库请先按[迁移说明](deploy/postgres/migrations/README.md)升级至 V24。旧清单没有输入摘要，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若使用百炼 MaaS 专属推理接入点，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
+> 初次启动时，`rag-init` 会对条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准。后续重启先核对输入摘要、父块和向量，完整产品在解析或模型优化前跳过；静态条款数据与本地预设目录通过卷挂载 `./agentService/data:/app/data:ro` 提供（不再打入后端镜像），生成的优化缓存保存在 `rag_optimized_data` 命名卷。已有数据库请先按[迁移说明](deploy/postgres/migrations/README.md)升级至 V26（含 V25 基线规则、用户角色与工作台审计表）。旧清单没有输入摘要，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若使用百炼 MaaS 专属推理接入点，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
 
 #### 复现验证记录
 
-以下为较早版本的验证记录：Windows + Docker Desktop（Compose v2），`cp .env.example .env` 后填入 `DASHSCOPE_API_KEY`，单次执行 `docker compose up -d --build` 完成。当前版本新增了 V24 迁移和工作台手工输入要求；该历史记录不代表本次修复重新完成了全栈联调。
+以下为较早版本的验证记录（当时对应早期 V25 阶段）：Windows + Docker Desktop（Compose v2），`cp .env.example .env` 后填入 `DASHSCOPE_API_KEY`，单次执行 `docker compose up -d --build` 完成。现行版本已新增 V26 迁移、Alembic 演进与 `data/` 卷挂载解耦，工作台支持密钥与角色鉴权手工输入；该历史记录不代表本次修改重新完成了全栈容器联调。
 
 | 服务 | 镜像 | 状态 | 端口 |
 | --- | --- | --- | --- |
@@ -612,9 +614,9 @@ npm run lint
 npm run build
 ```
 
-前端 79 项测试覆盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、周岁严格匹配与保障期限展示、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心页签解析、保单/订单/理赔状态映射与画像格式化，以及客服工单与理赔审核工作台的状态流转、筛选与提交校验。新增真实 React 组件回归覆盖新建咨询等待期间发送、重复新建、切换/卸载后的迟到响应、密钥手工输入，以及其它证件的性别声明；登录请求覆盖显式 `login_type`。
+前端单元测试涵盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、周岁严格匹配与保障期限展示、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心汇总接口/懒加载与保单/订单/理赔状态映射、React Router 路由守卫与 404 回退、以及客服工单与理赔审核工作台的状态流转、筛选、审计轨迹与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端 434 项回归，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope、Milvus 或 PostgreSQL，只运行离线替代对象隔离的测试；配置层加载时仍要求 `DASHSCOPE_API_KEY` 存在，workflow 用占位值 `ci-placeholder` 满足校验，不发起真实模型调用。并发注册和迁移的隔离 PostgreSQL 验证命令见[后端测试说明](agentService/tests/README.md)。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端离线回归、PostgreSQL 16 服务容器初始化与 V25/V26/Alembic 迁移校验，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope 或 Milvus，配置层占位值 `ci-placeholder` 仅用于满足启动校验，不发起真实模型调用。并发注册和迁移的本地 PostgreSQL 验证命令见[后端测试说明](agentService/tests/README.md)。
 
 ## 已知限制
 
@@ -623,8 +625,8 @@ npm run build
 - **兜底节点（`fallback`）**：意图无法识别的兜底节点目前仍返回固定引导文案；理赔问答、自助报案与后台审核流转已完整接入。
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。
-- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式，且有 434 项后端与 79 项前端回归测试；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（工具前后与提示词边界对照，复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
-- **后台密钥与数据库迁移**：客服与理赔工作台使用共享密钥，持有者可读取全部工单完整联系方式与所有用户理赔案件，仅适用于本地/内网演示。密钥默认留空禁用，启用后手工输入，不注入前端；旧版本曾将自定义密钥配置到 `VITE_AGENT_TICKET_KEY` 的部署应更换后端密钥并重建前端。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V24 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化由 init SQL 完成。
+- **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式（新产物默认落盘至 `output/evaluation/`）；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
+- **后台密钥与数据库迁移**：客服与理赔工作台支持共享密钥与员工/管理员角色鉴权；共享密钥默认留空禁用，启用后手工输入，不注入前端；旧版本曾将自定义密钥配置到 `VITE_AGENT_TICKET_KEY` 的部署应更换后端密钥并重建前端。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V26 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License

@@ -1,3 +1,9 @@
+# 统一源码与脚本在仓库和跨平台检出时的换行符，减少 CRLF/LF 噪音。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
 # GitHub Linguist: 排除自动生成的演示数据，避免语言统计被单个大文件主导。
 # 不影响 Git 跟踪、clone/pull，也不影响 PostgreSQL 初始化执行该 SQL。
 deploy/postgres/init/03-seed-demo-data.sql linguist-detectable=false

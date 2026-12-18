@@ -27,7 +27,9 @@ else:  # python scripts/eval_e2e.py
 
 ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_PATH = ROOT / "docs" / "evaluation" / "e2e-multiturn-30.jsonl"
-RESULTS_DIR = ROOT / "docs" / "evaluation" / "results"
+_DEFAULT_RESULTS_DIR = ROOT / "docs" / "evaluation" / "results"
+RESULTS_DIR = _DEFAULT_RESULTS_DIR
+OUTPUT_DIR = ROOT / "output" / "evaluation"
 REPORT_PATH = ROOT / "docs" / "evaluation" / "e2e-multiturn-report.md"
 
 METRIC_VERSION = 4
@@ -452,12 +454,32 @@ def render_report(agg: dict, *, note: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
+def _collection_root() -> Path:
+    # 未被测试覆写 RESULTS_DIR 时，新采集结果默认写入本地忽略目录 output/evaluation/
+    return OUTPUT_DIR if RESULTS_DIR == _DEFAULT_RESULTS_DIR else RESULTS_DIR
+
+
 def latest_run() -> Path | None:
+    roots = [RESULTS_DIR]
+    if RESULTS_DIR == _DEFAULT_RESULTS_DIR and OUTPUT_DIR.is_dir():
+        roots.append(OUTPUT_DIR)
     candidates = sorted(
-        (d for d in RESULTS_DIR.glob("e2e-multiturn-*") if d.is_dir() and (d / "records.jsonl").exists()),
+        (
+            d
+            for base in roots
+            if base.is_dir()
+            for d in base.glob("e2e-multiturn-*")
+            if d.is_dir() and (d / "records.jsonl").exists()
+        ),
         key=lambda d: d.name,
     )
     return candidates[-1] if candidates else None
+
+
+def resolve_run_dir(name: str) -> Path:
+    if (OUTPUT_DIR / name).exists():
+        return OUTPUT_DIR / name
+    return RESULTS_DIR / name
 
 
 def run_score(run: Path, benchmark_path: Path, write_report: bool) -> int:
@@ -488,9 +510,13 @@ def run_score(run: Path, benchmark_path: Path, write_report: bool) -> int:
     if not meta.get("benchmark_sha256"):
         note += "历史归档缺少采集时的题库、源码和配置指纹，无法还原当时的全部运行条件。"
     report = render_report(agg, note=note)
-    # 保留早期报告及其原始统计口径，方便复查。新采集仍在运行目录写入报告。
+    # 保留 docs/evaluation/results 下的归档报告不原地覆写，新产出及重算报告统一落盘至 output/evaluation
     legacy = meta_path.exists() and meta.get("metric_version", 1) < METRIC_VERSION
-    out = ROOT / "output" / "evaluation" / run.name if legacy else run
+    try:
+        in_archive = run.resolve().is_relative_to(_DEFAULT_RESULTS_DIR.resolve())
+    except OSError:
+        in_archive = False
+    out = (OUTPUT_DIR / run.name) if (legacy or in_archive) else run
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(agg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "report.md").write_text(report, encoding="utf-8")
@@ -668,8 +694,11 @@ async def run_collect(args, benchmark_path: Path) -> int:
         group_names = group_names[: args.limit]
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    out_dir = RESULTS_DIR / f"e2e-multiturn-{stamp}-{git_output('rev-parse', '--short', 'HEAD') or 'unknown'}"
-    out_dir.mkdir(parents=True, exist_ok=False)
+    base_dir = _collection_root()
+    out_dir = base_dir / f"e2e-multiturn-{stamp}-{git_output('rev-parse', '--short', 'HEAD') or 'unknown'}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if (out_dir / "records.jsonl").exists():
+        raise FileExistsError(f"运行目录已存在评测记录：{out_dir}")
     selected_benchmark = out_dir / "benchmark.jsonl"
     selected_benchmark.write_text(
         "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases),
@@ -744,7 +773,7 @@ def main() -> int:
         return run_self_check()
     run = None
     if args.score:
-        run = (RESULTS_DIR / args.run) if args.run else latest_run()
+        run = resolve_run_dir(args.run) if args.run else latest_run()
         if run is None or not (run / "records.jsonl").exists():
             print("未找到可重算的运行记录，请先用 --collect 采集", file=sys.stderr)
             return 2

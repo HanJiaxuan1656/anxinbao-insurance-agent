@@ -37,6 +37,7 @@ if str(AGENT_SERVICE) not in sys.path:
 BENCHMARK_PATH = ROOT / "docs" / "evaluation" / "rag-reviewed-30.jsonl"
 RESULTS_DIR = ROOT / "docs" / "evaluation" / "results"
 ARCHIVE_DIR = RESULTS_DIR / "2026-12-02-rag-30-4modes"
+OUTPUT_DIR = ROOT / "output" / "evaluation" / "rag"
 REPORT_MD_PATH = ROOT / "docs" / "evaluation" / "rag-30-4modes-report.md"
 
 MODES = ("dense", "bm25", "hybrid", "hybrid_rerank")
@@ -263,11 +264,13 @@ def run_offline(archive: Path, benchmark_path: Path, write_report: bool) -> int:
     if not records_path.exists() or not archived_path.exists():
         print(f"归档目录缺少 records.jsonl 或 report.json：{archive}", file=sys.stderr)
         return 2
-    records = [json.loads(line) for line in records_path.open(encoding="utf-8") if line.strip()]
+    with records_path.open(encoding="utf-8") as records_file:
+        records = [json.loads(line) for line in records_file if line.strip()]
     benchmark = load_benchmark(benchmark_path)
     agg = aggregate(records, benchmark)
 
-    archived = json.load(archived_path.open(encoding="utf-8"))
+    with archived_path.open(encoding="utf-8") as archived_file:
+        archived = json.load(archived_file)
     maximum, diffs = compare_with_archive(agg, archived)
     print(f"离线重算：{len(records)} 条逐题记录，{len(benchmark)} 题基准集，{len(MODES)} 种模式")
     for mode in MODES:
@@ -286,8 +289,14 @@ def run_offline(archive: Path, benchmark_path: Path, write_report: bool) -> int:
         "重算生成；与 2026-12-02 归档报告逐项比对一致。"
     )
     report_text = render_report(agg, note=note)
-    (archive / "report.md").write_text(report_text, encoding="utf-8")
-    print(f"重建报告已写入 {archive / 'report.md'}")
+    try:
+        in_archive = archive.resolve().is_relative_to(RESULTS_DIR.resolve())
+    except OSError:
+        in_archive = False
+    out_dir = (OUTPUT_DIR / f"offline-{archive.name}") if in_archive else archive
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "report.md").write_text(report_text, encoding="utf-8")
+    print(f"重建报告已写入 {out_dir / 'report.md'}")
     if write_report:
         REPORT_MD_PATH.write_text(report_text, encoding="utf-8")
         print(f"已覆盖 {REPORT_MD_PATH}")
@@ -573,6 +582,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="在线模式只跑前 N 题（接口 smoke 验证用）",
     )
     parser.add_argument(
+        "--output",
+        default=None,
+        metavar="DIR",
+        help="在线模式输出目录（默认写入 output/evaluation/rag/）",
+    )
+    parser.add_argument(
         "--write-report",
         action="store_true",
         help="离线模式额外把重建报告覆盖写入 docs/evaluation/rag-30-4modes-report.md",
@@ -596,7 +611,12 @@ def main() -> int:
         print(f"未知检索模式：{invalid}，可选 {MODES}", file=sys.stderr)
         return 2
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out_dir = RESULTS_DIR / f"{stamp}-live-{git_short_hash()}"
+    if getattr(args, "output", None):
+        out_dir = Path(args.output)
+        if not out_dir.is_absolute():
+            out_dir = ROOT / out_dir
+    else:
+        out_dir = OUTPUT_DIR / f"{stamp}-live-{git_short_hash()}"
     return asyncio.run(
         run_live(benchmark_path, out_dir, args.k, args.fetch_k, args.limit, modes)
     )

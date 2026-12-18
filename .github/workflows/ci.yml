@@ -47,3 +47,60 @@ jobs:
       - name: 构建
         working-directory: frontend
         run: npm run build
+
+  postgres:
+    name: PostgreSQL 初始化、V25 迁移与并发集成测试
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: insurance
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: insurance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 PostgreSQL 客户端
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agentService/requirements.txt
+      - name: 安装后端依赖
+        run: pip install -r agentService/requirements.txt
+      - name: 验证 init SQL、V25/V26 迁移幂等及 Alembic 升级
+        env:
+          PGPASSWORD: ci_password
+        run: |
+          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/01-init-biz-schema.sql
+          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/02-init-agent-schema.sql
+          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/03-seed-demo-data.sql
+          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V25__architecture_normalization.sql
+          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
+          cd agentService
+          ALEMBIC_DATABASE_URL="postgresql+psycopg://insurance:ci_password@127.0.0.1:5432/insurance" DASHSCOPE_API_KEY="ci-placeholder" alembic stamp 0001_v25_baseline
+          ALEMBIC_DATABASE_URL="postgresql+psycopg://insurance:ci_password@127.0.0.1:5432/insurance" DASHSCOPE_API_KEY="ci-placeholder" alembic upgrade head
+      - name: 运行 PostgreSQL 迁移 SQL 回归脚本
+        env:
+          PGPASSWORD: ci_password
+        run: |
+          for test_file in deploy/postgres/tests/*.sql; do
+            echo "Running ${test_file}..."
+            psql -h 127.0.0.1 -U insurance -d insurance -X -v ON_ERROR_STOP=1 -f "${test_file}"
+          done
+      - name: 运行 PostgreSQL 并发注册集成测试
+        working-directory: agentService
+        env:
+          DASHSCOPE_API_KEY: ci-placeholder
+          HM_INSURANCE_TEST_POSTGRES_URL: postgresql+asyncpg://insurance:ci_password@127.0.0.1:5432/insurance
+        run: python -B -m unittest discover -s tests/integration -p test_auth_postgres.py -v

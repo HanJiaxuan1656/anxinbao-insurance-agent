@@ -6,6 +6,7 @@ __pycache__/
 .env.*
 !.env.example
 output/
+data/
 tests/
 .idea/
 .pytest_cache/
