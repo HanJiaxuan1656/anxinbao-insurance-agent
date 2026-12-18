@@ -43,11 +43,14 @@ export interface Product {
   status: string;
 }
 
+export type UserRole = 'user' | 'agent' | 'admin';
+
 export interface UserSummary {
   id: number;
   username: string;
   email: string;
   displayName: string | null;
+  role?: UserRole | string;
 }
 
 export interface AuthSession {
@@ -492,4 +495,28 @@ export interface OrderCreatePayload {
 export interface OrderPaymentResult {
   order: OrderRecord;
   policy: PolicyRecord;
+}
+
+export interface ProfileAssetsSummary {
+  policies_total: number;
+  active_policies_count: number;
+  orders_total: number;
+  plans_total: number;
+  claims_total: number;
+  tickets_total: number;
+  open_tickets_count: number;
+}
+
+export interface AgentAuditLogRecord {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  operator_type: string;
+  operator_id: number | null;
+  operator_name: string | null;
+  before_state: Record<string, unknown> | null;
+  after_state: Record<string, unknown> | null;
+  note: string | null;
+  created_at: string;
 }

@@ -21,6 +21,22 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'react-vendor';
             }
+            if (id.includes('@ant-design/icons')) {
+              return 'antd-icons';
+            }
+            if (id.includes('react-router') || id.includes('@remix-run/router')) {
+              return 'router-vendor';
+            }
+            if (
+              id.includes('@ant-design/') ||
+              id.includes('rc-') ||
+              id.includes('@rc-component/')
+            ) {
+              return 'antd-core';
+            }
+            if (id.includes('/antd/') || id.includes('\\antd\\')) {
+              return 'antd-ui';
+            }
             return 'vendor';
           },
         },

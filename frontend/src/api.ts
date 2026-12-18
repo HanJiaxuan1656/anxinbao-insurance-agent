@@ -7,6 +7,7 @@ import {
   type BackendUserPayload,
 } from './auth';
 import type {
+  AgentAuditLogRecord,
   AgentClaim,
   AgentClaimUpdatePayload,
   AgentTicket,
@@ -34,6 +35,7 @@ import type {
   PremiumQuote,
   PricingSchema,
   Product,
+  ProfileAssetsSummary,
   UserSummary,
 } from './types';
 
@@ -739,6 +741,37 @@ export function listAgentClaimsPage(
   if (status && status !== 'all') params.set('status', status);
   return agentRequest<PageResult<AgentClaim>>(
     `/agent/claims/page?${params.toString()}`,
+    key,
+    { signal },
+  );
+}
+
+export function getProfileSummary(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<ProfileAssetsSummary> {
+  return authorizedRequest<ProfileAssetsSummary>('/profile/summary', accessToken, { signal });
+}
+
+export function listAgentTicketAuditLogs(
+  key: string,
+  ticketId: string,
+  signal?: AbortSignal,
+): Promise<AgentAuditLogRecord[]> {
+  return agentRequest<AgentAuditLogRecord[]>(
+    `/agent/human-tickets/${encodeURIComponent(ticketId)}/audit-logs`,
+    key,
+    { signal },
+  );
+}
+
+export function listAgentClaimAuditLogs(
+  key: string,
+  claimId: string,
+  signal?: AbortSignal,
+): Promise<AgentAuditLogRecord[]> {
+  return agentRequest<AgentAuditLogRecord[]>(
+    `/agent/claims/${encodeURIComponent(claimId)}/audit-logs`,
     key,
     { signal },
   );

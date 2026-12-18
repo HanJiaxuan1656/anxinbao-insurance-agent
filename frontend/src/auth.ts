@@ -9,6 +9,7 @@ export interface BackendUserPayload {
   email: string;
   display_name?: string | null;
   displayName?: string | null;
+  role?: string;
 }
 
 export interface BackendAuthPayload {
@@ -22,6 +23,7 @@ export function normalizeUserSummary(raw: BackendUserPayload): UserSummary {
     username: raw.username,
     email: raw.email,
     displayName: raw.displayName ?? raw.display_name ?? null,
+    role: typeof raw.role === 'string' ? raw.role : 'user',
   };
 }
 
@@ -55,6 +57,7 @@ export function parseStoredSession(value: string | null): AuthSession | null {
         email: parsed.user.email,
         displayName:
           typeof parsed.user.displayName === 'string' ? parsed.user.displayName : null,
+        role: typeof parsed.user.role === 'string' ? parsed.user.role : 'user',
       },
     };
   } catch {

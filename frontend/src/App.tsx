@@ -1,9 +1,11 @@
 import { Spin } from 'antd';
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
 import { ApiError, getCurrentUser } from './api';
 import { clearSession, readSession, saveSession } from './auth';
 import { HomePage } from './HomePage';
+import { NotFoundPage } from './NotFoundPage';
 import type { AuthSession } from './types';
 
 const AdvisorPage = lazy(() =>
@@ -18,11 +20,6 @@ const AgentTicketPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('./ProfilePage').then((module) => ({ default: module.ProfilePage })),
 );
-
-function navigate(path: string) {
-  window.history.pushState({}, '', path);
-  window.dispatchEvent(new PopStateEvent('popstate'));
-}
 
 function applyPath(target: {
   productId: string;
@@ -45,20 +42,32 @@ function isProtectedRoute(pathname: string): boolean {
   return pathname === '/advisor' || pathname === '/apply' || pathname === '/profile';
 }
 
+interface ProtectedRouteProps {
+  session: AuthSession | null;
+  children: ReactElement;
+}
+
+function ProtectedRoute({ session, children }: ProtectedRouteProps) {
+  const location = useLocation();
+  if (!session) {
+    const authTarget = `${location.pathname}${location.search}`;
+    return <Navigate to="/" state={{ authTarget }} replace />;
+  }
+  return children;
+}
+
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [advisorPrefill, setAdvisorPrefill] = useState('');
   const clearPrefill = useCallback(() => setAdvisorPrefill(''), []);
-  const [path, setPath] = useState(window.location.pathname);
   const [session, setSession] = useState<AuthSession | null>(() => readSession());
 
   useEffect(() => {
-    const updatePath = () => {
-      if (window.location.pathname !== '/advisor') setAdvisorPrefill('');
-      setPath(window.location.pathname);
-    };
-    window.addEventListener('popstate', updatePath);
-    return () => window.removeEventListener('popstate', updatePath);
-  }, []);
+    if (location.pathname !== '/advisor') {
+      setAdvisorPrefill('');
+    }
+  }, [location.pathname]);
 
   const accessToken = session?.accessToken;
   useEffect(() => {
@@ -76,30 +85,32 @@ export default function App() {
         if (reason instanceof ApiError && reason.status === 401) {
           clearSession();
           setSession(null);
-          if (isProtectedRoute(window.location.pathname)) {
-            navigate('/');
+          if (isProtectedRoute(location.pathname)) {
+            navigate('/', { replace: true });
           }
         }
       });
     return () => controller.abort();
-  }, [accessToken]);
+  }, [accessToken, location.pathname, navigate]);
 
-  function authenticated(nextSession: AuthSession) {
+  const authenticated = useCallback((nextSession: AuthSession) => {
     saveSession(nextSession);
     setSession(nextSession);
-  }
+  }, []);
 
-  function logout() {
+  const logout = useCallback(() => {
     clearSession();
     setSession(null);
-    if (isProtectedRoute(path)) navigate('/');
-  }
+    if (isProtectedRoute(location.pathname)) {
+      navigate('/', { replace: true });
+    }
+  }, [location.pathname, navigate]);
 
   const sessionExpired = useCallback(() => {
     clearSession();
     setSession(null);
-    navigate('/');
-  }, []);
+    navigate('/', { replace: true });
+  }, [navigate]);
 
   const pageFallback = (
     <div className="chat-loading" style={{ minHeight: '100vh' }}>
@@ -107,90 +118,114 @@ export default function App() {
     </div>
   );
 
-  // 独立工作台：使用 X-Agent-Key 访问，首页提供直达入口，不依赖用户登录态。
-  if (path === '/agent/tickets' || path === '/agent/claims') {
-    return (
-      <Suspense fallback={pageFallback}>
-        <AgentTicketPage
-          initialTab={path === '/agent/claims' ? 'claims' : 'tickets'}
-          onBackHome={() => navigate('/')}
-        />
-      </Suspense>
-    );
-  }
+  const routeState = location.state as { authTarget?: string } | null;
+  const authTarget =
+    typeof routeState?.authTarget === 'string' && routeState.authTarget.startsWith('/')
+      ? routeState.authTarget
+      : null;
 
-  if (path === '/advisor' && session) {
-    return (
-      <Suspense fallback={pageFallback}>
-        <AdvisorPage
-          initialInput={advisorPrefill}
-          onPrefillConsumed={clearPrefill}
-          session={session}
-          onBack={() => navigate('/')}
-          onGoProfile={() => navigate('/profile')}
-          onSessionExpired={sessionExpired}
-          onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'advisor' }))}
-        />
-      </Suspense>
-    );
-  }
-
-  if (path === '/profile' && session) {
-    return (
-      <Suspense fallback={pageFallback}>
-        <ProfilePage
-          session={session}
-          onBackHome={() => navigate('/')}
-          onGoAdvisor={() => navigate('/advisor')}
-          onSessionExpired={sessionExpired}
-          onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'profile' }))}
-        />
-      </Suspense>
-    );
-  }
-
-  if (path === '/apply' && session) {
-    const fromSource = new URLSearchParams(window.location.search).get('from');
-    const backTarget =
-      fromSource === 'home'
-        ? '/'
-        : fromSource === 'profile'
-          ? '/profile?tab=plans'
-          : '/advisor?drawer=plans';
-    return (
-      <Suspense fallback={pageFallback}>
-        <ApplicationPage
-          session={session}
-          onBack={() => navigate(backTarget)}
-          onManualReview={(prefill) => {
-            setAdvisorPrefill(prefill);
-            navigate('/advisor');
-          }}
-          onNavigate={navigate}
-          onSessionExpired={sessionExpired}
-        />
-      </Suspense>
-    );
-  }
-
-  const initialAuthTarget =
-    path === '/profile'
-      ? '/profile'
-      : path === '/advisor'
-        ? '/advisor'
-        : path === '/apply'
-          ? `${window.location.pathname}${window.location.search}`
-          : null;
+  const fromSource = new URLSearchParams(location.search).get('from');
+  const applyBackTarget =
+    fromSource === 'home'
+      ? '/'
+      : fromSource === 'profile'
+        ? '/profile?tab=plans'
+        : '/advisor?drawer=plans';
 
   return (
-    <HomePage
-      session={session}
-      initialAuthTarget={initialAuthTarget}
-      onAuthenticated={authenticated}
-      onLogout={logout}
-      onConsult={() => navigate('/advisor')}
-      onProfile={() => navigate('/profile')}
-      onNavigate={navigate}
-    />
+    <Suspense fallback={pageFallback}>
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <HomePage
+              key={authTarget ?? 'home'}
+              session={session}
+              initialAuthTarget={authTarget}
+              onAuthenticated={authenticated}
+              onLogout={logout}
+              onConsult={() => navigate('/advisor')}
+              onProfile={() => navigate('/profile')}
+              onNavigate={(nextPath) => navigate(nextPath)}
+            />
+          }
+        />
+        <Route
+          path="/advisor"
+          element={
+            <ProtectedRoute session={session}>
+              <AdvisorPage
+                initialInput={advisorPrefill}
+                onPrefillConsumed={clearPrefill}
+                session={session!}
+                onBack={() => navigate('/')}
+                onGoProfile={() => navigate('/profile')}
+                onSessionExpired={sessionExpired}
+                onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'advisor' }))}
+              />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/profile"
+          element={
+            <ProtectedRoute session={session}>
+              <ProfilePage
+                session={session!}
+                onBackHome={() => navigate('/')}
+                onGoAdvisor={() => navigate('/advisor')}
+                onSessionExpired={sessionExpired}
+                onApplyProduct={(target) => navigate(applyPath({ ...target, from: 'profile' }))}
+              />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/apply"
+          element={
+            <ProtectedRoute session={session}>
+              <ApplicationPage
+                session={session!}
+                onBack={() => navigate(applyBackTarget)}
+                onManualReview={(prefill) => {
+                  setAdvisorPrefill(prefill);
+                  navigate('/advisor');
+                }}
+                onNavigate={(nextPath) => navigate(nextPath)}
+                onSessionExpired={sessionExpired}
+              />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/agent/tickets"
+          element={
+            <AgentTicketPage
+              initialTab="tickets"
+              onBackHome={() => navigate('/')}
+              onTabNavigate={(nextTab) =>
+                navigate(nextTab === 'claims' ? '/agent/claims' : '/agent/tickets', { replace: true })
+              }
+            />
+          }
+        />
+        <Route
+          path="/agent/claims"
+          element={
+            <AgentTicketPage
+              initialTab="claims"
+              onBackHome={() => navigate('/')}
+              onTabNavigate={(nextTab) =>
+                navigate(nextTab === 'claims' ? '/agent/claims' : '/agent/tickets', { replace: true })
+              }
+            />
+          }
+        />
+        <Route
+          path="*"
+          element={<NotFoundPage onBackHome={() => navigate('/')} />}
+        />
+      </Routes>
+    </Suspense>
   );
 }

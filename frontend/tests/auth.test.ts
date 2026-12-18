@@ -25,11 +25,12 @@ test('normalizeAuthSession 正确转换后端 snake_case 字段为前端会话�
       username: 'alice',
       email: 'alice@example.com',
       displayName: '爱丽丝',
+      role: 'user',
     },
   });
 });
 
-test('normalizeUserSummary 支持缺失 display_name 回退为 null', () => {
+test('normalizeUserSummary 支持缺失 display_name 回退为 null 与 role 透传', () => {
   assert.deepEqual(
     normalizeUserSummary({
       id: 1,
@@ -41,7 +42,17 @@ test('normalizeUserSummary 支持缺失 display_name 回退为 null', () => {
       username: 'bob',
       email: 'bob@example.com',
       displayName: null,
+      role: 'user',
     },
+  );
+  assert.equal(
+    normalizeUserSummary({
+      id: 2,
+      username: 'ops',
+      email: 'ops@example.com',
+      role: 'agent',
+    }).role,
+    'agent',
   );
 });
 
@@ -65,6 +76,6 @@ test('parseStoredSession 拒绝缺少 accessToken 的旧格式缓存及损坏数
   );
   assert.deepEqual(valid, {
     accessToken: 'valid-token',
-    user: { id: 9, username: 'carol', email: 'carol@example.com', displayName: null },
+    user: { id: 9, username: 'carol', email: 'carol@example.com', displayName: null, role: 'user' },
   });
 });

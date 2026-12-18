@@ -21,7 +21,20 @@ export function componentHarness(options = {}) {
     setItem: (key, value) => storage.set(key, value),
     removeItem: (key) => storage.delete(key),
   };
-  const browser = { location: { search: '', pathname: '/advisor' }, ...options.window };
+  const localMap = new Map(Object.entries(options.localStorage ?? {}));
+  const localStorage = {
+    getItem: (key) => localMap.get(key) ?? null,
+    setItem: (key, value) => localMap.set(key, String(value)),
+    removeItem: (key) => localMap.delete(key),
+  };
+  const browser = {
+    location: { search: '', pathname: '/advisor' },
+    history: { replaceState() {} },
+    localStorage,
+    addEventListener() {},
+    removeEventListener() {},
+    ...options.window,
+  };
   function widget(name) {
     if (!components.has(name)) {
       const Widget = React.forwardRef((props, ref) => React.createElement(name, { ...props, ref }, props.children));
@@ -29,6 +42,12 @@ export function componentHarness(options = {}) {
     }
     return components.get(name);
   }
+  components.set('Tabs', React.forwardRef((props, ref) => {
+    const activeItem = Array.isArray(props.items)
+      ? props.items.find((item) => item.key === props.activeKey) ?? props.items[0]
+      : null;
+    return React.createElement('Tabs', { ...props, ref }, activeItem ? activeItem.children : props.children);
+  }));
   const antd = new Proxy({}, { get: (_, name) => widget(String(name)) });
   antd.Input.TextArea = widget('Input.TextArea');
   antd.Input.Password = widget('Input.Password');
@@ -36,6 +55,14 @@ export function componentHarness(options = {}) {
   antd.Radio.Group = widget('Radio.Group');
   antd.Radio.Button = widget('Radio.Button');
   antd.Checkbox.Group = widget('Checkbox.Group');
+  antd.Form.Item = widget('Form.Item');
+  antd.Form.useForm = () => [{
+    resetFields() {},
+    setFieldsValue() {},
+    getFieldValue() { return undefined; },
+    getFieldsValue() { return {}; },
+    validateFields: async () => ({}),
+  }];
   const icons = new Proxy({}, { get: (_, name) => widget('Icon.' + String(name)) });
 
   function load(filename) {
@@ -58,7 +85,7 @@ export function componentHarness(options = {}) {
     };
     vm.runInNewContext(code, {
       module, exports: module.exports, require: localRequire, __vite_env__: options.env ?? {},
-      window: browser, sessionStorage, console, AbortController, DOMException, URLSearchParams, crypto: globalThis.crypto,
+      window: browser, sessionStorage, localStorage, console, AbortController, DOMException, URLSearchParams, crypto: globalThis.crypto,
       fetch: (...args) => options.fetch(...args),
     }, { filename });
     return module.exports;

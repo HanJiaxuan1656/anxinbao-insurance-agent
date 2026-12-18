@@ -1,0 +1,146 @@
+/* 客服工作台（独立密钥页面） */
+.agent-page {
+  background: #f0f5f4;
+  min-height: 100vh;
+  padding: 28px 32px 48px;
+}
+
+.agent-page__inner {
+  margin: 0 auto;
+  max-width: 1280px;
+}
+
+.agent-page__header {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.agent-page__header h1 {
+  color: #1d3134;
+  font-size: 22px;
+  margin: 0;
+}
+
+.agent-page__header p {
+  color: #6b7c7f;
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.agent-gate {
+  margin: 0 auto;
+  max-width: 420px;
+}
+
+.agent-gate__form {
+  display: grid;
+  gap: 12px;
+}
+
+.agent-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.agent-detail dl {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 18px;
+}
+
+.agent-detail dl > div {
+  background: #f5f8f8;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.agent-detail dt {
+  color: #7b898c;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.agent-detail dd {
+  color: #1d3134;
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-detail__wide {
+  grid-column: 1 / -1;
+}
+
+.agent-detail__form {
+  display: grid;
+  gap: 12px;
+}
+
+.agent-detail__form label {
+  display: grid;
+  gap: 6px;
+}
+
+.agent-detail__form label > span {
+  color: #52676a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+
+.agent-audit-trail {
+  border-top: 1px solid #e1eaea;
+  margin-top: 18px;
+  padding-top: 14px;
+}
+
+.agent-audit-trail h4 {
+  color: #1d3134;
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+
+.agent-audit-trail ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.agent-audit-trail li {
+  background: #f5f8f8;
+  border: 1px solid #e1eaea;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.agent-audit-trail__meta {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.agent-audit-trail__note {
+  color: #526165;
+  font-size: 12px;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .agent-detail dl {
+    grid-template-columns: 1fr;
+  }
+}
