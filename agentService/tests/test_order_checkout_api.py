@@ -26,13 +26,17 @@ from app.modules.insurance_plan.schemas import InsurancePlanDelete
 from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.order.router import get_order_service, router as order_router
 from app.modules.order.schemas import OrderCreate
-from app.modules.order.service import OrderService
 from app.modules.order.exceptions import InvalidOrderQuoteError
 from app.modules.order.underwriting import compute_policy_expiry
 from app.modules.policy.router import get_policy_service, router as policy_router
-from app.modules.policy.service import PolicyService
 from app.modules.pricing.router import get_pricing_service, router as pricing_router
 from app.modules.pricing.service import PricingService
+from app.usecases.factories import build_insurance_plan_service, build_policy_service
+from app.usecases.order_checkout import OrderCheckoutUseCase
+from tests.helpers.sqlite_schema import (
+    create_sqlite_tables,
+    seed_sqlite_underwriting_rules,
+)
 
 
 class AsyncSessionFacade:
@@ -94,199 +98,27 @@ class OrderCheckoutApiTests(unittest.TestCase):
         self.item_id = uuid4()
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("CREATE TABLE users (id BIGINT PRIMARY KEY, username VARCHAR(80) NOT NULL)")
-            connection.exec_driver_sql("""
-                CREATE TABLE products (
-                    id BIGINT PRIMARY KEY,
-                    name VARCHAR(200) NOT NULL,
-                    clause_name VARCHAR(300) NOT NULL,
-                    category VARCHAR(50) NOT NULL,
-                    insurer VARCHAR(120) NOT NULL,
-                    image_url TEXT,
-                    description TEXT,
-                    min_premium NUMERIC(14,2),
-                    max_premium NUMERIC(14,2),
-                    target_group VARCHAR(300),
-                    highlights TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE product_pricing_schemas (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    scenario VARCHAR(80) NOT NULL,
-                    schema_version VARCHAR(80) NOT NULL,
-                    schema_json JSON NOT NULL,
-                    schema_hash VARCHAR(64),
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    activated_at DATETIME
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurer_api_adapters (
-                    id CHAR(32) PRIMARY KEY,
-                    insurer_code VARCHAR(80) NOT NULL UNIQUE,
-                    adapter_type VARCHAR(40) NOT NULL,
-                    adapter_name VARCHAR(120) NOT NULL,
-                    base_url VARCHAR(500),
-                    auth_type VARCHAR(40) NOT NULL DEFAULT 'none',
-                    config JSON NOT NULL DEFAULT '{}',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE product_pricing_bindings (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    pricing_schema_id CHAR(32) NOT NULL REFERENCES product_pricing_schemas(id),
-                    adapter_id CHAR(32) NOT NULL REFERENCES insurer_api_adapters(id),
-                    external_product_code VARCHAR(120) NOT NULL,
-                    api_code VARCHAR(120) NOT NULL,
-                    field_mapping JSON NOT NULL DEFAULT '{}',
-                    response_mapping JSON NOT NULL DEFAULT '{}',
-                    mock_config JSON NOT NULL DEFAULT '{}',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE rate_plans (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    plan_code VARCHAR(80) NOT NULL,
-                    plan_name VARCHAR(200) NOT NULL,
-                    rate_type VARCHAR(50) NOT NULL,
-                    currency VARCHAR(10) NOT NULL DEFAULT 'CNY',
-                    required_params JSON NOT NULL DEFAULT '[]',
-                    optional_params JSON NOT NULL DEFAULT '[]',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE rate_table_items (
-                    id CHAR(32) PRIMARY KEY,
-                    rate_file_id CHAR(32),
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    plan_code VARCHAR(80) NOT NULL,
-                    rate_type VARCHAR(50) NOT NULL,
-                    age_min INT,
-                    age_max INT,
-                    gender VARCHAR(20) NOT NULL DEFAULT 'all',
-                    occupation_class VARCHAR(20) NOT NULL DEFAULT 'all',
-                    social_security VARCHAR(20) NOT NULL DEFAULT 'all',
-                    payment_period VARCHAR(50),
-                    coverage_period VARCHAR(50),
-                    coverage_amount NUMERIC(14,2),
-                    deductible NUMERIC(14,2),
-                    dimensions JSON NOT NULL DEFAULT '{}',
-                    rate_value NUMERIC(18,6),
-                    premium NUMERIC(14,2),
-                    source_page INT,
-                    source_table VARCHAR(200),
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE premium_quotes (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT REFERENCES users(id),
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    request_params JSON NOT NULL,
-                    result JSON NOT NULL,
-                    total_premium NUMERIC(14,2) NOT NULL,
-                    pricing_mode VARCHAR(30) NOT NULL,
-                    expires_at DATETIME NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    pricing_schema_id CHAR(32),
-                    schema_version VARCHAR(80),
-                    adapter_id CHAR(32),
-                    answers JSON,
-                    external_request JSON,
-                    external_response JSON
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plans (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    plan_name VARCHAR(120) NOT NULL,
-                    summary TEXT,
-                    insured_profile JSON NOT NULL DEFAULT '{}',
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plan_items (
-                    id CHAR(32) PRIMARY KEY,
-                    plan_id CHAR(32) NOT NULL REFERENCES insurance_plans(id) ON DELETE CASCADE,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    priority INTEGER NOT NULL,
-                    recommendation_reason TEXT,
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE orders (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    thread_id CHAR(32),
-                    order_number VARCHAR(40) NOT NULL UNIQUE,
-                    confirmation_id VARCHAR(60) UNIQUE,
-                    idempotency_key VARCHAR(160) UNIQUE,
-                    idempotency_fingerprint VARCHAR(64),
-                    items JSON NOT NULL,
-                    quote_ids JSON NOT NULL,
-                    total_premium NUMERIC(14,2) NOT NULL,
-                    recommendation_snapshot JSON,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE policies (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    policy_number VARCHAR(60) NOT NULL UNIQUE,
-                    status VARCHAR(20) NOT NULL,
-                    effective_at DATETIME NOT NULL,
-                    expires_at DATETIME,
-                    application_no VARCHAR(60) UNIQUE,
-                    holder_name VARCHAR(80),
-                    insured_name VARCHAR(80),
-                    insured_id_no_masked VARCHAR(40),
-                    insured_phone VARCHAR(40),
-                    coverage_amount NUMERIC(14,2),
-                    premium_amount NUMERIC(14,2),
-                    payment_frequency VARCHAR(30),
-                    beneficiary JSON,
-                    policy_snapshot JSON,
-                    coverage_snapshot JSON,
-                    paid_at DATETIME,
-                    issued_at DATETIME,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
+            create_sqlite_tables(
+                connection,
+                tables=(
+                    "users",
+                    "products",
+                    "product_underwriting_rules",
+                    "rate_table_files",
+                    "rate_plans",
+                    "rate_table_items",
+                    "product_pricing_schemas",
+                    "insurer_api_adapters",
+                    "product_pricing_bindings",
+                    "premium_quotes",
+                    "insurance_plans",
+                    "insurance_plan_items",
+                    "orders",
+                    "policies",
+                ),
+            )
 
-            connection.exec_driver_sql("INSERT INTO users VALUES (11, 'owner'), (22, 'other')")
+            connection.exec_driver_sql("INSERT INTO users (id, username) VALUES (11, 'owner'), (22, 'other')")
             connection.exec_driver_sql("""
                 INSERT INTO products (id, name, clause_name, category, insurer, min_premium, target_group, status)
                 VALUES
@@ -294,6 +126,15 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 (16, '安心百万医疗险2026', 'p16.md', 'medical', '安和财险', 210.00, '30天-70周岁', 'active'),
                 (19, '安和传世2026增额终身寿险', 'p19.md', 'life', '安和人寿', 5000.00, '30天-60周岁', 'active'),
                 (20, '恒安福寿定期寿险B款', '恒安人寿恒安福寿定期寿险B款条款.md', 'life', '恒安人寿', 600.00, '18-60周岁', 'active')
+            """)
+            seed_sqlite_underwriting_rules(connection, (20,))
+            connection.exec_driver_sql("""
+                INSERT INTO product_underwriting_rules
+                (product_id, age_min, age_max, min_days, periods, occupation_options)
+                VALUES
+                (13, 0, 50, 28, '["to_70", "lifetime"]', '[]'),
+                (16, 0, 70, 30, '["1y"]', '[]'),
+                (19, 0, 60, 30, '["lifetime"]', '[]')
             """)
             connection.execute(
                 text("""
@@ -328,9 +169,9 @@ class OrderCheckoutApiTests(unittest.TestCase):
         app.include_router(plan_router)
 
         app.dependency_overrides[get_pricing_service] = lambda: PricingService(self.facade)
-        app.dependency_overrides[get_order_service] = lambda: OrderService(self.facade)
-        app.dependency_overrides[get_policy_service] = lambda: PolicyService(self.facade)
-        app.dependency_overrides[get_insurance_plan_service] = lambda: InsurancePlanService(self.facade)
+        app.dependency_overrides[get_order_service] = lambda: OrderCheckoutUseCase(self.facade)
+        app.dependency_overrides[get_policy_service] = lambda: build_policy_service(self.facade)
+        app.dependency_overrides[get_insurance_plan_service] = lambda: build_insurance_plan_service(self.facade)
         app.dependency_overrides[get_current_user_id] = lambda: self.current_user
         self.client = TestClient(app)
 
@@ -559,7 +400,8 @@ class OrderCheckoutApiTests(unittest.TestCase):
             target.pop("plan_item_id", None)
             target.update(refs)
         self.db_session.execute(text("""
-            UPDATE orders SET items=:items, recommendation_snapshot=:snapshot WHERE id=:id
+            UPDATE orders SET items=:items, recommendation_snapshot=:snapshot,
+                              plan_id=NULL, plan_item_id=NULL WHERE id=:id
         """), {"items": json.dumps([item]), "snapshot": json.dumps(snapshot), "id": UUID(order["id"]).hex})
         if legacy:
             self.db_session.execute(text("UPDATE insurance_plans SET status='uninsured'"))
@@ -581,7 +423,9 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 response = self.client.post('/api/v1/orders', json=self._checkout_payload(quote['id'], age))
                 self.assertEqual(response.status_code, 422)
                 self.assertEqual(response.json()['code'], 'UNDERWRITING_REJECTED')
-        self.db_session.execute(text("UPDATE products SET target_group='0-17周岁' WHERE id=16"))
+        self.db_session.execute(text(
+            "UPDATE product_underwriting_rules SET age_min=0, age_max=17, min_days=0 WHERE product_id=16"
+        ))
         self.db_session.commit()
         for original, actual_age in ((quote, 30), (self._create_quote(age=17), 18)):
             response = self.client.post('/api/v1/orders', json=self._checkout_payload(original['id'], actual_age))
@@ -729,7 +573,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
             VALUES (:id, :owner, '可删除方案', 'uninsured')
         """), {"id": other_id.hex, "owner": self.owner})
         self.db_session.commit()
-        deleted = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+        deleted = asyncio.run(build_insurance_plan_service(self.facade).delete_plan(
             self.owner, InsurancePlanDelete(all_plans=True)
         ))
         self.assertEqual(deleted.affected_plan_ids, [other_id])
@@ -773,7 +617,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
         self._replace_order_refs(order, {"plan_id": "bad", "plan_item_id": [1]}, refs, legacy=True)
         plan_url = f"/api/v1/insurance-plans/{self.plan_id}"
         self.assertEqual(self.client.delete(plan_url).status_code, 409)
-        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+        result = asyncio.run(build_insurance_plan_service(self.facade).delete_plan(
             self.owner, InsurancePlanDelete(all_plans=True)
         ))
         self.assertEqual(result.protected_plan_ids, [self.plan_id])
@@ -820,7 +664,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
             {},
             legacy=True,
         )
-        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+        result = asyncio.run(build_insurance_plan_service(self.facade).delete_plan(
             self.owner, InsurancePlanDelete(all_plans=True)
         ))
         self.assertEqual(result.protected_plan_ids, [self.plan_id])
@@ -834,7 +678,8 @@ class OrderCheckoutApiTests(unittest.TestCase):
             "items=json_insert(items, '$[1]', json_object('product_id', 16))",
             "recommendation_snapshot='[false]'",
             "items=json_remove(items,'$[0].plan_id','$[0].plan_item_id'), "
-            "recommendation_snapshot=json_remove(recommendation_snapshot,'$.plan_id','$.plan_item_id')",
+            "recommendation_snapshot=json_remove(recommendation_snapshot,'$.plan_id','$.plan_item_id'), "
+            "plan_id=NULL, plan_item_id=NULL",
         ):
             with self.subTest(change=change):
                 self.db_session.execute(text("UPDATE orders SET items=:items, recommendation_snapshot=:snapshot"),
@@ -864,7 +709,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
             INSERT INTO insurance_plans (id,user_id,plan_name,status) VALUES (:id,:user,'无关方案','uninsured')
         """), {"id": other_id.hex, "user": self.owner})
         self.db_session.commit()
-        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+        result = asyncio.run(build_insurance_plan_service(self.facade).delete_plan(
             self.owner, InsurancePlanDelete(all_plans=True)
         ))
         self.assertEqual(result.protected_plan_ids, [self.plan_id])
@@ -894,7 +739,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
             {"plan_id": str(self.plan_id), "plan_item_id": str(self.item_id)},
             {"plan_id": str(other_plan), "plan_item_id": str(other_item)},
         )
-        result = asyncio.run(InsurancePlanService(self.facade).delete_plan(
+        result = asyncio.run(build_insurance_plan_service(self.facade).delete_plan(
             self.owner, InsurancePlanDelete(all_plans=True)
         ))
         self.assertEqual(set(result.protected_plan_ids), {self.plan_id, other_plan})
@@ -982,7 +827,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 await asyncio.sleep(0)
 
             with patch.object(self.facade, "commit", cancel_before_commit):
-                task = asyncio.create_task(OrderService(self.facade).pay_order(self.owner, UUID(order["id"])))
+                task = asyncio.create_task(OrderCheckoutUseCase(self.facade).pay_order(self.owner, UUID(order["id"])))
                 with self.assertRaises(asyncio.CancelledError):
                     await task
 
@@ -1021,7 +866,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
     def test_legacy_pending_order_without_matching_quote_cannot_issue_but_can_cancel(self):
         for change in (
             "UPDATE orders SET quote_ids='[]' WHERE status='pending_payment'",
-            "DELETE FROM premium_quotes",
+            "UPDATE orders SET quote_id=NULL; DELETE FROM premium_quotes",
             "UPDATE premium_quotes SET user_id=22",
             "UPDATE premium_quotes SET product_id=16",
             "UPDATE premium_quotes SET total_premium=1",
@@ -1031,7 +876,8 @@ class OrderCheckoutApiTests(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 order = self._create_order(self._plan_payload())
-                self.db_session.execute(text(change))
+                for statement in change.split(";"):
+                    self.db_session.execute(text(statement.strip()))
                 self.db_session.commit()
                 url = f"/api/v1/orders/{order['id']}"
                 denied = self.client.post(url + "/pay")
@@ -1127,7 +973,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
         from app.modules.order.exceptions import OrderConflictError
 
         data = OrderCreate.model_validate(self._plan_payload())
-        service = OrderService(self.facade)
+        service = OrderCheckoutUseCase(self.facade)
         for index_name, expected in (("uk_orders_active_quote", OrderConflictError),
                                      ("orders_order_number_key", IntegrityError)):
             error = Exception("duplicate key")
@@ -1250,7 +1096,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
         data = OrderCreate.model_validate(self._checkout_payload(
             self._create_quote()["id"], client_request_id="two-simultaneous-submits"
         ))
-        service = OrderService(self.facade)
+        service = OrderCheckoutUseCase(self.facade)
         lookup = service.repository.find_by_idempotency_key
         committed = []
 
@@ -1258,7 +1104,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
             previous = await lookup(key)
             if not committed:
                 with Session(self.engine, expire_on_commit=False) as other:
-                    committed.append(await OrderService(AsyncSessionFacade(other)).create_order(self.owner, data))
+                    committed.append(await OrderCheckoutUseCase(AsyncSessionFacade(other)).create_order(self.owner, data))
             return previous
 
         with patch.object(service.repository, "find_by_idempotency_key", interleaved_lookup):

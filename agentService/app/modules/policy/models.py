@@ -8,6 +8,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin, UpdateAtMixin
+import app.modules.auth.models  # noqa: F401
+import app.modules.product.models  # noqa: F401
 
 _JSONType = JSON().with_variant(JSONB(), "postgresql")
 
@@ -18,7 +20,7 @@ class Policy(Base, CreateAtMixin, UpdateAtMixin):
     __tablename__ = "policies"
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
     product_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("products.id"), nullable=False
     )

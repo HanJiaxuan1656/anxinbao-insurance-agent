@@ -75,6 +75,7 @@ class UserRead(BaseModel):
     username: str
     email: str
     display_name: str | None
+    role: str = "user"
     status: str
 
     model_config = ConfigDict(from_attributes=True)

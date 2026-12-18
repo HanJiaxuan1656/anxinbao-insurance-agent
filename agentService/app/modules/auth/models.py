@@ -18,6 +18,12 @@ class User(Base, CreateAtMixin, UpdateAtMixin):
     email: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(
+        String(30),
+        default="user",
+        server_default="user",
+        nullable=False,
+    )
     status: Mapped[str] = mapped_column(
         String(30),
         default="active",

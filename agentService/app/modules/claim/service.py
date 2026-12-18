@@ -1,6 +1,8 @@
+from collections.abc import Iterable
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -8,9 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, PaginationParams
 from app.core.exceptions import ApplicationError
-from app.modules.policy.coverage import can_report
-from app.modules.policy.repository import PolicyRepository
-from app.modules.policy.service import PolicyNotFoundError
+from app.infra.database import db_transaction
+from app.modules.audit.schemas import AgentOperator
+from app.modules.audit.service import AgentAuditService
+from app.modules.policy.coverage import as_utc, can_report
+from app.modules.policy.models import Policy
+from app.modules.policy.service import PolicyNotFoundError, PolicyService
+from app.modules.product.models import Product
+from app.modules.product.service import ProductService
 
 from .agent_schemas import (
     CLAIM_ALLOWED_TRANSITIONS,
@@ -18,8 +25,15 @@ from .agent_schemas import (
     AgentClaimRead,
     AgentClaimUpdate,
 )
+from .models import Claim
 from .repository import ClaimRepository
 from .schemas import ClaimCreate, ClaimDraft, ClaimRead, DirectClaimCreate
+
+
+class UserSummaryLookup(Protocol):
+    """按用户主键集合读取基础用户摘要的只读端口。"""
+
+    async def find_users_by_ids(self, user_ids: Iterable[int]) -> dict[int, Any]: ...
 
 
 class ClaimNotFoundError(ApplicationError):
@@ -77,20 +91,103 @@ class ClaimAmountMismatchError(ApplicationError):
 
 
 class ClaimService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        policy_service: PolicyService | None = None,
+        user_lookup: UserSummaryLookup | None = None,
+        audit_service: AgentAuditService | None = None,
+    ) -> None:
         self.session = session
         self.repository = ClaimRepository(session)
-        self.policy_repository = PolicyRepository(session)
+        self.policy_service = policy_service or PolicyService(session)
+        self.product_service = ProductService(session)
+        self.user_lookup = user_lookup
+        self.audit_service = audit_service or AgentAuditService(session)
+
+    @staticmethod
+    def _to_read(
+        claim: Claim,
+        policy: Policy | None,
+        product: Product | None,
+    ) -> ClaimRead:
+        return ClaimRead(
+            id=claim.id,
+            policy_id=claim.policy_id,
+            policy_number=policy.policy_number if policy else None,
+            product_id=claim.product_id,
+            product_name=product.name if product else None,
+            insurer=product.insurer if product else None,
+            claim_number=claim.claim_number,
+            claim_type=claim.claim_type,
+            requested_amount=claim.requested_amount,
+            approved_amount=claim.approved_amount,
+            amount=claim.amount,
+            incident_at=as_utc(claim.incident_at) if claim.incident_at else None,
+            description=claim.description,
+            status=claim.status,
+            review_note=claim.review_note,
+            submitted_at=claim.submitted_at,
+            reviewed_at=claim.reviewed_at,
+            updated_at=claim.updated_at,
+        )
+
+    async def _hydrate_claims(self, claims: list[Claim]) -> list[ClaimRead]:
+        if not claims:
+            return []
+        policies = await self.policy_service.list_by_ids(
+            [c.policy_id for c in claims if c.policy_id is not None]
+        )
+        products_list = await self.product_service.list_by_ids(
+            list({c.product_id for c in claims if c.product_id is not None})
+        )
+        products = {p.id: p for p in products_list}
+        return [
+            self._to_read(
+                claim,
+                policies.get(claim.policy_id) if claim.policy_id else None,
+                products.get(claim.product_id) if claim.product_id else None,
+            )
+            for claim in claims
+        ]
+
+    async def _hydrate_agent_claims(self, claims: list[Claim]) -> list[AgentClaimRead]:
+        if not claims:
+            return []
+        policies = await self.policy_service.list_by_ids(
+            [c.policy_id for c in claims if c.policy_id is not None]
+        )
+        products_list = await self.product_service.list_by_ids(
+            list({c.product_id for c in claims if c.product_id is not None})
+        )
+        products = {p.id: p for p in products_list}
+        users = (
+            await self.user_lookup.find_users_by_ids([c.user_id for c in claims])
+            if self.user_lookup is not None
+            else {}
+        )
+        return [
+            AgentClaimRead.from_parts(
+                claim,
+                policies.get(claim.policy_id) if claim.policy_id else None,
+                products.get(claim.product_id) if claim.product_id else None,
+                users.get(claim.user_id),
+            )
+            for claim in claims
+        ]
 
     async def list_claims(self, user_id: int) -> list[ClaimRead]:
-        return await self.repository.list_by_user(user_id)
+        claims = await self.repository.list_by_user(user_id)
+        return await self._hydrate_claims(claims)
 
     async def list_claims_paged(
         self, user_id: int, pagination: PaginationParams
     ) -> PageResult[ClaimRead]:
         claims, total = await self.repository.list_by_user_paged(user_id, pagination)
+        items = await self._hydrate_claims(claims)
         return PageResult(
-            items=claims,
+            items=items,
             page=pagination.page,
             page_size=pagination.page_size,
             total=total,
@@ -100,13 +197,15 @@ class ClaimService:
         claim = await self.repository.find_owned(user_id, claim_id)
         if claim is None:
             raise ClaimNotFoundError
-        return claim
+        return (await self._hydrate_claims([claim]))[0]
 
     async def validate_claim_draft(
         self, user_id: int, data: ClaimCreate
     ) -> ClaimDraft:
         """校验对话理赔草稿对应的保单归属与保障状态，并补齐真实保单展示信息。"""
-        owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
+        owned = await self.policy_service.get_owned_policy_with_product(
+            user_id, data.policy_id
+        )
         if owned is None:
             raise PolicyNotFoundError
         policy, product = owned
@@ -124,16 +223,20 @@ class ClaimService:
         )
 
     async def create_claim(self, user_id: int, data: DirectClaimCreate) -> ClaimRead:
-        # 时间统一为 UTC，金额统一到分，避免等价的序列化形式导致误冲突。
         fields = [
-            str(data.policy_id), data.description,
+            str(data.policy_id),
+            data.description,
             format(data.amount, ".2f") if data.amount is not None else None,
-            data.incident_at.astimezone(timezone.utc).isoformat() if data.incident_at else None,
+            data.incident_at.astimezone(timezone.utc).isoformat()
+            if data.incident_at
+            else None,
         ]
         fingerprint = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
         async def replay() -> ClaimRead | None:
-            existing = await self.repository.find_by_request(user_id, data.client_request_id)
+            existing = await self.repository.find_by_request(
+                user_id, data.client_request_id
+            )
             if existing is None:
                 return None
             if existing.request_fingerprint != fingerprint:
@@ -141,29 +244,32 @@ class ClaimService:
             return await self.get_claim(user_id, existing.id)
 
         try:
-            # 已受理的报案即使重试时保单已到期也应返回原案件。
-            if existing := await replay():
-                return existing
-            owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
-            if owned is None:
-                raise PolicyNotFoundError
-            policy, product = owned
-            if not can_report(policy, data.incident_at):
-                raise PolicyNotClaimableError
-            created = await self.repository.create_for_policy(
-                user_id=user_id, policy=policy, product=product,
-                amount=data.amount, description=data.description, incident_at=data.incident_at,
-                client_request_id=data.client_request_id, request_fingerprint=fingerprint,
-            )
-            await self.session.commit()
-            return created
+            async with db_transaction(self.session):
+                if existing := await replay():
+                    return existing
+                owned = await self.policy_service.get_owned_policy_with_product(
+                    user_id, data.policy_id
+                )
+                if owned is None:
+                    raise PolicyNotFoundError
+                policy, product = owned
+                if not can_report(policy, data.incident_at):
+                    raise PolicyNotClaimableError
+                claim = await self.repository.create_claim_record(
+                    user_id=user_id,
+                    policy_id=policy.id,
+                    product_id=product.id,
+                    claim_type=product.category,
+                    amount=data.amount,
+                    description=data.description,
+                    incident_at=data.incident_at,
+                    client_request_id=data.client_request_id,
+                    request_fingerprint=fingerprint,
+                )
+                return self._to_read(claim, policy, product)
         except IntegrityError:
-            await self.session.rollback()
             if existing := await replay():
                 return existing
-            raise
-        except BaseException:
-            await self.session.rollback()
             raise
 
     async def create_or_get_claim_from_draft(
@@ -177,12 +283,13 @@ class ClaimService:
         """按 (thread_id, draft_id) 幂等创建对话报案理赔单。"""
         existing = await self.repository.find_by_idempotency(thread_id, draft_id)
         if existing is not None:
-            claim, policy, product = existing
-            if claim.user_id != user_id:
+            if existing.user_id != user_id:
                 raise ClaimConflictError
-            return self.repository._to_read(claim, policy, product)
+            return (await self._hydrate_claims([existing]))[0]
 
-        owned = await self.policy_repository.find_owned_orm(user_id, data.policy_id)
+        owned = await self.policy_service.get_owned_policy_with_product(
+            user_id, data.policy_id
+        )
         if owned is None:
             raise PolicyNotFoundError
         policy, product = owned
@@ -190,54 +297,55 @@ class ClaimService:
             raise PolicyNotClaimableError
 
         try:
-            created = await self.repository.create_for_policy(
-                user_id=user_id,
-                policy=policy,
-                product=product,
-                amount=data.amount,
-                description=data.description,
-                incident_at=data.incident_at,
-                thread_id=thread_id,
-                draft_id=draft_id,
-            )
-            await self.session.commit()
-            return created
+            async with db_transaction(self.session):
+                claim = await self.repository.create_claim_record(
+                    user_id=user_id,
+                    policy_id=policy.id,
+                    product_id=product.id,
+                    claim_type=product.category,
+                    amount=data.amount,
+                    description=data.description,
+                    incident_at=data.incident_at,
+                    thread_id=thread_id,
+                    draft_id=draft_id,
+                )
+                return self._to_read(claim, policy, product)
         except IntegrityError:
-            await self.session.rollback()
             existing = await self.repository.find_by_idempotency(thread_id, draft_id)
             if existing is None:
                 raise
-            claim, existing_policy, existing_product = existing
-            if claim.user_id != user_id:
+            if existing.user_id != user_id:
                 raise ClaimConflictError
-            return self.repository._to_read(claim, existing_policy, existing_product)
-        except BaseException:
-            await self.session.rollback()
-            raise
+            return (await self._hydrate_claims([existing]))[0]
 
     async def list_all_claims(
         self, status: str | None = None
     ) -> list[AgentClaimRead]:
-        return await self.repository.list_all(status)
+        claims = await self.repository.list_all(status)
+        return await self._hydrate_agent_claims(claims)
 
     async def list_all_claims_paged(
         self, pagination: PaginationParams, status: str | None = None
     ) -> PageResult[AgentClaimRead]:
         claims, total = await self.repository.list_all_paged(pagination, status)
+        items = await self._hydrate_agent_claims(claims)
         return PageResult(
-            items=claims,
+            items=items,
             page=pagination.page,
             page_size=pagination.page_size,
             total=total,
         )
 
     async def update_claim(
-        self, claim_id: UUID, data: AgentClaimUpdate
+        self,
+        claim_id: UUID,
+        data: AgentClaimUpdate,
+        *,
+        operator: AgentOperator | None = None,
     ) -> AgentClaimRead:
-        found = await self.repository.find_any_with_relations(claim_id)
-        if found is None:
+        claim = await self.repository.find_any_by_id(claim_id)
+        if claim is None:
             raise AgentClaimNotFoundError
-        claim, policy, product, user = found
 
         if data.expected_updated_at != claim.updated_at:
             raise ClaimReviewConflictError
@@ -252,7 +360,6 @@ class ClaimService:
                 f"当前状态「{current_label}」不允许变更为「{target_label}」"
             )
 
-        # 申请金额只作展示。退回重审时撤销旧核定，下一次通过必须重新核定。
         approved_amount = None
         if data.status == "approved":
             if data.approved_amount is None:
@@ -265,18 +372,32 @@ class ClaimService:
             if data.approved_amount is not None and data.approved_amount != approved_amount:
                 raise ClaimAmountMismatchError
 
-        # 即使同一时刻连续审核、状态未变，也必须推进版本时间。
+        before_state = {
+            "status": claim.status,
+            "approved_amount": str(claim.approved_amount) if claim.approved_amount is not None else None,
+            "review_note": claim.review_note,
+        }
         previous = claim.updated_at
         if previous.tzinfo is None:
             previous = previous.replace(tzinfo=timezone.utc)
         now = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
-        try:
-            updated = await self.repository.update_review_if_current(claim, data, now, approved_amount)
+        async with db_transaction(self.session):
+            updated = await self.repository.update_review_if_current(
+                claim, data, now, approved_amount
+            )
             if updated is None:
                 raise ClaimReviewConflictError
-            result = AgentClaimRead.from_parts(updated, policy, product, user)
-            await self.session.commit()
-        except BaseException:
-            await self.session.rollback()
-            raise
-        return result
+            await self.audit_service.record(
+                entity_type="claim",
+                entity_id=updated.id,
+                action="review_claim",
+                operator=operator or AgentOperator(),
+                before_state=before_state,
+                after_state={
+                    "status": updated.status,
+                    "approved_amount": str(updated.approved_amount) if updated.approved_amount is not None else None,
+                    "review_note": updated.review_note,
+                },
+                note=data.review_note,
+            )
+            return (await self._hydrate_agent_claims([updated]))[0]

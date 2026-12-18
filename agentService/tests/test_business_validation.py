@@ -31,8 +31,13 @@ from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
 from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.product.models import Product
-from app.modules.product.router import get_product_service, router
+from app.modules.product.router import (
+    get_product_service,
+    get_recommendation_service,
+    router,
+)
 from app.modules.product.service import ProductService
+from app.usecases.recommendation import CandidateRecommendationService
 
 
 def plan_payload(*items, **extra):
@@ -86,11 +91,14 @@ class ProductHttpTests(unittest.TestCase):
     def setUp(self):
         self.service = SimpleNamespace(
             list_products=AsyncMock(return_value=[]),
+        )
+        self.recommendation_service = SimpleNamespace(
             list_candidates=AsyncMock(return_value=[]),
         )
         app = FastAPI()
         app.include_router(router)
         app.dependency_overrides[get_product_service] = lambda: self.service
+        app.dependency_overrides[get_recommendation_service] = lambda: self.recommendation_service
         self.client = TestClient(app, raise_server_exceptions=False)
         self.addCleanup(self.client.close)
 
@@ -123,7 +131,7 @@ class ProductHttpTests(unittest.TestCase):
                     "/api/v1/products/candidates", params={"categories": "medical", **params}
                 )
                 self.assertEqual(response.status_code, 422)
-        self.service.list_candidates.assert_not_awaited()
+        self.recommendation_service.list_candidates.assert_not_awaited()
 
     def test_candidate_limit_boundaries_are_accepted(self):
         for limit in (1, 100):
@@ -133,7 +141,7 @@ class ProductHttpTests(unittest.TestCase):
                     params={"categories": "medical", "limit_per_category": limit, "premium_min": "100.01"},
                 )
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(self.service.list_candidates.await_args.kwargs["limit_per_category"], limit)
+                self.assertEqual(self.recommendation_service.list_candidates.await_args.kwargs["limit_per_category"], limit)
 
 
 class PlanSchemaTests(unittest.TestCase):
@@ -161,11 +169,15 @@ class PlanSchemaTests(unittest.TestCase):
 
 class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_service_validates_direct_call_before_querying_repository(self):
-        service = ProductService(None)
-        service.repository = SimpleNamespace(find_limited_by_category=AsyncMock(return_value=[]))
+        service = CandidateRecommendationService(None)
+        service.product_service = SimpleNamespace(
+            list_products=AsyncMock(return_value=[]),
+            list_active_ordered=AsyncMock(return_value=[]),
+        )
         with self.assertRaises(ValidationError):
             await service.list_candidates(["medical"], None, -1)
-        service.repository.find_limited_by_category.assert_not_awaited()
+        service.product_service.list_products.assert_not_awaited()
+        service.product_service.list_active_ordered.assert_not_awaited()
 
     async def test_valid_plan_locks_products_and_keeps_exact_total(self):
         session = FakeSession([
@@ -228,23 +240,29 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             patch.object(plan_workflow, "interrupt") as interrupt_mock,
         ):
             pre_result = await plan_workflow.validate_plan_node(
-                {"pending_plan": mismatched.model_dump(mode="json"), "retry_after_reject": 0}
+                {
+                    "pending_draft": {
+                        "kind": "plan",
+                        "payload": mismatched.model_dump(mode="json"),
+                        "draft_id": None,
+                    },
+                    "retry_state": {"kind": "plan_rework", "count": 0, "hint": None},
+                }
             )
         interrupt_mock.assert_not_called()
         self.assertIsInstance(pre_result, Command)
         self.assertEqual(pre_result.goto, "recommendation_plan")
-        self.assertIsNone(pre_result.update["pending_plan"])
-        self.assertIsNone(pre_result.update["pending_draft_id"])
-        self.assertEqual(pre_result.update["retry_after_reject"], 1)
-        self.assertTrue(pre_result.update["messages"][0].additional_kwargs.get("internal_instruction"))
-        self.assertIn("信息不一致", pre_result.update["messages"][0].content)
+        self.assertIsNone(pre_result.update["pending_draft"])
+        self.assertNotIn("messages", pre_result.update)
+        self.assertEqual(pre_result.update["retry_state"]["kind"], "plan_rework")
+        self.assertEqual(pre_result.update["retry_state"]["count"], 1)
+        self.assertIn("信息不一致", pre_result.update["retry_state"]["hint"])
 
     async def test_validate_plan_without_draft_clears_fields_and_stops(self):
-        result = await plan_workflow.validate_plan_node({"pending_plan": None})
+        result = await plan_workflow.validate_plan_node({"pending_draft": None})
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
-        self.assertIsNone(result.update["pending_plan"])
-        self.assertIsNone(result.update["pending_draft_id"])
+        self.assertIsNone(result.update["pending_draft"])
 
     async def test_validate_plan_node_issues_draft_id_and_normalizes_valid_plan(self):
         real_product = SimpleNamespace(
@@ -264,12 +282,17 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             "category": "critical_illness",
         })
         with patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory):
-            result = await plan_workflow.validate_plan_node({"pending_plan": draft})
+            result = await plan_workflow.validate_plan_node(
+                {"pending_draft": {"kind": "plan", "payload": draft, "draft_id": None}}
+            )
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "confirm_plan")
-        self.assertTrue(result.update["pending_draft_id"])
-        self.assertEqual(result.update["pending_plan"]["items"][0]["product_name"], "达尔文12号重大疾病保险")
+        self.assertTrue(result.update["pending_draft"]["draft_id"])
+        self.assertEqual(
+            result.update["pending_draft"]["payload"]["items"][0]["product_name"],
+            "达尔文12号重大疾病保险",
+        )
 
     async def test_candidate_tool_returns_a_correctable_validation_error(self):
         with patch("app.agents.tools.AsyncSessionFactory") as factory:
@@ -294,7 +317,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
                 "args": {"plan": payload, "runtime": runtime},
             })
         factory.assert_not_called()
-        self.assertIn("pending_plan", command.update)
+        self.assertIn("pending_draft", command.update)
 
         session = FakeSession([])
         session.scalar = AsyncMock(return_value=SimpleNamespace(plan_id=None))
@@ -309,17 +332,21 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         ):
             decision_result = await plan_workflow.confirm_plan_node(
                 {
-                    "pending_plan": command.update["pending_plan"],
-                    "pending_draft_id": str(uuid4()),
-                    "retry_after_reject": 0,
+                    "pending_draft": {
+                        "kind": "plan",
+                        "payload": command.update["pending_draft"]["payload"],
+                        "draft_id": str(uuid4()),
+                    },
+                    "retry_state": {"kind": "plan_rework", "count": 0, "hint": None},
                 },
                 SimpleNamespace(context=InsuranceAgentContext(user_id=1, thread_id=uuid4())),
             )
         self.assertIsInstance(decision_result, Command)
         self.assertEqual(decision_result.goto, "recommendation_plan")
-        self.assertIsNone(decision_result.update["pending_plan"])
-        self.assertEqual(decision_result.update["retry_after_reject"], 1)
-        self.assertIn("产品不存在", decision_result.update["messages"][0].content)
+        self.assertIsNone(decision_result.update["pending_draft"])
+        self.assertEqual(decision_result.update["retry_state"]["kind"], "plan_rework")
+        self.assertEqual(decision_result.update["retry_state"]["count"], 1)
+        self.assertIn("产品不存在", decision_result.update["retry_state"]["hint"])
         self.assertEqual(session.added, [])
         session.rollback.assert_awaited_once()
 
@@ -355,8 +382,8 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch("app.agents.tools.AsyncSessionFactory", session_factory),
-            patch("app.agents.tools.ProductService", return_value=product_service),
-            patch("app.agents.tools.InsurancePlanService", return_value=plan_service),
+            patch("app.agents.tools.CandidateRecommendationService", return_value=product_service),
+            patch("app.agents.tools.build_insurance_plan_service", return_value=plan_service),
         ):
             candidates = await query_candidate_products.ainvoke({
                 "type": "tool_call", "name": query_candidate_products.name, "id": "cand",

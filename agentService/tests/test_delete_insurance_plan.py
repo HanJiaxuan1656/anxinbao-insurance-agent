@@ -21,7 +21,7 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanDelete, InsurancePlanDeleteResult,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.order.models import Order
+from tests.helpers.sqlite_schema import create_sqlite_tables
 
 
 class AsyncSessionFacade:
@@ -126,32 +126,25 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.other_user = 22
         self.item_ids = [uuid4() for _ in range(4)]
         with self.engine.begin() as connection:
-            # Handwritten DDL replaces only PostgreSQL-specific JSONB syntax.
-            # Production SQLAlchemy expressions, UUID/JSON binds, RETURNING,
-            # transaction commit/rollback and FK cascade run without mocks.
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plans (
-                    id CHAR(32) PRIMARY KEY, user_id BIGINT NOT NULL,
-                    plan_name VARCHAR(120) NOT NULL, summary TEXT,
-                    insured_profile JSON NOT NULL DEFAULT '{}',
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plan_items (
-                    id CHAR(32) PRIMARY KEY, plan_id CHAR(32) NOT NULL
-                        REFERENCES insurance_plans(id) ON DELETE CASCADE,
-                    product_id BIGINT NOT NULL, priority INTEGER NOT NULL,
-                    recommendation_reason TEXT, annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            Order.__table__.create(connection)
+            create_sqlite_tables(
+                connection,
+                tables=(
+                    "users",
+                    "products",
+                    "premium_quotes",
+                    "insurance_plans",
+                    "insurance_plan_items",
+                    "orders",
+                ),
+            )
+            connection.execute(text(
+                "INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')"
+            ), {"owner": self.owner, "other": self.other_user})
+            for product_id in range(1, 5):
+                connection.execute(text("""
+                    INSERT INTO products (id, name, clause_name, category, insurer, status)
+                    VALUES (:pid, :name, :clause, 'medical', '安康保险', 'active')
+                """), {"pid": product_id, "name": f"product-{product_id}", "clause": f"p{product_id}.pdf"})
             profiles = [{"age": 30, "health": {"smoker": False}}, {"age": 31}, {}, {"age": 55}]
             plans = [self.owned_a, self.owned_b, self.empty_owned, self.foreign]
             for index, (plan_id, profile) in enumerate(zip(plans, profiles)):
@@ -301,7 +294,7 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                     "runtime": runtime,
                 },
             })
-        self.assertIsNone(blocked.update["pending_plan"])
+        self.assertIsNone(blocked.update.get("pending_draft"))
         self.assertIn("没有可操作", blocked.update["messages"][0].content)
         self.assertEqual(self.snapshot(), before)
 
@@ -313,7 +306,7 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                     "runtime": runtime,
                 },
             })
-        change = message.update["pending_plan"]
+        change = message.update["pending_draft"]["payload"]
         self.assertEqual(change["operation"], "delete")
         self.assertEqual({row["id"] for row in change["targets"]}, {str(self.owned_b), str(self.empty_owned)})
         self.assertEqual(change["protected_count"], 1)

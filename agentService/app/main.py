@@ -1,24 +1,24 @@
 from contextlib import AsyncExitStack, asynccontextmanager
-from app.agents.orchestrator import init_insurance_orchestrator
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+import sys
 
-from app.core.config import settings
-from app.core.logging import configure_logging, get_logger
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
 
-from app.modules.chat_thread.exceptions import ChatThreadNotFoundError
-from app.modules.chat_thread.router import router as chat_thread_router
-from app.modules.chat.router import router as chat_router
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-
+from app.agents.orchestrator import init_insurance_orchestrator
+from app.core.config import settings
 from app.core.exceptions import ApplicationError
-import sys
+from app.core.logging import configure_logging, get_logger
 from app.infra.checkpointer import (
     close_checkpointer,
     init_checkpointer,
 )
+from app.modules.chat.router import router as chat_router
+from app.modules.chat_thread.router import router as chat_thread_router
 
 # 初始化日志系统
 configure_logging(settings.logging.level)
@@ -69,10 +69,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-    ],
+    allow_origins=settings.app.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -89,6 +86,8 @@ from app.modules.human_ticket.router import router as human_ticket_router
 from app.modules.human_ticket.agent_router import router as agent_ticket_router
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.security import get_jwt_secret
+from app.usecases.profile_assets import router as profile_assets_router
+
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息
 @app.exception_handler(ApplicationError)
@@ -104,8 +103,43 @@ async def handle_application_error(
         },
     )
 
+
+@app.exception_handler(StarletteHTTPException)
+async def handle_http_exception(
+    request: Request,
+    exc: StarletteHTTPException,
+) -> JSONResponse:
+    message = exc.detail if isinstance(exc.detail, str) else "请求处理失败"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": f"http_{exc.status_code}",
+            "message": message,
+            "detail": jsonable_encoder(exc.detail),
+        },
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    errors = jsonable_encoder(exc.errors())
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "validation_error",
+            "message": "请求参数校验失败",
+            "detail": errors,
+        },
+    )
+
+
 # 创建 app 后注册路由
 app.include_router(auth_router)
+app.include_router(profile_assets_router)
 app.include_router(product_router)
 app.include_router(pricing_router)
 app.include_router(insurance_plan_router)

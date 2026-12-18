@@ -7,6 +7,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin, UpdateAtMixin
+import app.modules.auth.models  # noqa: F401
+import app.modules.product.models  # noqa: F401
 
 
 class InsurancePlan(Base, CreateAtMixin, UpdateAtMixin):
@@ -19,7 +21,7 @@ class InsurancePlan(Base, CreateAtMixin, UpdateAtMixin):
         primary_key=True,
         default=uuid4,
     )
-    user_id: Mapped[int] = mapped_column(BigInteger)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     plan_name: Mapped[str] = mapped_column(String(120))
     summary: Mapped[str | None] = mapped_column(Text)
     insured_profile: Mapped[dict[str, Any]] = mapped_column(
@@ -44,7 +46,7 @@ class InsurancePlanConfirmation(Base, CreateAtMixin):
 
     thread_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     draft_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
-    user_id: Mapped[int] = mapped_column(BigInteger)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     change_fingerprint: Mapped[str | None] = mapped_column(String(64))
     plan_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),

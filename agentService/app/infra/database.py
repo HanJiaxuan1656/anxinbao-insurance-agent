@@ -1,4 +1,6 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+import anyio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -39,6 +41,25 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
     """ 为每个 FastAPI 请求创建独立的 AsyncSession，适用于依赖注入。"""
     async with AsyncSessionFactory() as session:
         yield session
+
+
+@asynccontextmanager
+async def db_transaction(session: AsyncSession) -> AsyncIterator[None]:
+    """统一业务事务边界：自动提交，遇到异常或取消时安全回滚并释放行锁。"""
+    commit = getattr(session, "commit", None)
+    rollback = getattr(session, "rollback", None)
+    if callable(commit) and callable(rollback):
+        try:
+            yield
+            await commit()
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await rollback()
+            raise
+        return
+
+    async with session.begin():
+        yield
 
 # 5. 释放数据库连接池
 async def close_database() -> None:

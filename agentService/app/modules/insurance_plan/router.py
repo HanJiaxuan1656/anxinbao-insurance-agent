@@ -9,6 +9,7 @@ from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.insurance_plan.schemas import InsurancePlanRead
 from app.modules.insurance_plan.service import InsurancePlanService
+from app.usecases.factories import build_insurance_plan_service
 
 router = APIRouter(prefix="/api/v1/insurance-plans", tags=["保险方案接口"])
 
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/api/v1/insurance-plans", tags=["保险方案接口"]
 def get_insurance_plan_service(
     session: AsyncSession = Depends(get_session),
 ) -> InsurancePlanService:
-    return InsurancePlanService(session)
+    return build_insurance_plan_service(session)
 
 
 @router.get("", response_model=list[InsurancePlanRead])

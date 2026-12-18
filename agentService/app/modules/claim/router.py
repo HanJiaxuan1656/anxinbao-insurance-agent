@@ -8,6 +8,8 @@ from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
+from app.usecases.factories import build_claim_service
+
 from .schemas import DirectClaimCreate, ClaimRead
 from .service import ClaimService
 
@@ -17,7 +19,7 @@ router = APIRouter(prefix="/api/v1/claims", tags=["理赔接口"])
 def get_claim_service(
     session: AsyncSession = Depends(get_session),
 ) -> ClaimService:
-    return ClaimService(session)
+    return build_claim_service(session)
 
 
 @router.get("", response_model=list[ClaimRead])

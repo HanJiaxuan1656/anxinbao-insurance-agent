@@ -1,26 +1,36 @@
-from fastapi import APIRouter, Depends , Query
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.product.schemas import (
     CandidateCategories,
-    CandidateProduct,
     CandidateLimit,
+    CandidateProduct,
     InsuredAge,
     PremiumThreshold,
     ProductCategory,
     ProductResponse,
 )
 from app.modules.product.service import ProductService
-from typing import Annotated, Literal
+from app.usecases.recommendation import CandidateRecommendationService
 
 router = APIRouter(prefix="/api/v1/products", tags=["products"])
+
 
 async def get_product_service(
     session: AsyncSession = Depends(get_session),
 ) -> ProductService:
     return ProductService(session)
+
+
+async def get_recommendation_service(
+    session: AsyncSession = Depends(get_session),
+) -> CandidateRecommendationService:
+    return CandidateRecommendationService(session)
+
 
 @router.get("", response_model=list[ProductResponse])
 async def list_products(
@@ -28,7 +38,8 @@ async def list_products(
     service: ProductService = Depends(get_product_service),
 ) -> list[ProductResponse]:
     # 查询并返回产品列表
-    return await service.list_products(category)  #自动转类型
+    return await service.list_products(category)
+
 
 @router.get("/page", response_model=PageResult[ProductResponse])
 async def list_products_paged(
@@ -48,11 +59,13 @@ async def list_candidates(
     insured_age: InsuredAge | None = None,
     gender: Literal["male", "female"] | None = None,
     social_security: Literal["yes", "no"] | None = None,
-    service: ProductService = Depends(get_product_service),
+    service: CandidateRecommendationService = Depends(get_recommendation_service),
 ) -> list[CandidateProduct]:
     return await service.list_candidates(
         categories=categories,
         premium_min=premium_min,
         limit_per_category=limit_per_category,
-        insured_age=insured_age, gender=gender, social_security=social_security,
+        insured_age=insured_age,
+        gender=gender,
+        social_security=social_security,
     )

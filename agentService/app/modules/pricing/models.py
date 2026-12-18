@@ -3,11 +3,13 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, JSON, Numeric, String, Uuid, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, JSON, Numeric, String, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin, UpdateAtMixin
+import app.modules.auth.models  # noqa: F401
+import app.modules.product.models  # noqa: F401
 
 _JSONType = JSON().with_variant(JSONB(), "postgresql")
 
@@ -150,3 +152,28 @@ class PremiumQuote(Base):
     answers: Mapped[dict[str, Any] | None] = mapped_column(_JSONType)
     external_request: Mapped[dict[str, Any] | None] = mapped_column(_JSONType)
     external_response: Mapped[dict[str, Any] | None] = mapped_column(_JSONType)
+
+
+class ProductUnderwritingRule(Base, CreateAtMixin, UpdateAtMixin):
+    """产品承保与试算约束规则（替代硬编码条款字典）。"""
+
+    __tablename__ = "product_underwriting_rules"
+
+    product_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("products.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    age_min: Mapped[int | None] = mapped_column(Integer)
+    age_max: Mapped[int | None] = mapped_column(Integer)
+    min_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    min_months: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    amounts: Mapped[list[int]] = mapped_column(_JSONType, nullable=False, default=list)
+    periods: Mapped[list[str]] = mapped_column(_JSONType, nullable=False, default=list)
+    payments: Mapped[list[str]] = mapped_column(_JSONType, nullable=False, default=list)
+    occupation_options: Mapped[list[str] | None] = mapped_column(_JSONType, default=None)
+    deductible: Mapped[int | None] = mapped_column(Integer)
+    match_payment: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    health_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    guardian_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    amount_label: Mapped[str | None] = mapped_column(String(120))

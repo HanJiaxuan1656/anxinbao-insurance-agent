@@ -8,23 +8,24 @@ from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
+from app.usecases.order_checkout import OrderCheckoutUseCase
+
 from .schemas import OrderCreate, OrderPaymentResult, OrderRead
-from .service import OrderService
 
 router = APIRouter(prefix="/api/v1/orders", tags=["订单接口"])
 
 
 def get_order_service(
     session: AsyncSession = Depends(get_session),
-) -> OrderService:
-    return OrderService(session)
+) -> OrderCheckoutUseCase:
+    return OrderCheckoutUseCase(session)
 
 
 @router.post("", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
 async def create_order(
     payload: OrderCreate,
     user_id: Annotated[int, Depends(get_current_user_id)],
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> OrderRead:
     """校验投保单与核保规则，生成待支付订单。"""
     return await service.create_order(user_id, payload)
@@ -33,7 +34,7 @@ async def create_order(
 @router.get("", response_model=list[OrderRead])
 async def list_orders(
     user_id: Annotated[int, Depends(get_current_user_id)],
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> list[OrderRead]:
     """查询当前用户的全部订单。"""
     return await service.list_orders(user_id)
@@ -43,7 +44,7 @@ async def list_orders(
 async def list_orders_paged(
     user_id: Annotated[int, Depends(get_current_user_id)],
     pagination: Pagination,
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> PageResult[OrderRead]:
     """分页查询当前用户的订单。"""
     return await service.list_orders_paged(user_id, pagination)
@@ -53,7 +54,7 @@ async def list_orders_paged(
 async def get_order(
     order_id: UUID,
     user_id: Annotated[int, Depends(get_current_user_id)],
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> OrderRead:
     """查询当前用户指定的订单详情。"""
     return await service.get_order(user_id, order_id)
@@ -63,7 +64,7 @@ async def get_order(
 async def pay_order(
     order_id: UUID,
     user_id: Annotated[int, Depends(get_current_user_id)],
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> OrderPaymentResult:
     """模拟支付确认并幂等签发保单。"""
     return await service.pay_order(user_id, order_id)
@@ -73,7 +74,7 @@ async def pay_order(
 async def cancel_order(
     order_id: UUID,
     user_id: Annotated[int, Depends(get_current_user_id)],
-    service: OrderService = Depends(get_order_service),
+    service: OrderCheckoutUseCase = Depends(get_order_service),
 ) -> OrderRead:
     """取消本人名下待支付订单。"""
     return await service.cancel_order(user_id, order_id)

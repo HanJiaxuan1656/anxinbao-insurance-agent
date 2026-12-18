@@ -1,8 +1,11 @@
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infra.database import db_transaction
 from app.modules.pricing.engine import (
     build_schema_read,
     default_period_combination,
@@ -25,7 +28,7 @@ from app.modules.pricing.schemas import (
     QuoteBreakdownItem,
     QuoteCreate,
 )
-from app.modules.pricing.terms import product_terms
+from app.modules.pricing.terms import ProductTerms
 from app.modules.product.models import Product
 
 QUOTE_TTL_HOURS = 24
@@ -53,7 +56,37 @@ class PricingService:
         schema_orm = await self.repository.get_active_pricing_schema(
             product_id, scenario=scenario
         )
-        return build_schema_read(product, schema_orm, scenario=scenario)
+        terms = await self.repository.get_underwriting_rule(product_id)
+        return build_schema_read(product, schema_orm, scenario=scenario, terms=terms)
+
+    async def filter_age_eligible_ids(
+        self, products: Sequence[Product], age: int
+    ) -> set[int]:
+        """按产品年龄限制与已配置试算模板筛选符合投保年龄的产品 ID 集合。"""
+        return await self.repository.age_eligible_ids(list(products), age)
+
+    async def get_product_terms(self, product_id: int) -> ProductTerms:
+        return await self.repository.get_underwriting_rule(product_id)
+
+    async def get_owned_quote_with_product(
+        self, user_id: int, quote_id: UUID, *, for_update: bool = False
+    ) -> tuple[PremiumQuote, Product] | None:
+        return await self.repository.find_owned_quote(
+            user_id, quote_id, for_update=for_update
+        )
+
+    async def validate_quote_answers_against_schema(
+        self,
+        product: Product,
+        scenario: str,
+        quote_answers: dict[str, Any],
+    ) -> dict[str, Any]:
+        schema_orm = await self.repository.get_active_pricing_schema(
+            product.id, scenario=scenario
+        )
+        terms = await self.repository.get_underwriting_rule(product.id)
+        schema = build_schema_read(product, schema_orm, scenario=scenario, terms=terms)
+        return validate_and_normalize_answers(schema, quote_answers)
 
     async def _calculate(self, requests: list[tuple[Product, PricingSchemaRead, dict]]) -> dict[int, QuoteCalculationOutcome]:
         codes = {p.id: str(a.get("plan_code") or "standard") for p, _, a in requests}
@@ -73,11 +106,15 @@ class PricingService:
         self, products: list[Product], profile: dict,
     ) -> list[tuple[Product, dict, QuoteCalculationOutcome]]:
         """按画像更新默认答案，筛选前试算，不生成或占用用户报价单。"""
-        configured = await self.repository.active_schemas({p.id for p in products})
+        product_ids = {p.id for p in products}
+        configured = await self.repository.active_schemas(product_ids)
+        rules = await self.repository.load_underwriting_rules(product_ids)
         requests = []
         for product in products:
             try:
-                schema = build_schema_read(product, configured.get(product.id))
+                schema = build_schema_read(
+                    product, configured.get(product.id), terms=rules.get(product.id)
+                )
                 answers = dict(schema.default_answers)
                 answers.update({k: v for k, v in profile.items() if k in answers and v is not None})
                 # 高龄被保人可能已超过默认保障期，依次尝试有效的保障、缴费组合。
@@ -100,7 +137,10 @@ class PricingService:
         schema_orm = await self.repository.get_active_pricing_schema(
             data.product_id, scenario=data.scenario
         )
-        schema_read = build_schema_read(product, schema_orm, scenario=data.scenario)
+        terms = await self.repository.get_underwriting_rule(data.product_id)
+        schema_read = build_schema_read(
+            product, schema_orm, scenario=data.scenario, terms=terms
+        )
         normalized_answers = validate_and_normalize_answers(schema_read, data.answers)
 
         outcome = (await self._calculate([(product, schema_read, normalized_answers)]))[product.id]
@@ -134,30 +174,29 @@ class PricingService:
             external_request=outcome.external_request,
             external_response=outcome.external_response,
         )
-        try:
+        async with db_transaction(self.session):
             await self.repository.create_quote(quote)
-            await self.session.commit()
-        except Exception:
-            await self.session.rollback()
-            raise
 
-        return self._to_quote_read(quote, product, now=now)
+        return self._to_quote_read(quote, product, terms=terms, now=now)
 
     async def get_quote(self, user_id: int, quote_id: UUID) -> PremiumQuoteRead:
         found = await self.repository.find_owned_quote(user_id, quote_id)
         if found is None:
             raise QuoteNotFoundError
         quote, product = found
-        return self._to_quote_read(quote, product)
+        terms = await self.repository.get_underwriting_rule(product.id)
+        return self._to_quote_read(quote, product, terms=terms)
 
     @staticmethod
     def _to_quote_read(
         quote: PremiumQuote,
         product: Product,
         *,
+        terms: ProductTerms | None = None,
         now: datetime | None = None,
     ) -> PremiumQuoteRead:
         current = now or datetime.now(timezone.utc)
+        resolved_terms = terms or ProductTerms()
         result = dict(quote.result or {})
         raw_breakdown = result.get("breakdown") or []
         breakdown = [
@@ -172,8 +211,8 @@ class PricingService:
             product_id=product.id,
             product_name=product.name,
             category=product.category,
-            health_disclosure_required=product_terms(product).health_required,
-            guardian_required=product_terms(product).guardian_required,
+            health_disclosure_required=resolved_terms.health_required,
+            guardian_required=resolved_terms.guardian_required,
             insurer=product.insurer,
             pricing_mode=quote.pricing_mode,  # type: ignore[arg-type]
             schema_version=quote.schema_version,

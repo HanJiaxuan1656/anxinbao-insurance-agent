@@ -11,8 +11,8 @@ from sqlalchemy import text
 
 from app.modules.insurance_plan.exceptions import InvalidPlanProductsError
 from app.modules.insurance_plan.schemas import InsurancePlanCreate
-from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.product.service import ProductService
+from app.usecases.factories import build_insurance_plan_service
+from app.usecases.recommendation import CandidateRecommendationService
 
 import test_order_checkout_api as checkout
 
@@ -23,8 +23,9 @@ SEED = Path(__file__).resolve().parents[2] / 'deploy/postgres/init/01-init-biz-s
 def load_catalogue(engine):
     sql = SEED.read_text(encoding='utf-8')
     with engine.begin() as conn:
-        for table in ('products', 'rate_plans', 'rate_table_items', 'insurer_api_adapters',
-                      'product_pricing_schemas', 'product_pricing_bindings'):
+        for table in ('products', 'product_underwriting_rules', 'rate_table_files', 'rate_plans',
+                      'rate_table_items', 'insurer_api_adapters', 'product_pricing_schemas',
+                      'product_pricing_bindings'):
             # Reuse the deployment rows. Adapt only the PostgreSQL casts/array and UUID storage.
             statement = re.search(r'INSERT INTO ' + table + r'\s*\(.*?\)\s*VALUES\s*.*?(?=\nON CONFLICT)', sql, re.S)[0]
             if table == 'products':
@@ -32,6 +33,17 @@ def load_catalogue(engine):
                 statement = re.sub(r'ARRAY\[.*?\]', "'active'", statement)
                 statement += (' ON CONFLICT(id) DO UPDATE SET name=excluded.name,clause_name=excluded.clause_name,'
                               'min_premium=excluded.min_premium,max_premium=excluded.max_premium,target_group=excluded.target_group')
+            elif table == 'product_underwriting_rules':
+                statement += (
+                    ' ON CONFLICT(product_id) DO UPDATE SET '
+                    'age_min=excluded.age_min,age_max=excluded.age_max,'
+                    'min_days=excluded.min_days,min_months=excluded.min_months,'
+                    'amounts=excluded.amounts,periods=excluded.periods,'
+                    'payments=excluded.payments,occupation_options=excluded.occupation_options,'
+                    'deductible=excluded.deductible,'
+                    'match_payment=excluded.match_payment,health_required=excluded.health_required,'
+                    'guardian_required=excluded.guardian_required,amount_label=excluded.amount_label'
+                )
             statement = re.sub(r"'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'",
                                lambda m: m[0].replace('-', ''), statement)
             conn.exec_driver_sql(statement.replace('::jsonb', ''))
@@ -77,7 +89,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertEqual(Decimal(paid.json()['policy']['coverage_amount']), q['answers']['coverage.coverage_amount'])
 
     def test_budget_uses_quote_engine_before_limit_without_writing_quotes(self):
-        service = ProductService(self.app.facade)
+        service = CandidateRecommendationService(self.app.facade)
         before = self.app.db_session.scalar(text("SELECT count(*) FROM premium_quotes"))
         rows = asyncio.run(service.list_candidates(["accident"], Decimal("100"), 10, insured_age=30))
         self.assertIn(36, [row.id for row in rows])
@@ -134,7 +146,7 @@ class CatalogueTests(unittest.TestCase):
         self.quote(20, {'insured.age': 40, 'coverage.coverage_period': 'to_70', 'coverage.payment_period': '30y'})
 
     def test_recommendation_filters_age_before_limit_and_honours_template(self):
-        service = ProductService(self.app.facade)
+        service = CandidateRecommendationService(self.app.facade)
 
         def candidates(category, age, limit=5):
             rows = asyncio.run(service.list_candidates([category], None, limit, insured_age=age))
@@ -155,7 +167,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn(2, candidates("critical_illness", None))
 
     def test_age_mismatch_prevents_confirmation_and_save(self):
-        service = InsurancePlanService(self.app.facade)
+        service = build_insurance_plan_service(self.app.facade)
         product = self.schema(14)
         for profile in ({"age": 35}, {"被保人年龄": "18 周岁"}, {"年龄": "35岁"}, {"insured_age": 19}):
             with self.subTest(profile=profile):

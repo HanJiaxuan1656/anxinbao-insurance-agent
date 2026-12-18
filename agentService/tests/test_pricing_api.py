@@ -25,6 +25,7 @@ from app.modules.auth.dependencies import get_current_user_id
 from app.modules.pricing.router import get_pricing_service, router as pricing_router
 from app.modules.pricing.schemas import PremiumQuoteRead, QuoteBreakdownItem
 from app.modules.pricing.service import PricingService
+from tests.helpers.sqlite_schema import create_sqlite_tables
 
 
 class AsyncSessionFacade:
@@ -72,146 +73,21 @@ class PricingApiTests(unittest.TestCase):
         self.current_user = self.owner
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("""
-                CREATE TABLE users (
-                    id BIGINT PRIMARY KEY,
-                    username VARCHAR(80) NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE products (
-                    id BIGINT PRIMARY KEY,
-                    name VARCHAR(200) NOT NULL,
-                    clause_name VARCHAR(300) NOT NULL,
-                    category VARCHAR(50) NOT NULL,
-                    insurer VARCHAR(120) NOT NULL,
-                    image_url TEXT,
-                    description TEXT,
-                    min_premium NUMERIC(14,2),
-                    max_premium NUMERIC(14,2),
-                    target_group VARCHAR(300),
-                    highlights TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE rate_table_files (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    file_name VARCHAR(300) NOT NULL,
-                    file_path VARCHAR(500) NOT NULL,
-                    file_hash VARCHAR(64),
-                    parser_version VARCHAR(50),
-                    status VARCHAR(20) NOT NULL,
-                    validation_report JSON,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    activated_at DATETIME
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE rate_plans (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    plan_code VARCHAR(80) NOT NULL,
-                    plan_name VARCHAR(200) NOT NULL,
-                    rate_type VARCHAR(50) NOT NULL,
-                    currency VARCHAR(10) NOT NULL DEFAULT 'CNY',
-                    required_params JSON NOT NULL DEFAULT '[]',
-                    optional_params JSON NOT NULL DEFAULT '[]',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE rate_table_items (
-                    id CHAR(32) PRIMARY KEY,
-                    rate_file_id CHAR(32) REFERENCES rate_table_files(id),
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    plan_code VARCHAR(80) NOT NULL,
-                    rate_type VARCHAR(50) NOT NULL,
-                    age_min INT,
-                    age_max INT,
-                    gender VARCHAR(20) NOT NULL DEFAULT 'all',
-                    occupation_class VARCHAR(20) NOT NULL DEFAULT 'all',
-                    social_security VARCHAR(20) NOT NULL DEFAULT 'all',
-                    payment_period VARCHAR(50),
-                    coverage_period VARCHAR(50),
-                    coverage_amount NUMERIC(14,2),
-                    deductible NUMERIC(14,2),
-                    dimensions JSON NOT NULL DEFAULT '{}',
-                    rate_value NUMERIC(18,6),
-                    premium NUMERIC(14,2),
-                    source_page INT,
-                    source_table VARCHAR(200),
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE product_pricing_schemas (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    scenario VARCHAR(80) NOT NULL,
-                    schema_version VARCHAR(80) NOT NULL,
-                    schema_json JSON NOT NULL,
-                    schema_hash VARCHAR(64),
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    activated_at DATETIME
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurer_api_adapters (
-                    id CHAR(32) PRIMARY KEY,
-                    insurer_code VARCHAR(80) NOT NULL UNIQUE,
-                    adapter_type VARCHAR(40) NOT NULL,
-                    adapter_name VARCHAR(120) NOT NULL,
-                    base_url VARCHAR(500),
-                    auth_type VARCHAR(40) NOT NULL DEFAULT 'none',
-                    config JSON NOT NULL DEFAULT '{}',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE product_pricing_bindings (
-                    id CHAR(32) PRIMARY KEY,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    pricing_schema_id CHAR(32) NOT NULL REFERENCES product_pricing_schemas(id),
-                    adapter_id CHAR(32) NOT NULL REFERENCES insurer_api_adapters(id),
-                    external_product_code VARCHAR(120) NOT NULL,
-                    api_code VARCHAR(120) NOT NULL,
-                    field_mapping JSON NOT NULL DEFAULT '{}',
-                    response_mapping JSON NOT NULL DEFAULT '{}',
-                    mock_config JSON NOT NULL DEFAULT '{}',
-                    status VARCHAR(20) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE premium_quotes (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT REFERENCES users(id),
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    request_params JSON NOT NULL,
-                    result JSON NOT NULL,
-                    total_premium NUMERIC(14,2) NOT NULL,
-                    pricing_mode VARCHAR(30) NOT NULL,
-                    expires_at DATETIME NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    pricing_schema_id CHAR(32),
-                    schema_version VARCHAR(80),
-                    adapter_id CHAR(32),
-                    answers JSON,
-                    external_request JSON,
-                    external_response JSON
-                )
-            """)
+            create_sqlite_tables(
+                connection,
+                tables=(
+                    "users",
+                    "products",
+                    "product_underwriting_rules",
+                    "rate_table_files",
+                    "rate_plans",
+                    "rate_table_items",
+                    "product_pricing_schemas",
+                    "insurer_api_adapters",
+                    "product_pricing_bindings",
+                    "premium_quotes",
+                ),
+            )
 
             connection.exec_driver_sql(
                 "INSERT INTO users (id, username) VALUES (11, 'owner'), (22, 'other')"
@@ -226,6 +102,18 @@ class PricingApiTests(unittest.TestCase):
                 (19, '安和传世2026终身寿险', 'p19.md', 'life', '安和人寿', 5000.00, NULL, '30天-60周岁', 'active'),
                 (23, '银发守护老年意外险', 'p23.md', 'accident', '恒安财产保险', 128.00, 368.00, '50-80周岁', 'active'),
                 (99, '已下架测试产品', 'p99.md', 'medical', '测试保司', 100.00, 500.00, '18-60周岁', 'inactive')
+            """)
+            connection.exec_driver_sql("""
+                INSERT INTO product_underwriting_rules
+                (product_id, age_min, age_max, min_days, periods, occupation_options)
+                VALUES
+                (2, 0, 35, 28, '["to_70", "lifetime"]', '["1", "2", "3", "4"]'),
+                (6, 0, 70, 30, '["1y"]', '[]'),
+                (13, 0, 50, 28, '["to_70", "lifetime"]', '[]'),
+                (16, 0, 70, 30, '["1y"]', '[]'),
+                (19, 0, 60, 30, '["lifetime"]', '[]'),
+                (23, 50, 80, 0, '["1y"]', '["1-4", "5-6"]'),
+                (99, 18, 60, 0, '["1y"]', '[]')
             """)
 
             self.schema_6_id = uuid4().hex
@@ -390,7 +278,15 @@ class PricingApiTests(unittest.TestCase):
                 self.assertGreater(Decimal(quote_res.json()["total_premium"]), Decimal("0"))
 
     def test_age_and_term_must_fit_both_product_and_schema(self):
-        self.db_session.execute(text("UPDATE products SET target_group='18-50周岁' WHERE id=6"))
+        from datetime import date
+        from app.modules.pricing.terms import ProductTerms, product_age_limits
+
+        self.db_session.execute(text(
+            "UPDATE products SET target_group='营销展示文案 0-99周岁' WHERE id=6"
+        ))
+        self.db_session.execute(text(
+            "UPDATE product_underwriting_rules SET age_min=18, age_max=50, min_days=0 WHERE product_id=6"
+        ))
         self.db_session.commit()
         schema = self.client.get('/api/v1/products/6/pricing-schema').json()
         age = next(field for field in schema['fields'] if field['key'] == 'insured.age')
@@ -401,6 +297,16 @@ class PricingApiTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 422, response.text)
 
+        months_terms = ProductTerms.from_record(SimpleNamespace(
+            age_min=0, age_max=17, min_days=0, min_months=6,
+            amounts=[], periods=[], payments=[], deductible=None,
+            match_payment=False, health_required=True, guardian_required=False, amount_label=None,
+        ))
+        limits = product_age_limits(SimpleNamespace(category='medical', target_group='0-99岁'), months_terms)
+        self.assertEqual((limits.minimum, limits.maximum, limits.min_months), (0, 17, 6))
+        self.assertFalse(limits.old_enough(date(2026, 2, 1), date(2026, 7, 31)))
+        self.assertTrue(limits.old_enough(date(2026, 2, 1), date(2026, 8, 1)))
+
     def test_whole_life_and_unconfigured_life_cannot_default_to_one_year(self):
         schema = self.client.get('/api/v1/products/19/pricing-schema').json()
         self.assertEqual(schema['default_answers'].get('coverage.coverage_period'), 'lifetime')
@@ -408,7 +314,10 @@ class PricingApiTests(unittest.TestCase):
             'product_id': 19, 'answers': {**schema['default_answers'], 'coverage.coverage_period': '1y'},
         })
         self.assertEqual(response.status_code, 422)
-        self.db_session.execute(text("UPDATE products SET name='未知保障期限产品' WHERE id=19"))
+        self.db_session.execute(text("UPDATE product_underwriting_rules SET periods='[]' WHERE product_id=19"))
+        self.db_session.commit()
+        self.assertEqual(self.client.get('/api/v1/products/19/pricing-schema').status_code, 422)
+        self.db_session.execute(text("DELETE FROM product_underwriting_rules WHERE product_id=19"))
         self.db_session.commit()
         self.assertEqual(self.client.get('/api/v1/products/19/pricing-schema').status_code, 422)
 

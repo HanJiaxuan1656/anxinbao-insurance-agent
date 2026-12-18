@@ -20,6 +20,18 @@ class AppSettings(EnvSettings):
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8001)
     debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启FastAPI的DEBUG模式")
+    cors_origins: list[str] = Field(
+        alias="CORS_ORIGINS",
+        default=["http://127.0.0.1:5173", "http://localhost:5173"],
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            items = [item.strip() for item in value.split(",") if item.strip()]
+            return items or ["http://127.0.0.1:5173", "http://localhost:5173"]
+        return value
 
 class DatabaseSettings(EnvSettings):
     """数据库相关设置"""

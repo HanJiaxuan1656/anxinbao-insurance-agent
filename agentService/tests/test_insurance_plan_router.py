@@ -28,13 +28,13 @@ from app.modules.insurance_plan.exceptions import (
     InsurancePlanNotDeletableError,
     InsurancePlanNotFoundError,
 )
-from app.modules.insurance_plan.models import InsurancePlanConfirmation
 from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router,
 )
 from app.modules.insurance_plan.schemas import InsurancePlanCreate, InsurancePlanDelete
 from app.modules.insurance_plan.service import InsurancePlanService
+from tests.helpers.sqlite_schema import create_sqlite_tables
 
 
 class AsyncSessionFacade:
@@ -109,96 +109,22 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         })
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("""
-                CREATE TABLE products (
-                    id BIGINT PRIMARY KEY,
-                    name VARCHAR(200) NOT NULL,
-                    clause_name VARCHAR(300) NOT NULL,
-                    category VARCHAR(50) NOT NULL,
-                    insurer VARCHAR(120) NOT NULL,
-                    image_url TEXT,
-                    description TEXT,
-                    min_premium NUMERIC(14,2),
-                    max_premium NUMERIC(14,2),
-                    target_group VARCHAR(300),
-                    highlights TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plans (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    plan_name VARCHAR(120) NOT NULL,
-                    summary TEXT,
-                    insured_profile JSON NOT NULL DEFAULT '{}',
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            InsurancePlanConfirmation.__table__.create(connection)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plan_items (
-                    id CHAR(32) PRIMARY KEY,
-                    plan_id CHAR(32) NOT NULL
-                        REFERENCES insurance_plans(id) ON DELETE CASCADE,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    priority INTEGER NOT NULL,
-                    recommendation_reason TEXT,
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE orders (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    thread_id CHAR(32),
-                    order_number VARCHAR(40) NOT NULL UNIQUE,
-                    confirmation_id VARCHAR(60) UNIQUE,
-                    idempotency_key VARCHAR(160) UNIQUE,
-                    idempotency_fingerprint VARCHAR(64),
-                    items JSON NOT NULL,
-                    quote_ids JSON NOT NULL,
-                    total_premium NUMERIC(14,2) NOT NULL,
-                    recommendation_snapshot JSON,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE policies (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    policy_number VARCHAR(60) NOT NULL UNIQUE,
-                    status VARCHAR(20) NOT NULL,
-                    effective_at DATETIME NOT NULL,
-                    expires_at DATETIME,
-                    application_no VARCHAR(60) UNIQUE,
-                    holder_name VARCHAR(80),
-                    insured_name VARCHAR(80),
-                    insured_id_no_masked VARCHAR(40),
-                    insured_phone VARCHAR(40),
-                    coverage_amount NUMERIC(14,2),
-                    premium_amount NUMERIC(14,2),
-                    payment_frequency VARCHAR(30),
-                    beneficiary JSON,
-                    policy_snapshot JSON,
-                    coverage_snapshot JSON,
-                    paid_at DATETIME,
-                    issued_at DATETIME,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
+            create_sqlite_tables(
+                connection,
+                tables=(
+                    "users",
+                    "products",
+                    "premium_quotes",
+                    "insurance_plans",
+                    "insurance_plan_confirmations",
+                    "insurance_plan_items",
+                    "orders",
+                    "policies",
+                ),
+            )
+            connection.execute(text(
+                "INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')"
+            ), {"owner": self.owner, "other": self.other_user})
             connection.execute(text("""
                 INSERT INTO products (id, name, clause_name, category, insurer, status)
                 VALUES
@@ -269,7 +195,11 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         config = {"configurable": {"thread_id": str(context.thread_id)}}
         draft = self.draft.model_dump(mode="json")
         with patch.object(plan_workflow, "AsyncSessionFactory", self.plan_session):
-            await graph.ainvoke({"pending_plan": draft}, config, context=context)
+            await graph.ainvoke(
+                {"pending_draft": {"kind": "plan", "payload": draft, "draft_id": None}},
+                config,
+                context=context,
+            )
             pending = await graph.aget_state(config)
             draft_id = pending.interrupts[0].value["draft_id"]
             decision = {"action": "approve", "draft_id": draft_id}
@@ -294,8 +224,7 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items, [1])
         for result in (first, replay):
             self.assertIn(str(UUID(ids[0])), result["messages"][-1].text)
-            self.assertIsNone(result["pending_plan"])
-            self.assertIsNone(result["pending_draft_id"])
+            self.assertIsNone(result["pending_draft"])
 
     async def test_update_tool_requires_confirmation_and_replay_does_not_replace_items_twice(self):
         context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())

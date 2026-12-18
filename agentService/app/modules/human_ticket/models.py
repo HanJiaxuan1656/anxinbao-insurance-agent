@@ -1,10 +1,11 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, DateTime, String, Text, Uuid, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, String, Text, Uuid, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, CreateAtMixin, UpdateAtMixin
+import app.modules.auth.models  # noqa: F401
 
 
 class HumanHandoffTicket(Base, CreateAtMixin, UpdateAtMixin):
@@ -20,7 +21,7 @@ class HumanHandoffTicket(Base, CreateAtMixin, UpdateAtMixin):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
     thread_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     draft_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     category: Mapped[str] = mapped_column(String(50), nullable=False)

@@ -16,16 +16,26 @@ from app.core.exceptions import ApplicationError
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.claim.router import get_claim_service, router as claim_router
 from app.modules.claim.schemas import ClaimCreate
-from app.modules.claim.service import ClaimService, PolicyNotClaimableError
+from app.modules.claim.service import PolicyNotClaimableError
+from app.modules.human_ticket.models import HumanHandoffTicket
 from app.modules.insurance_plan.router import (
     get_insurance_plan_service,
     router as plan_router,
 )
-from app.modules.insurance_plan.service import InsurancePlanService
 from app.modules.order.router import get_order_service, router as order_router
-from app.modules.order.service import OrderService
 from app.modules.policy.router import get_policy_service, router as policy_router
-from app.modules.policy.service import PolicyService
+from app.usecases.factories import (
+    build_claim_service,
+    build_insurance_plan_service,
+    build_policy_service,
+)
+from app.usecases.order_checkout import OrderCheckoutUseCase
+from app.usecases.profile_assets import (
+    ProfileAssetsUseCase,
+    get_profile_assets_usecase,
+    router as profile_router,
+)
+from tests.helpers.sqlite_schema import create_sqlite_tables
 
 
 class AsyncSessionFacade:
@@ -92,119 +102,23 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.other_claim_id = uuid4()
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("""
-                CREATE TABLE products (
-                    id BIGINT PRIMARY KEY,
-                    name VARCHAR(200) NOT NULL,
-                    clause_name VARCHAR(300) NOT NULL,
-                    category VARCHAR(50) NOT NULL,
-                    insurer VARCHAR(120) NOT NULL,
-                    image_url TEXT,
-                    description TEXT,
-                    min_premium NUMERIC(14,2),
-                    max_premium NUMERIC(14,2),
-                    target_group VARCHAR(300),
-                    highlights TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plans (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    plan_name VARCHAR(120) NOT NULL,
-                    summary TEXT,
-                    insured_profile JSON NOT NULL DEFAULT '{}',
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plan_items (
-                    id CHAR(32) PRIMARY KEY,
-                    plan_id CHAR(32) NOT NULL
-                        REFERENCES insurance_plans(id) ON DELETE CASCADE,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    priority INTEGER NOT NULL,
-                    recommendation_reason TEXT,
-                    annual_premium_budget NUMERIC(14,2),
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE orders (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    thread_id CHAR(32),
-                    order_number VARCHAR(40) NOT NULL UNIQUE,
-                    confirmation_id VARCHAR(60) UNIQUE,
-                    idempotency_key VARCHAR(160) UNIQUE,
-                    idempotency_fingerprint VARCHAR(64),
-                    items JSON NOT NULL,
-                    quote_ids JSON NOT NULL,
-                    total_premium NUMERIC(14,2) NOT NULL,
-                    recommendation_snapshot JSON,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE policies (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    policy_number VARCHAR(60) NOT NULL UNIQUE,
-                    status VARCHAR(20) NOT NULL,
-                    effective_at DATETIME NOT NULL,
-                    expires_at DATETIME,
-                    application_no VARCHAR(60) UNIQUE,
-                    holder_name VARCHAR(80),
-                    insured_name VARCHAR(80),
-                    insured_id_no_masked VARCHAR(40),
-                    insured_phone VARCHAR(40),
-                    coverage_amount NUMERIC(14,2),
-                    premium_amount NUMERIC(14,2),
-                    payment_frequency VARCHAR(30),
-                    beneficiary JSON,
-                    policy_snapshot JSON,
-                    coverage_snapshot JSON,
-                    paid_at DATETIME,
-                    issued_at DATETIME,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE claims (
-                    client_request_id CHAR(32),
-                    request_fingerprint VARCHAR(64),
-                    incident_at DATETIME,
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    thread_id CHAR(32),
-                    draft_id CHAR(32),
-                    policy_id CHAR(32) REFERENCES policies(id),
-                    product_id BIGINT REFERENCES products(id),
-                    claim_number VARCHAR(60) UNIQUE,
-                    claim_type VARCHAR(50) NOT NULL,
-                    requested_amount NUMERIC(14,2),
-                    approved_amount NUMERIC(14,2),
-                    description TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    review_note TEXT,
-                    submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    reviewed_at DATETIME,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    UNIQUE(user_id, client_request_id)
-                )
-            """)
+            create_sqlite_tables(
+                connection,
+                tables=(
+                    "users",
+                    "products",
+                    "product_underwriting_rules",
+                    "premium_quotes",
+                    "insurance_plans",
+                    "insurance_plan_items",
+                    "orders",
+                    "policies",
+                    "claims",
+                ),
+            )
+            connection.execute(text("""
+                INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')
+            """), {"owner": self.owner, "other": self.other_user})
 
             connection.execute(text("""
                 INSERT INTO products (id, name, clause_name, category, insurer, min_premium, status)
@@ -260,6 +174,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         app.include_router(policy_router)
         app.include_router(order_router)
         app.include_router(claim_router)
+        app.include_router(profile_router)
 
         @app.exception_handler(ApplicationError)
         async def handle_application_error(request, exc):
@@ -269,11 +184,14 @@ class ProfileAssetsApiTests(unittest.TestCase):
             )
 
         app.dependency_overrides[get_insurance_plan_service] = (
-            lambda: InsurancePlanService(self.session)
+            lambda: build_insurance_plan_service(self.session)
         )
-        app.dependency_overrides[get_policy_service] = lambda: PolicyService(self.session)
-        app.dependency_overrides[get_order_service] = lambda: OrderService(self.session)
-        app.dependency_overrides[get_claim_service] = lambda: ClaimService(self.session)
+        app.dependency_overrides[get_policy_service] = lambda: build_policy_service(self.session)
+        app.dependency_overrides[get_order_service] = lambda: OrderCheckoutUseCase(self.session)
+        app.dependency_overrides[get_claim_service] = lambda: build_claim_service(self.session)
+        app.dependency_overrides[get_profile_assets_usecase] = (
+            lambda: ProfileAssetsUseCase(self.session)
+        )
         app.dependency_overrides[get_current_user_id] = lambda: self.owner
         self.client = self.enterContext(TestClient(app))
         self.addCleanup(self.engine.dispose)
@@ -332,7 +250,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/claims").json(), [])
 
     def test_policy_dates_override_stale_active_status_in_lists_drafts_and_submission(self):
-        service = ClaimService(self.session)
+        service = build_claim_service(self.session)
         url = f'/api/v1/policies/{self.expired_policy_id}'
         for start, end, status in [('2020-01-01', '2021-01-01', 'expired'), ('2099-01-01', None, 'pending')]:
             with self.subTest(status=status):
@@ -376,7 +294,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         result = self.client.get('/api/v1/claims/' + response.json()['id']).json()
         self.assertEqual(result['incident_at'], '2024-01-01T00:00:00Z')
-        service = ClaimService(self.session)
+        service = build_claim_service(self.session)
         draft = asyncio.run(service.validate_claim_draft(self.owner, ClaimCreate(**data, incident_at=incident)))
         self.assertIsNotNone(draft.incident_at)
         params = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4(), data=draft)
@@ -573,6 +491,38 @@ class ProfileAssetsApiTests(unittest.TestCase):
         for query in ("page=0", "page=-1", "page=abc", "page=1&page_size=0", "page=1&page_size=101"):
             res = self.client.get(f"/api/v1/policies/page?{query}")
             self.assertEqual(res.status_code, 422, msg=query)
+
+    def test_profile_summary_counts_all_user_assets_and_open_tickets(self):
+        self._seed_existing_assets()
+        HumanHandoffTicket.__table__.create(self.engine, checkfirst=True)
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO human_handoff_tickets
+                    (id, user_id, thread_id, draft_id, category, reason, contact_name, contact_phone, status)
+                VALUES
+                    (:t1, :owner, :th1, :d1, '理赔咨询', '咨询理赔材料', '林小安', '13800138001', 'pending'),
+                    (:t2, :owner, :th2, :d2, '保单变更', '补充信息', '林小安', '13800138001', 'in_progress'),
+                    (:t3, :owner, :th3, :d3, '已完成', '历史工单', '林小安', '13800138001', 'resolved'),
+                    (:t4, :other, :th4, :d4, '他人', '他人待办', '陈大山', '13800138002', 'pending')
+            """), {
+                "t1": uuid4().hex, "th1": uuid4().hex, "d1": uuid4().hex,
+                "t2": uuid4().hex, "th2": uuid4().hex, "d2": uuid4().hex,
+                "t3": uuid4().hex, "th3": uuid4().hex, "d3": uuid4().hex,
+                "t4": uuid4().hex, "th4": uuid4().hex, "d4": uuid4().hex,
+                "owner": self.owner, "other": self.other_user,
+            })
+
+        res = self.client.get("/api/v1/profile/summary")
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json(), {
+            "policies_total": 2,
+            "active_policies_count": 1,
+            "orders_total": 1,
+            "plans_total": 1,
+            "claims_total": 0,
+            "tickets_total": 3,
+            "open_tickets_count": 2,
+        })
 
 
 if __name__ == "__main__":

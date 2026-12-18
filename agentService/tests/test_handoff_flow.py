@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from app.agents import human_handoff
 from app.agents.workflows import handoff, routing
-from app.agents.workflows.common import resolve_thread_uuid
+from app.agents.workflows.common import build_dialogue_context, resolve_thread_uuid
 from app.modules.chat import service as chat_service
 from app.modules.human_ticket.schemas import (
     format_handoff_validation_error,
@@ -35,10 +35,20 @@ def valid_ticket() -> dict:
 
 
 def handoff_state(**overrides) -> dict:
-    state = {
-        "pending_handoff": valid_ticket(),
-        "pending_handoff_draft_id": str(uuid4()),
-        "retry_handoff_count": None,
+    payload = overrides.pop("pending_handoff", valid_ticket())
+    draft_id = overrides.pop("pending_handoff_draft_id", str(uuid4()))
+    retry_count = overrides.pop("retry_handoff_count", None)
+    state: dict = {
+        "pending_draft": (
+            {"kind": "handoff", "payload": payload, "draft_id": draft_id}
+            if payload is not None
+            else None
+        ),
+        "retry_state": (
+            {"kind": "handoff", "count": retry_count, "hint": None}
+            if retry_count is not None
+            else None
+        ),
     }
     state.update(overrides)
     return state
@@ -73,18 +83,19 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     def test_route_after_handoff_only_enters_validation_with_draft(self):
         self.assertEqual(
-            handoff.route_after_handoff({"pending_handoff": valid_ticket()}),
+            handoff.route_after_handoff(
+                {"pending_draft": {"kind": "handoff", "payload": valid_ticket(), "draft_id": None}}
+            ),
             "validate_handoff",
         )
-        self.assertEqual(handoff.route_after_handoff({"pending_handoff": None}), END)
+        self.assertEqual(handoff.route_after_handoff({"pending_draft": None}), END)
         self.assertEqual(handoff.route_after_handoff({}), END)
 
     async def test_validate_handoff_without_draft_clears_fields(self):
-        result = await handoff.validate_handoff_node({"pending_handoff": None})
+        result = await handoff.validate_handoff_node({"pending_draft": None})
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
-        self.assertIsNone(result.update["pending_handoff"])
-        self.assertIsNone(result.update["pending_handoff_draft_id"])
+        self.assertIsNone(result.update["pending_draft"])
 
     async def test_validate_handoff_signs_draft_id_and_normalizes_payload(self):
         state = handoff_state(
@@ -94,9 +105,11 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "confirm_handoff")
-        UUID(result.update["pending_handoff_draft_id"])
-        self.assertEqual(result.update["pending_handoff"]["category"], "理赔咨询")
-        self.assertIsNone(result.update["retry_handoff_count"])
+        draft = result.update["pending_draft"]
+        self.assertEqual(draft["kind"], "handoff")
+        UUID(draft["draft_id"])
+        self.assertEqual(draft["payload"]["category"], "理赔咨询")
+        self.assertIsNone(result.update["retry_state"])
 
     async def test_validate_handoff_retries_with_hidden_instruction(self):
         broken = {key: value for key, value in valid_ticket().items() if key != "contact_phone"}
@@ -106,10 +119,12 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "human_handoff")
-        self.assertIsNone(result.update["pending_handoff"])
-        self.assertEqual(result.update["retry_handoff_count"], 1)
-        instruction = result.update["messages"][0]
-        self.assertTrue(instruction.additional_kwargs.get("internal_instruction"))
+        self.assertIsNone(result.update["pending_draft"])
+        self.assertNotIn("messages", result.update)
+        retry = result.update["retry_state"]
+        self.assertEqual(retry["kind"], "handoff")
+        self.assertEqual(retry["count"], 1)
+        self.assertIn("工单草稿未通过校验", retry["hint"])
 
     async def test_validate_handoff_stops_after_retry_limit(self):
         broken = {key: value for key, value in valid_ticket().items() if key != "contact_phone"}
@@ -123,14 +138,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
         self.assertIn("暂未生成人工服务工单", result.update["messages"][0].text)
-        self.assertIsNone(result.update["retry_handoff_count"])
+        self.assertIsNone(result.update["retry_state"])
 
     async def test_confirm_handoff_discard_does_not_create_ticket(self):
         with patch.object(handoff, "interrupt", return_value={"action": "discard"}):
             result = await handoff.confirm_handoff_node(handoff_state(), runtime())
 
         self.assertIsInstance(result, dict)
-        self.assertIsNone(result["pending_handoff"])
+        self.assertIsNone(result["pending_draft"])
         self.assertIn("已取消本次转人工申请", result["messages"][0].text)
 
     async def test_confirm_handoff_reject_returns_to_collection(self):
@@ -143,7 +158,7 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "human_handoff")
-        self.assertIsNone(result.update["pending_handoff"])
+        self.assertIsNone(result.update["pending_draft"])
 
     async def test_confirm_handoff_approve_creates_ticket_with_thread_and_draft(self):
         thread_id = uuid4()
@@ -158,14 +173,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
             result = await handoff.confirm_handoff_node(state, runtime(thread_id))
 
         self.assertIsInstance(result, dict)
-        self.assertIsNone(result["pending_handoff"])
+        self.assertIsNone(result["pending_draft"])
         self.assertIn(str(ticket.id), result["messages"][0].text)
         self.assertIn("待受理", result["messages"][0].text)
         service.create_or_get_ticket.assert_awaited_once()
         kwargs = service.create_or_get_ticket.await_args.kwargs
         self.assertEqual(kwargs["user_id"], 7)
         self.assertEqual(kwargs["thread_id"], thread_id)
-        self.assertEqual(kwargs["draft_id"], UUID(state["pending_handoff_draft_id"]))
+        self.assertEqual(kwargs["draft_id"], UUID(state["pending_draft"]["draft_id"]))
         self.assertEqual(kwargs["data"].contact_phone, "13800138000")
 
     async def test_confirm_handoff_approve_applies_validated_overrides(self):
@@ -262,14 +277,17 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
             {
                 "messages": [HumanMessage(content="你好")],
                 "active_workflow": "human_handoff",
-                "pending_handoff": valid_ticket(),
-                "pending_handoff_draft_id": "stale",
+                "pending_draft": {
+                    "kind": "handoff",
+                    "payload": valid_ticket(),
+                    "draft_id": "stale",
+                },
+                "retry_state": {"kind": "handoff", "count": 1, "hint": None},
             },
             router=router,
         )
-        self.assertIsNone(command.update["pending_handoff"])
-        self.assertIsNone(command.update["pending_handoff_draft_id"])
-        self.assertIsNone(command.update["retry_handoff_count"])
+        self.assertIsNone(command.update["pending_draft"])
+        self.assertIsNone(command.update["retry_state"])
 
 
 class HandoffContractTests(unittest.TestCase):
@@ -405,7 +423,9 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
             ),
             ToolMessage(content='{"has_profile": false}', tool_call_id="cur-1", name="find_personal_profile"),
         ]
-        filtered = human_handoff._handoff_dialogue_messages(messages)
+        filtered = build_dialogue_context(
+            messages, allowed_tool_names=human_handoff._HANDOFF_TOOL_NAMES
+        )
         self.assertEqual(
             [type(m).__name__ for m in filtered],
             ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage", "ToolMessage"],
@@ -493,8 +513,9 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
             {"configurable": {"thread_id": str(uuid4())}},
             context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
-        self.assertEqual(output["pending_handoff"]["contact_name"], "张三")
-        self.assertEqual(output["pending_handoff"]["contact_phone"], "13800138000")
+        self.assertEqual(output["pending_draft"]["kind"], "handoff")
+        self.assertEqual(output["pending_draft"]["payload"]["contact_name"], "张三")
+        self.assertEqual(output["pending_draft"]["payload"]["contact_phone"], "13800138000")
 
     async def test_collect_handoff_strips_preamble_from_tool_call_message(self):
         class PreambleModel:

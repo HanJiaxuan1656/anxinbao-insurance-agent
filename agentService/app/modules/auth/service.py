@@ -1,6 +1,10 @@
+from collections.abc import Iterable
+
 from jwt import InvalidTokenError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.infra.database import db_transaction
 
 from .exceptions import (
     AuthenticationError,
@@ -26,25 +30,21 @@ class AuthService:
 
     async def register(self, data: RegisterRequest) -> AuthTokenResponse:
         try:
-            await self.repository.lock_registration()
-            if await self.repository.exists_username_or_email(data.username, data.email):
-                raise UserAlreadyExistsError
+            async with db_transaction(self.session):
+                await self.repository.lock_registration()
+                if await self.repository.exists_username_or_email(data.username, data.email):
+                    raise UserAlreadyExistsError
 
-            user = User(
-                username=data.username,
-                email=data.email,
-                password_hash=hash_password(data.password),
-                display_name=data.display_name or data.username,
-                status="active",
-            )
-            await self.repository.create(user)
-            await self.session.commit()
+                user = User(
+                    username=data.username,
+                    email=data.email,
+                    password_hash=hash_password(data.password),
+                    display_name=data.display_name or data.username,
+                    status="active",
+                )
+                await self.repository.create(user)
         except IntegrityError as exc:
-            await self.session.rollback()
             raise UserAlreadyExistsError from exc
-        except BaseException:
-            await self.session.rollback()
-            raise
 
         return self._build_token_response(user)
 
@@ -66,6 +66,10 @@ class AuthService:
         if user is None or user.status != "active":
             raise AuthenticationError
         return user
+
+    async def find_users_by_ids(self, user_ids: Iterable[int]) -> dict[int, User]:
+        """按 ID 集合批量读取用户基础资料，供跨领域只读视图装配使用。"""
+        return await self.repository.find_by_ids(user_ids)
 
     @staticmethod
     def _build_token_response(user: User) -> AuthTokenResponse:

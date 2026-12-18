@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +20,13 @@ class UserRepository:
         return await self.session.scalar(
             select(User).where(User.id == user_id)
         )
+
+    async def find_by_ids(self, user_ids: Iterable[int]) -> dict[int, User]:
+        ids = {int(uid) for uid in user_ids if uid is not None}
+        if not ids:
+            return {}
+        rows = await self.session.scalars(select(User).where(User.id.in_(ids)))
+        return {user.id: user for user in rows}
 
     async def lock_registration(self) -> None:
         if self.session.get_bind().dialect.name == "postgresql":

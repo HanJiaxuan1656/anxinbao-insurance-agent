@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterable
 from uuid import UUID
 
 from sqlalchemy import select, tuple_
@@ -6,12 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.pricing.engine import build_schema_read
 from app.modules.pricing.exceptions import InvalidPricingParamsError
-from app.modules.pricing.terms import product_age_limits
+from app.modules.pricing.terms import ProductTerms, product_age_limits
 from app.modules.pricing.models import (
     InsurerApiAdapter,
     PremiumQuote,
     ProductPricingBinding,
     ProductPricingSchema,
+    ProductUnderwritingRule,
     RatePlan,
     RateTableItem,
 )
@@ -51,10 +53,17 @@ class PricingRepository:
         )
 
     async def age_eligible_ids(self, products: list[Product], age: int) -> set[int]:
-        """与试算共用年龄范围，按批次读取模板。出生天数和月数留到核保核对。"""
+        """与试算共用结构化年龄范围，按批次读取规则与模板。出生天数和月数留到核保核对。"""
+        rules = await self.load_underwriting_rules(p.id for p in products)
         eligible = set()
         for product in products:
-            limits = product_age_limits(product)
+            product_terms = rules.get(product.id)
+            if product_terms is None:
+                continue
+            try:
+                limits = product_age_limits(product, product_terms)
+            except InvalidPricingParamsError:
+                continue
             if limits.minimum <= age <= limits.maximum:
                 eligible.add(product.id)
         if not eligible:
@@ -64,7 +73,7 @@ class PricingRepository:
         by_id = {p.id: p for p in products}
         for pid, configured in schemas.items():
             try:
-                schema = build_schema_read(by_id[pid], configured)
+                schema = build_schema_read(by_id[pid], configured, terms=rules.get(pid))
             except InvalidPricingParamsError:
                 eligible.discard(pid)
                 continue
@@ -72,6 +81,27 @@ class PricingRepository:
             if field is None or not field.min <= age <= field.max:
                 eligible.discard(pid)
         return eligible
+
+    async def load_underwriting_rules(
+        self, product_ids: Iterable[int]
+    ) -> dict[int, ProductTerms]:
+        """批量加载产品承保规则，未配置的产品采用默认 ProductTerms()。"""
+        ids = {int(pid) for pid in product_ids}
+        if not ids:
+            return {}
+        rows = await self.session.scalars(
+            select(ProductUnderwritingRule).where(
+                ProductUnderwritingRule.product_id.in_(ids)
+            )
+        )
+        return {row.product_id: ProductTerms.from_record(row) for row in rows}
+
+    async def get_underwriting_rule(self, product_id: int) -> ProductTerms:
+        rules = await self.load_underwriting_rules((product_id,))
+        terms = rules.get(product_id)
+        if terms is None:
+            raise InvalidPricingParamsError("产品承保规则未配置或已失效，暂无法试算，请联系客服核对")
+        return terms
 
     async def active_schemas(self, ids: set[int]) -> dict[int, ProductPricingSchema]:
         rows = await self.session.scalars(

@@ -18,7 +18,7 @@ from app.modules.pricing.schemas import (
     QuoteBreakdownItem,
 )
 from app.modules.pricing.terms import (
-    PERIOD_KEY, default_periods, occupation_options, period_years, product_age_limits, product_terms,
+    PERIOD_KEY, ProductTerms, default_periods, occupation_options, period_years, product_age_limits,
 )
 from app.modules.product.models import Product
 
@@ -66,8 +66,8 @@ def _period_options(periods: tuple[str, ...]) -> list[dict[str, str]]:
     return [{"value": value, "label": label(value)} for value in periods]
 
 
-def _coverage_field(product: Product) -> PricingField:
-    periods = default_periods(product)
+def _coverage_field(product: Product, terms: ProductTerms | None = None) -> PricingField:
+    periods = default_periods(product, terms)
     return PricingField(
         key=PERIOD_KEY, label="保障期限", type="select", options=_period_options(periods),
         default=periods[0] if len(periods) == 1 else None,
@@ -144,9 +144,13 @@ def compute_default_answers(
     return defaults
 
 
-def _apply_product_terms(product: Product, schema: PricingSchemaRead) -> PricingSchemaRead:
+def _apply_product_terms(
+    product: Product,
+    schema: PricingSchemaRead,
+    terms: ProductTerms | None = None,
+) -> PricingSchemaRead:
     """展示和校验共用同一组字段。专属模板只能进一步缩小条款规定的范围。"""
-    terms = product_terms(product)
+    resolved_terms = terms or ProductTerms()
     fields = {field.key: field for field in schema.fields}
 
     def restrict(key: str, options: list[Any], label: str, field_type: str = 'select') -> None:
@@ -172,26 +176,26 @@ def _apply_product_terms(product: Product, schema: PricingSchemaRead) -> Pricing
         if field.default not in [o['value'] if isinstance(o, dict) else o for o in options]:
             field.default = None
 
-    if terms.amounts:
+    if resolved_terms.amounts:
         amount = fields.get('coverage.coverage_amount')
-        label = terms.amount_label or (amount.label if amount else '基本保险金额')
-        restrict('coverage.coverage_amount', list(terms.amounts), label, 'money')
-    if terms.deductible is not None:
-        restrict('coverage.deductible', [terms.deductible], '免赔额', 'money')
-    if terms.payments:
-        restrict('coverage.payment_period', _period_options(terms.payments), '缴费年限')
-    if terms.periods:
-        restrict(PERIOD_KEY, _period_options(terms.periods), '保障期限')
-    classes = occupation_options(product)
+        label = resolved_terms.amount_label or (amount.label if amount else '基本保险金额')
+        restrict('coverage.coverage_amount', list(resolved_terms.amounts), label, 'money')
+    if resolved_terms.deductible is not None:
+        restrict('coverage.deductible', [resolved_terms.deductible], '免赔额', 'money')
+    if resolved_terms.payments:
+        restrict('coverage.payment_period', _period_options(resolved_terms.payments), '缴费年限')
+    if resolved_terms.periods:
+        restrict(PERIOD_KEY, _period_options(resolved_terms.periods), '保障期限')
+    classes = occupation_options(product, resolved_terms)
     if classes and all(c.isdigit() for c in classes):
         restrict('insured.occupation_class', [{'value': c, 'label': f'{c}类'} for c in classes], '承保职业')
-    if terms.match_payment:
+    if resolved_terms.match_payment:
         schema.rules.append({'type': 'payment_matches_coverage'})
-    schema.health_disclosure_required = terms.health_required
-    schema.guardian_required = terms.guardian_required
+    schema.health_disclosure_required = resolved_terms.health_required
+    schema.guardian_required = resolved_terms.guardian_required
     defaults = compute_default_answers(schema.fields, schema.plan_options)
     pay_key = 'coverage.payment_period'
-    if terms.match_payment:
+    if resolved_terms.match_payment:
         defaults[pay_key] = defaults[PERIOD_KEY]
     elif pay_key in defaults and defaults.get(PERIOD_KEY) != 'lifetime':
         years = period_years(defaults.get(PERIOD_KEY), defaults.get('insured.age'))
@@ -203,12 +207,16 @@ def _apply_product_terms(product: Product, schema: PricingSchemaRead) -> Pricing
 
 
 def build_schema_read(
-    product: Product, schema_orm: ProductPricingSchema | None, *, scenario: str = 'premium_by_coverage',
+    product: Product,
+    schema_orm: ProductPricingSchema | None,
+    *,
+    scenario: str = 'premium_by_coverage',
+    terms: ProductTerms | None = None,
 ) -> PricingSchemaRead:
     if schema_orm is None and scenario != 'premium_by_coverage':
         raise InvalidPricingParamsError('当前产品未配置该试算场景，请选择按保额试算')
-    schema = _build_schema(product, schema_orm, scenario=scenario)
-    return _apply_product_terms(product, schema)
+    schema = _build_schema(product, schema_orm, scenario=scenario, terms=terms)
+    return _apply_product_terms(product, schema, terms=terms)
 
 
 def _build_schema(
@@ -216,6 +224,7 @@ def _build_schema(
     schema_orm: ProductPricingSchema | None,
     *,
     scenario: str = "premium_by_coverage",
+    terms: ProductTerms | None = None,
 ) -> PricingSchemaRead:
     if schema_orm is not None:
         raw_json = dict(schema_orm.schema_json or {})
@@ -231,7 +240,7 @@ def _build_schema(
             if isinstance(field, dict) and "key" in field
         ]
         # 专属模板可能比产品投保范围更宽，页面和报价接口都只接受交集。
-        limits = product_age_limits(product)
+        limits = product_age_limits(product, terms)
         for field in fields:
             if field.key == "insured.age":
                 field.min = max(limits.minimum, field.min if field.min is not None else 0)
@@ -241,7 +250,7 @@ def _build_schema(
                 if field.default is not None and not field.min <= field.default <= field.max:
                     field.default = None
         if not any(field.key == PERIOD_KEY for field in fields):
-            fields.append(_coverage_field(product))
+            fields.append(_coverage_field(product, terms))
         return PricingSchemaRead(
             product_id=product.id,
             product_name=product.name,
@@ -257,15 +266,16 @@ def _build_schema(
             rules=list(raw_json.get("rules") or []),
         )
 
-    return _build_default_schema_for_product(product, scenario=scenario)
+    return _build_default_schema_for_product(product, scenario=scenario, terms=terms)
 
 
 def _build_default_schema_for_product(
     product: Product,
     *,
     scenario: str,
+    terms: ProductTerms | None = None,
 ) -> PricingSchemaRead:
-    limits = product_age_limits(product)
+    limits = product_age_limits(product, terms)
     age_min, age_max = limits.minimum, limits.maximum
     category = product.category
 
@@ -374,7 +384,7 @@ def _build_default_schema_for_product(
             PricingFieldOption(value="classic", label="经典版", description="均衡意外伤害与医疗"),
             PricingFieldOption(value="premium", label="尊享版", description="高保额全场景意外保障"),
         ]
-        occ_options = [{'value': c, 'label': f'{c}类'} for c in occupation_options(product)]
+        occ_options = [{'value': c, 'label': f'{c}类'} for c in occupation_options(product, terms)]
         fields = [
             PricingField(key="plan_code", label="保障计划", type="plan_select", required=True, options_ref="plan_options"),
             PricingField(key="insured.age", label="被保人年龄", type="integer", required=True, min=age_min, max=age_max),
@@ -394,7 +404,7 @@ def _build_default_schema_for_product(
             ),
         ]
 
-    fields.append(_coverage_field(product))
+    fields.append(_coverage_field(product, terms))
     return PricingSchemaRead(
         product_id=product.id,
         product_name=product.name,

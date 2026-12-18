@@ -17,6 +17,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
+import app.modules.auth.models  # noqa: F401
+import app.modules.policy.models  # noqa: F401
+import app.modules.product.models  # noqa: F401
 
 
 class Claim(Base):
@@ -40,7 +43,7 @@ class Claim(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
     client_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     request_fingerprint: Mapped[str | None] = mapped_column(String(64))
     thread_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

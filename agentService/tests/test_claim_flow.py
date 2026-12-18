@@ -25,24 +25,34 @@ from app.agents import claim_agent, intent_router
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows import claim as claim_workflow
 from app.agents.workflows import routing
+from app.agents.workflows.common import build_dialogue_context
 from app.core.config import settings
+from tests.helpers.sqlite_schema import create_sqlite_tables
 from app.core.exceptions import ApplicationError
-from app.modules.auth.dependencies import get_current_user_id
+from app.modules.audit.models import AgentAuditLog
+from app.modules.audit.service import AgentAuditService
+from app.modules.auth.dependencies import (
+    get_auth_session_factory,
+    get_current_user_id,
+)
+from app.modules.auth.models import User
+from app.modules.auth.security import create_access_token
 from app.modules.chat import service as chat_service
 from app.modules.claim import (
     ClaimConflictError,
     ClaimCreate,
     ClaimDraft,
     ClaimRead,
-    ClaimService,
     PolicyNotClaimableError,
     format_claim_validation_error,
     merge_claim_payload,
 )
 from app.modules.claim.agent_router import (
+    get_agent_audit_service,
     get_agent_claim_service,
     router as agent_claim_router,
 )
+from app.usecases.factories import build_claim_service
 from app.modules.claim.agent_schemas import CLAIM_STATUSES, AgentClaimUpdate
 from app.modules.claim.schemas import DirectClaimCreate
 from app.modules.claim.router import get_claim_service, router as user_claim_router
@@ -101,10 +111,20 @@ def valid_claim_payload(policy_id: UUID | None = None) -> dict:
 
 
 def claim_state(policy_id: UUID | None = None, **overrides) -> dict:
-    state = {
-        "pending_claim": valid_claim_payload(policy_id),
-        "pending_claim_draft_id": str(uuid4()),
-        "retry_claim_count": None,
+    payload = overrides.pop("pending_claim", valid_claim_payload(policy_id))
+    draft_id = overrides.pop("pending_claim_draft_id", str(uuid4()))
+    retry_count = overrides.pop("retry_claim_count", None)
+    state: dict = {
+        "pending_draft": (
+            {"kind": "claim", "payload": payload, "draft_id": draft_id}
+            if payload is not None
+            else None
+        ),
+        "retry_state": (
+            {"kind": "claim", "count": retry_count, "hint": None}
+            if retry_count is not None
+            else None
+        ),
     }
     state.update(overrides)
     return state
@@ -148,20 +168,21 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
     def test_route_after_claim_only_enters_validation_with_draft(self):
         self.assertEqual(
-            claim_workflow.route_after_claim({"pending_claim": valid_claim_payload()}),
+            claim_workflow.route_after_claim(
+                {"pending_draft": {"kind": "claim", "payload": valid_claim_payload(), "draft_id": None}}
+            ),
             "validate_claim",
         )
-        self.assertEqual(claim_workflow.route_after_claim({"pending_claim": None}), END)
+        self.assertEqual(claim_workflow.route_after_claim({"pending_draft": None}), END)
         self.assertEqual(claim_workflow.route_after_claim({}), END)
 
     async def test_validate_claim_without_draft_clears_fields(self):
         result = await claim_workflow.validate_claim_node(
-            {"pending_claim": None}, runtime()
+            {"pending_draft": None}, runtime()
         )
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
-        self.assertIsNone(result.update["pending_claim"])
-        self.assertIsNone(result.update["pending_claim_draft_id"])
+        self.assertIsNone(result.update["pending_draft"])
 
     async def test_validate_claim_signs_draft_and_enriches_policy_metadata(self):
         policy_id = uuid4()
@@ -179,7 +200,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(policy_id), runtime(user_id=7)
@@ -187,12 +208,14 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "confirm_claim")
-        UUID(result.update["pending_claim_draft_id"])
-        self.assertEqual(result.update["pending_claim"]["policy_number"], "POL-2026-0001")
+        draft = result.update["pending_draft"]
+        self.assertEqual(draft["kind"], "claim")
+        UUID(draft["draft_id"])
+        self.assertEqual(draft["payload"]["policy_number"], "POL-2026-0001")
         self.assertEqual(
-            result.update["pending_claim"]["product_name"], "众安尊享e生百万医疗险2026版"
+            draft["payload"]["product_name"], "众安尊享e生百万医疗险2026版"
         )
-        self.assertIsNone(result.update["retry_claim_count"])
+        self.assertIsNone(result.update["retry_state"])
 
     async def test_validate_claim_retries_with_internal_instruction_on_inactive_policy(self):
         mock_service = SimpleNamespace(
@@ -200,7 +223,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(retry_claim_count=0), runtime(user_id=7)
@@ -208,10 +231,12 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, "claim")
-        self.assertIsNone(result.update["pending_claim"])
-        self.assertEqual(result.update["retry_claim_count"], 1)
-        instruction = result.update["messages"][0]
-        self.assertTrue(instruction.additional_kwargs.get("internal_instruction"))
+        self.assertIsNone(result.update["pending_draft"])
+        self.assertNotIn("messages", result.update)
+        retry = result.update["retry_state"]
+        self.assertEqual(retry["kind"], "claim")
+        self.assertEqual(retry["count"], 1)
+        self.assertIn("list_my_policies", retry["hint"])
 
     async def test_validate_claim_stops_after_retry_limit(self):
         mock_service = SimpleNamespace(
@@ -219,7 +244,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(retry_claim_count=claim_workflow.MAX_CLAIM_RETRIES),
@@ -228,20 +253,20 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, Command)
         self.assertEqual(result.goto, END)
-        self.assertIsNone(result.update["retry_claim_count"])
+        self.assertIsNone(result.update["retry_state"])
         self.assertIn("暂未生成理赔申请草稿", result.update["messages"][0].text)
 
     async def test_confirm_claim_discard_skips_persistence(self):
         with (
             patch.object(claim_workflow, "interrupt", return_value={"action": "discard"}),
-            patch.object(claim_workflow, "ClaimService") as service_cls,
+            patch.object(claim_workflow, "build_claim_service") as service_cls,
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
             )
         service_cls.assert_not_called()
-        self.assertIsNone(result["pending_claim"])
-        self.assertIsNone(result["pending_claim_draft_id"])
+        self.assertIsNone(result["pending_draft"])
+        self.assertIsNone(result["retry_state"])
         self.assertIn("已取消本次理赔申请草稿", result["messages"][0].text)
 
     async def test_confirm_claim_approve_persists_with_edited_payload(self):
@@ -264,7 +289,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(claim_workflow, "interrupt", return_value=decision) as mock_int,
             patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(policy_id, pending_claim_draft_id=str(draft_id)),
@@ -289,7 +314,7 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(claim_workflow, "interrupt", return_value={"action": "approve"}),
             patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "ClaimService", return_value=mock_service),
+            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
@@ -304,15 +329,17 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
             {
                 "messages": [HumanMessage(content="你好")],
                 "active_workflow": "claim",
-                "pending_claim": valid_claim_payload(),
-                "pending_claim_draft_id": "stale",
-                "retry_claim_count": 1,
+                "pending_draft": {
+                    "kind": "claim",
+                    "payload": valid_claim_payload(),
+                    "draft_id": "stale",
+                },
+                "retry_state": {"kind": "claim", "count": 1, "hint": None},
             },
             router=router,
         )
-        self.assertIsNone(command.update["pending_claim"])
-        self.assertIsNone(command.update["pending_claim_draft_id"])
-        self.assertIsNone(command.update["retry_claim_count"])
+        self.assertIsNone(command.update["pending_draft"])
+        self.assertIsNone(command.update["retry_state"])
 
 
 class ClaimContractTests(unittest.TestCase):
@@ -406,7 +433,11 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
             ),
             ToolMessage(content="[]", tool_call_id="cur-1", name="list_my_policies"),
         ]
-        filtered = claim_agent._claim_dialogue_messages(messages)
+        filtered = build_dialogue_context(
+            messages,
+            allowed_tool_names=claim_agent._CLAIM_TOOL_NAMES,
+            strip_refs=True,
+        )
         self.assertEqual(
             [type(m).__name__ for m in filtered],
             ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage", "ToolMessage"],
@@ -524,8 +555,9 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
             {"configurable": {"thread_id": str(uuid4())}},
             context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
-        self.assertEqual(output["pending_claim"]["policy_id"], str(policy_id))
-        self.assertEqual(output["pending_claim"]["description"], "门急诊意外受伤治疗")
+        self.assertEqual(output["pending_draft"]["kind"], "claim")
+        self.assertEqual(output["pending_draft"]["payload"]["policy_id"], str(policy_id))
+        self.assertEqual(output["pending_draft"]["payload"]["description"], "门急诊意外受伤治疗")
 
     async def test_handle_claim_strips_english_preamble_from_tool_call_message(self):
         class PreambleModel:
@@ -554,7 +586,7 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(msg.tool_calls)
         self.assertEqual(msg.content, "")
 
-        cleaned = claim_agent._claim_dialogue_messages(
+        cleaned = build_dialogue_context(
             [
                 HumanMessage(content="查我的保单"),
                 AIMessage(
@@ -562,7 +594,9 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
                     tool_calls=[{"name": "list_my_policies", "args": {}, "id": "tc-1"}],
                 ),
                 ToolMessage(content="[]", tool_call_id="tc-1", name="list_my_policies"),
-            ]
+            ],
+            allowed_tool_names=claim_agent._CLAIM_TOOL_NAMES,
+            strip_refs=True,
         )
         self.assertEqual(cleaned[1].content, "")
 
@@ -587,91 +621,10 @@ class AgentClaimApiTests(unittest.TestCase):
         self.other_policy_id = uuid4()
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("""
-                CREATE TABLE users (
-                    id INTEGER PRIMARY KEY,
-                    username VARCHAR(80) NOT NULL UNIQUE,
-                    email VARCHAR(160) NOT NULL UNIQUE,
-                    password_hash VARCHAR(255) NOT NULL,
-                    display_name VARCHAR(100),
-                    status VARCHAR(30) NOT NULL DEFAULT 'active',
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE products (
-                    id BIGINT PRIMARY KEY,
-                    name VARCHAR(200) NOT NULL,
-                    clause_name VARCHAR(300) NOT NULL,
-                    category VARCHAR(50) NOT NULL,
-                    insurer VARCHAR(120) NOT NULL,
-                    image_url TEXT,
-                    description TEXT,
-                    min_premium NUMERIC(14,2),
-                    max_premium NUMERIC(14,2),
-                    target_group VARCHAR(300),
-                    highlights TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE policies (
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    product_id BIGINT NOT NULL REFERENCES products(id),
-                    policy_number VARCHAR(60) NOT NULL UNIQUE,
-                    status VARCHAR(20) NOT NULL,
-                    effective_at DATETIME NOT NULL,
-                    expires_at DATETIME,
-                    application_no VARCHAR(60) UNIQUE,
-                    holder_name VARCHAR(80),
-                    insured_name VARCHAR(80),
-                    insured_id_no_masked VARCHAR(40),
-                    insured_phone VARCHAR(40),
-                    coverage_amount NUMERIC(14,2),
-                    premium_amount NUMERIC(14,2),
-                    payment_frequency VARCHAR(30),
-                    beneficiary JSON,
-                    policy_snapshot JSON,
-                    coverage_snapshot JSON,
-                    paid_at DATETIME,
-                    issued_at DATETIME,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE TABLE claims (
-                    client_request_id CHAR(32),
-                    request_fingerprint VARCHAR(64),
-                    incident_at DATETIME,
-                    id CHAR(32) PRIMARY KEY,
-                    user_id BIGINT NOT NULL,
-                    thread_id CHAR(32),
-                    draft_id CHAR(32),
-                    policy_id CHAR(32) REFERENCES policies(id),
-                    product_id BIGINT REFERENCES products(id),
-                    claim_number VARCHAR(60) UNIQUE,
-                    claim_type VARCHAR(50) NOT NULL,
-                    requested_amount NUMERIC(14,2),
-                    approved_amount NUMERIC(14,2),
-                    description TEXT,
-                    status VARCHAR(30) NOT NULL,
-                    review_note TEXT,
-                    submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    reviewed_at DATETIME,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    UNIQUE(user_id, client_request_id)
-                )
-            """)
-            connection.exec_driver_sql("""
-                CREATE UNIQUE INDEX uk_claims_thread_draft
-                ON claims(thread_id, draft_id)
-                WHERE thread_id IS NOT NULL AND draft_id IS NOT NULL
-            """)
+            create_sqlite_tables(
+                connection,
+                tables=("users", "products", "policies", "claims", "agent_audit_logs"),
+            )
 
             connection.execute(
                 text("""
@@ -709,7 +662,7 @@ class AgentClaimApiTests(unittest.TestCase):
         self.session = AsyncSessionFacade(
             Session(self.engine, expire_on_commit=False)
         )
-        self.service = ClaimService(self.session)
+        self.service = build_claim_service(self.session)
         self.key = "test-agent-secret"
         self.key_patcher = patch.object(settings.agent, "ticket_key", self.key)
         self.key_patcher.start()
@@ -730,7 +683,13 @@ class AgentClaimApiTests(unittest.TestCase):
                 content={"code": exc.code, "message": exc.message},
             )
 
+        @asynccontextmanager
+        async def auth_session_factory():
+            yield self.session
+
         app.dependency_overrides[get_agent_claim_service] = lambda: self.service
+        app.dependency_overrides[get_agent_audit_service] = lambda: AgentAuditService(self.session)
+        app.dependency_overrides[get_auth_session_factory] = lambda: auth_session_factory
         if include_user_router:
             app.dependency_overrides[get_claim_service] = lambda: self.service
             app.dependency_overrides[get_current_user_id] = lambda: self.owner
@@ -890,19 +849,19 @@ class AgentClaimApiTests(unittest.TestCase):
     def test_concurrent_payout_survives_an_older_review_after_version_check(self):
         claim = self.create_sample_claim(self.owner, self.owner_policy_id)
         asyncio.run(self.service.update_claim(claim.id, AgentClaimUpdate(expected_updated_at=self.current_version(claim), status="approved", approved_amount="1000")))
-        read = self.service.repository.find_any_with_relations
+        read = self.service.repository.find_any_by_id
 
         async def read_then_pay(claim_id):
             original = await read(claim_id)
             with Session(self.engine, expire_on_commit=False) as other:
-                paid = await ClaimService(AsyncSessionFacade(other)).update_claim(
-                    claim_id, AgentClaimUpdate(expected_updated_at=original[0].updated_at, status="paid", amount="1000", review_note="赔付完成")
+                paid = await build_claim_service(AsyncSessionFacade(other)).update_claim(
+                    claim_id, AgentClaimUpdate(expected_updated_at=original.updated_at, status="paid", amount="1000", review_note="赔付完成")
                 )
                 self.assertEqual(paid.status, "paid")
             return original
 
         with (
-            patch.object(self.service.repository, "find_any_with_relations", read_then_pay),
+            patch.object(self.service.repository, "find_any_by_id", read_then_pay),
             TestClient(self.make_app(include_user_router=True)) as client,
         ):
             response = client.patch(
@@ -1023,6 +982,47 @@ class AgentClaimApiTests(unittest.TestCase):
             self.assertEqual(user_claims[0]["amount"], "980.50")
             self.assertEqual(user_claims[0]["review_note"], "已完成打款")
             self.assertIsNotNone(user_claims[0]["reviewed_at"])
+
+            # 审计流水记录了完整的审核状态机流转
+            logs = client.get(f"/api/v1/agent/claims/{claim.id}/audit-logs", headers=headers)
+            self.assertEqual(logs.status_code, 200, logs.text)
+            self.assertEqual(
+                [item["after_state"]["status"] for item in logs.json()],
+                ["paid", "approved", "reviewing", "rejected"],
+            )
+
+    def test_rbac_bearer_jwt_and_claim_audit_operator(self):
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("""
+                    INSERT INTO users (id, username, email, password_hash, display_name, role, status)
+                    VALUES
+                        (101, 'normal_user', 'nu@example.com', 'hash', '普通用户', 'user', 'active'),
+                        (102, 'claim_auditor', 'ca@example.com', 'hash', '核赔员小李', 'admin', 'active')
+                """)
+            )
+        user_token, _ = create_access_token(101)
+        admin_token, _ = create_access_token(102)
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id)
+        with TestClient(self.make_app()) as client:
+            self.assertEqual(
+                client.get("/api/v1/agent/claims", headers={"Authorization": f"Bearer {user_token}"}).status_code,
+                403,
+            )
+            with patch.object(settings.agent, "ticket_key", None):
+                res = client.patch(
+                    f"/api/v1/agent/claims/{claim.id}",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                    json={"expected_updated_at": self.current_version(claim), "status": "reviewing"},
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                logs = client.get(
+                    f"/api/v1/agent/claims/{claim.id}/audit-logs",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                )
+                self.assertEqual(logs.status_code, 200)
+                self.assertEqual(logs.json()[0]["operator_id"], 102)
+                self.assertEqual(logs.json()[0]["operator_name"], "核赔员小李")
 
 
 if __name__ == "__main__":

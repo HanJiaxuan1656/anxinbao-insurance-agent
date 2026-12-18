@@ -15,8 +15,16 @@ from sqlalchemy.pool import StaticPool
 from app.common.models import Base
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
-from app.modules.auth.dependencies import get_current_user_id
+from app.modules.audit.models import AgentAuditLog
+from app.modules.audit.service import AgentAuditService
+from app.modules.auth.dependencies import (
+    get_auth_session_factory,
+    get_current_user_id,
+)
+from app.modules.auth.models import User
+from app.modules.auth.security import create_access_token
 from app.modules.human_ticket.agent_router import (
+    get_agent_audit_service,
     get_agent_ticket_service,
     router as agent_router,
 )
@@ -80,7 +88,10 @@ class AgentTicketApiTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-        Base.metadata.create_all(self.engine, tables=[HumanHandoffTicket.__table__])
+        Base.metadata.create_all(
+            self.engine,
+            tables=[User.__table__, HumanHandoffTicket.__table__, AgentAuditLog.__table__],
+        )
         self.session = AsyncSessionFacade(
             Session(self.engine, expire_on_commit=False)
         )
@@ -124,7 +135,13 @@ class AgentTicketApiTests(unittest.TestCase):
                 content={"code": exc.code, "message": exc.message},
             )
 
+        @asynccontextmanager
+        async def auth_session_factory():
+            yield self.session
+
         app.dependency_overrides[get_agent_ticket_service] = lambda: self.service
+        app.dependency_overrides[get_agent_audit_service] = lambda: AgentAuditService(self.session)
+        app.dependency_overrides[get_auth_session_factory] = lambda: auth_session_factory
         if include_user_router:
             app.dependency_overrides[get_human_ticket_service] = lambda: self.service
             app.dependency_overrides[get_current_user_id] = lambda: self.owner
@@ -341,6 +358,46 @@ class AgentTicketApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(refreshed, [created.id])
         self.assertEqual(response.json()["status"], "in_progress")
+
+    def test_rbac_bearer_jwt_and_ticket_audit_logs(self):
+        with Session(self.engine) as db:
+            db.add_all([
+                User(id=101, username="normal_user", email="u@example.com", password_hash="h", role="user", status="active"),
+                User(id=102, username="cs_agent", email="a@example.com", password_hash="h", display_name="客服专员小王", role="agent", status="active"),
+            ])
+            db.commit()
+        user_token, _ = create_access_token(101)
+        agent_token, _ = create_access_token(102)
+        ticket = self.make_ticket(self.owner)
+        app = self.make_app()
+        with TestClient(app) as client:
+            forbidden = client.get(
+                "/api/v1/agent/human-tickets",
+                headers={"Authorization": f"Bearer {user_token}"},
+            )
+            self.assertEqual(forbidden.status_code, 403)
+            with patch.object(settings.agent, "ticket_key", None):
+                allowed = client.patch(
+                    f"/api/v1/agent/human-tickets/{ticket.id}",
+                    headers={"Authorization": f"Bearer {agent_token}"},
+                    json={
+                        "expected_updated_at": ticket.updated_at.isoformat(),
+                        "status": "in_progress",
+                        "handler_note": "已由客服专员接手",
+                    },
+                )
+                self.assertEqual(allowed.status_code, 200, allowed.text)
+                logs = client.get(
+                    f"/api/v1/agent/human-tickets/{ticket.id}/audit-logs",
+                    headers={"Authorization": f"Bearer {agent_token}"},
+                )
+                self.assertEqual(logs.status_code, 200, logs.text)
+                log_rows = logs.json()
+                self.assertEqual(len(log_rows), 1)
+                self.assertEqual(log_rows[0]["operator_type"], "user_role")
+                self.assertEqual(log_rows[0]["operator_id"], 102)
+                self.assertEqual(log_rows[0]["operator_name"], "客服专员小王")
+                self.assertEqual(log_rows[0]["after_state"]["status"], "in_progress")
 
     def _run(self, coroutine):
         import asyncio

@@ -6,6 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, PaginationParams
 from app.core.exceptions import ApplicationError
+from app.infra.database import db_transaction
+from app.modules.audit.schemas import AgentOperator
+from app.modules.audit.service import AgentAuditService
 
 from .agent_schemas import AgentTicketRead, AgentTicketUpdate
 from .repository import HumanTicketRepository
@@ -37,9 +40,15 @@ class TicketUpdateConflictError(ApplicationError):
 
 
 class HumanTicketService:
-    def __init__(self, session: AsyncSession):
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        audit_service: AgentAuditService | None = None,
+    ):
         self.session = session
         self.repository = HumanTicketRepository(session)
+        self.audit_service = audit_service or AgentAuditService(session)
 
     async def create_or_get_ticket(
         self,
@@ -55,26 +64,22 @@ class HumanTicketService:
             return HandoffTicketRead.from_ticket(existing)
 
         try:
-            ticket = await self.repository.create(
-                user_id=user_id,
-                thread_id=thread_id,
-                draft_id=draft_id,
-                data=data,
-            )
-            await self.session.commit()
+            async with db_transaction(self.session):
+                ticket = await self.repository.create(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    draft_id=draft_id,
+                    data=data,
+                )
         except IntegrityError:
             # Another approval may have won the unique (thread_id, draft_id)
             # race. Re-read the winner and preserve idempotent behavior.
-            await self.session.rollback()
             existing = await self.repository.find_by_idempotency(thread_id, draft_id)
             if existing is None:
                 raise
             if existing.user_id != user_id:
                 raise HumanTicketConflictError
             ticket = existing
-        except BaseException:
-            await self.session.rollback()
-            raise
         return HandoffTicketRead.from_ticket(ticket)
 
     async def list_tickets(self, user_id: int) -> list[HandoffTicketRead]:
@@ -118,14 +123,22 @@ class HumanTicketService:
         )
 
     async def update_ticket(
-        self, ticket_id: UUID, data: AgentTicketUpdate
+        self,
+        ticket_id: UUID,
+        data: AgentTicketUpdate,
+        *,
+        operator: AgentOperator | None = None,
     ) -> AgentTicketRead:
-        try:
+        async with db_transaction(self.session):
             ticket = await self.repository.lock_for_update(ticket_id)
             if ticket is None:
                 raise AgentTicketNotFoundError
             if ticket.updated_at != data.expected_updated_at:
                 raise TicketUpdateConflictError
+            before_state = {
+                "status": ticket.status,
+                "handler_note": ticket.handler_note,
+            }
             previous = ticket.updated_at
             if previous.tzinfo is None:
                 previous = previous.replace(tzinfo=timezone.utc)
@@ -133,10 +146,18 @@ class HumanTicketService:
             ticket.handler_note = data.handler_note
             ticket.handled_at = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
             ticket.updated_at = ticket.handled_at
+            await self.audit_service.record(
+                entity_type="human_ticket",
+                entity_id=ticket.id,
+                action="update_status",
+                operator=operator or AgentOperator(),
+                before_state=before_state,
+                after_state={
+                    "status": ticket.status,
+                    "handler_note": ticket.handler_note,
+                },
+                note=data.handler_note,
+            )
             await self.session.flush()
             await self.session.refresh(ticket)
-            await self.session.commit()
-        except BaseException:
-            await self.session.rollback()
-            raise
         return AgentTicketRead.from_ticket(ticket)

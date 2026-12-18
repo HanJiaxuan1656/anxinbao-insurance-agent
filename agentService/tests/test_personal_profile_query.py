@@ -16,6 +16,7 @@ from app.agents.tools import find_personal_profile
 from app.modules.insurance_plan.repository import InsurancePlanRepository
 from app.modules.insurance_plan.schemas import PersonalProfileQueryResult, PersonalProfileRead
 from app.modules.insurance_plan.service import InsurancePlanService
+from tests.helpers.sqlite_schema import create_sqlite_tables
 
 
 def jsonb_typeof(value):
@@ -91,15 +92,10 @@ class ProfileQueryTests(unittest.IsolatedAsyncioTestCase):
             4: {"age": 31},
         }
         with self.engine.begin() as connection:
-            # Only the local storage type differs; run production SELECT,
-            # user predicates, JSON binds, ordering and row mapping unchanged.
-            connection.exec_driver_sql("""
-                CREATE TABLE insurance_plans (
-                    id CHAR(32) PRIMARY KEY, user_id BIGINT NOT NULL,
-                    plan_name VARCHAR(120) NOT NULL, insured_profile JSON NOT NULL,
-                    created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL
-                )
-            """)
+            create_sqlite_tables(connection, tables=("users", "insurance_plans"))
+            connection.execute(text(
+                "INSERT INTO users (id, username) VALUES (:u1, 'owner'), (:u2, 'other'), (:u3, 'empty')"
+            ), {"u1": self.owner, "u2": self.other_user, "u3": self.empty_user})
             fixtures = [
                 (1, self.owner, self.expected_profiles[1], "2026-11-19 08:00:00", "2026-11-19 09:00:00"),
                 (2, self.owner, self.expected_profiles[2], "2026-11-19 08:00:00", "2026-11-20 09:00:00"),
