@@ -8,6 +8,7 @@ from app.agents.advisor_prompts import (
     RECOMMENDATION_AND_PRICING_TOOLS,
     build_advisor_system_prompt,
 )
+from app.agents.evidence import enforce_evidence
 from app.agents.middleware import (
     guard_advisor_tool_rounds,
     load_profile_on_first_turn,
@@ -44,7 +45,7 @@ def init_insurance_advisor(
         model=model,
         tools=list(ADVISOR_TOOLS),
         system_prompt=SYSTEM_PROMPT,
-        middleware=[load_profile_on_first_turn, guard_advisor_tool_rounds],
+        middleware=[load_profile_on_first_turn, guard_advisor_tool_rounds, enforce_evidence],
         checkpointer=checkpointer,
         context_schema=InsuranceAgentContext,  # Context约束
     )

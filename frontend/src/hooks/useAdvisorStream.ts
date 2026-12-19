@@ -271,7 +271,10 @@ export function useAdvisorStream(options: {
             setMessages([]);
             setPendingInterrupt(null);
           });
-          if (!created || controller.signal.aborted || chatAbortRef.current !== controller) return;
+          if (!created || controller.signal.aborted || chatAbortRef.current !== controller) {
+            if (!created && !controller.signal.aborted && overrideContent === undefined) setInput((current) => current || content);
+            return;
+          }
           threadId = created.id;
         }
         const existingThread = threads.find((thread) => thread.id === threadId);
@@ -336,6 +339,11 @@ export function useAdvisorStream(options: {
           return;
         }
         removeEmptyAssistantMessage();
+        if (reason instanceof ApiError && reason.status === 503) {
+          if (overrideContent === undefined) setInput((current) => current || content);
+          setError(reason.message);
+          return;
+        }
         if (threadId && (!(reason instanceof ApiError) || reason.status >= 500 || reason.status === 409)) {
           const synced = await loadMessages(threadId);
           if (!synced || chatAbortRef.current !== controller) return;

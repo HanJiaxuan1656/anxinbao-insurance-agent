@@ -12,6 +12,7 @@ from langchain_core.messages import (
     SystemMessage,
 )
 from langchain_core.tools import BaseTool
+from app.agents.evidence import filter_tools, guarded
 from langgraph.graph import END, START, StateGraph, add_messages
 from langgraph.prebuilt import ToolNode
 
@@ -110,7 +111,9 @@ class BaseToolAgent:
             retry_state=retry_state,
         )
         merged: AIMessageChunk | None = None
-        async for chunk in self.model_with_tools.astream(
+        selected = filter_tools(self.tools)
+        model = self.model_with_tools if len(selected) == len(self.tools) else self.model.bind_tools(selected)
+        async for chunk in model.astream(
             [SystemMessage(content=self.system_prompt), *dialogue]
         ):
             merged = chunk if merged is None else merged + chunk
@@ -143,6 +146,8 @@ class BaseToolAgent:
             f"{self.log_label}响应完成",
             has_tool_calls=bool(response.tool_calls),
         )
+        if "query_product_clause" in self.tool_names:
+            response = guarded(raw_messages, response)
         next_retry: RetryState | None = None
         if response.tool_calls and retry_state is not None:
             next_retry = {

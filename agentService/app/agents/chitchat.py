@@ -61,6 +61,10 @@ class ChitchatAgent:
                 ]
             }
 
+        from app.agents.evidence import SENSITIVE
+        if SENSITIVE.search(state["messages"][-1].text):
+            return {"messages": [AIMessage("请明确需要核实条款的产品名称，方便查询原文。")]}
+
         # 过滤工具调用链与空消息，避免未绑定 tools 的闲聊模型收到 tool_calls/ToolMessage 报错；
         # 用 astream 而非 ainvoke：astream 才能产出 chunk 供前端流式接收。
         dialogue_messages = build_dialogue_context(

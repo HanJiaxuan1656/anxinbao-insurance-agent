@@ -593,7 +593,18 @@ async def query_product_clause(
     """
     from app.rag import retriever
 
-    chunks = await retriever.retrieve(query, k, product_id)
+    from app.agents.evidence import UNAVAILABLE
+    from app.core.capabilities import capabilities
+
+    if capabilities.retrieval is False:
+        return UNAVAILABLE
+    try:
+        async with asyncio.timeout(15):
+            chunks = await retriever.retrieve(query, k, product_id)
+    except Exception as exc:
+        from app.core.logging import get_logger
+        get_logger(__name__).warning("条款检索异常", kind=type(exc).__name__, product_id=product_id)
+        return UNAVAILABLE
     if not chunks:
         return "没有查询到相关保险条款。"
 
