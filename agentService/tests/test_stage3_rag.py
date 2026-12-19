@@ -89,6 +89,11 @@ class Stage3RagTests(unittest.IsolatedAsyncioTestCase):
 
         with Session(engine) as sync_sess:
             repo = ParentChunkRepository(_SqliteAsyncSession(sync_sess))
+            with self.assertRaises(ValueError):
+                await repo.prune_orphan_parents(older_than_hours=0)
+            with self.assertRaises(ValueError):
+                await repo.prune_orphan_parents(product_ids=[2])
+            self.assertEqual(await repo.prune_orphan_parents(preview=True), 1)
             deleted = await repo.prune_orphan_parents(older_than_hours=24, product_ids=[1])
             sync_sess.commit()
             remaining = [

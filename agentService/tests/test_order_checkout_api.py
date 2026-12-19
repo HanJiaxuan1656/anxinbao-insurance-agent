@@ -416,6 +416,15 @@ class OrderCheckoutApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).json()["status"], "pending_payment")
         self.assertEqual(self.client.get("/api/v1/policies").json(), [])
 
+    def test_conflicting_explicit_quote_cannot_issue(self):
+        quote = self._create_quote()
+        order = self._create_order(self._checkout_payload(quote["id"]))
+        other = self._create_quote()
+        self.db_session.execute(text("UPDATE orders SET quote_id=:quote"),
+                                {"quote": UUID(other["id"]).hex})
+        self.db_session.commit()
+        self._assert_rejected_payment(order)
+
     def test_checkout_rejects_one_year_difference_and_rechecks_product_age(self):
         quote = self._create_quote(age=30)
         for age in (29, 31):

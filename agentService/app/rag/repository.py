@@ -2,10 +2,21 @@ from datetime import datetime, timedelta, timezone
 import json
 from uuid import UUID
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.rag.models import ParentChunk
+
+
+def validated_counts(counts):
+    if isinstance(counts, str):
+        counts = json.loads(counts)
+    if not isinstance(counts, dict) or not counts:
+        raise ValueError("缺少有效的条款发布清单")
+    for key, count in counts.items():
+        if str(UUID(str(key))) != key or type(count) is not int or count < 1:
+            raise ValueError("条款清单的父块或向量数量无效")
+    return counts
 
 
 class ParentChunkRepository:
@@ -34,34 +45,26 @@ class ParentChunkRepository:
         *,
         older_than_hours: int = 24,
         product_ids: list[int] | None = None,
+        preview: bool = False,
     ) -> int:
-        """安全清理未被 rag_ingestion_manifest 引用且超过宽限期的历史孤儿父块。"""
-        manifest_rows = (
-            await self.session.execute(
-                text("SELECT product_id, parent_counts FROM rag_ingestion_manifest")
-            )
-        ).mappings()
-        active_ids: set[UUID] = set()
-        for row in manifest_rows:
-            counts = row.get("parent_counts")
-            if isinstance(counts, str):
-                try:
-                    counts = json.loads(counts)
-                except ValueError:
-                    continue
-            if not isinstance(counts, dict):
-                continue
-            for key in counts:
-                try:
-                    active_ids.add(UUID(str(key)))
-                except (TypeError, ValueError):
-                    continue
-
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=max(0, older_than_hours))
-        stmt = delete(ParentChunk).where(ParentChunk.created_at <= cutoff)
-        if product_ids:
-            stmt = stmt.where(ParentChunk.product_id.in_(product_ids))
-        if active_ids:
-            stmt = stmt.where(ParentChunk.id.not_in(active_ids))
-        result = await self.session.execute(stmt)
-        return int(result.rowcount or 0)
+        if older_than_hours < 1 or product_ids == []:
+            raise ValueError("清理必须指定有效范围且宽限至少一小时")
+        rows = (await self.session.execute(text(
+            "SELECT product_id, parent_counts FROM rag_ingestion_manifest"
+        ))).mappings()
+        published = {row["product_id"]: validated_counts(row["parent_counts"]) for row in rows}
+        targets = set(product_ids or published)
+        if not targets or not targets.issubset(published):
+            raise ValueError("未发布的产品禁止清理")
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
+        total = 0
+        for pid in targets:
+            active = [UUID(key) for key in published[pid]]
+            criteria = (ParentChunk.product_id == pid, ParentChunk.created_at <= cutoff,
+                        ParentChunk.id.not_in(active))
+            if preview:
+                query = select(func.count()).select_from(ParentChunk).where(*criteria)
+                total += (await self.session.execute(query)).scalar_one()
+            else:
+                total += (await self.session.execute(delete(ParentChunk).where(*criteria))).rowcount
+        return total

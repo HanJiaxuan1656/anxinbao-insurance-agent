@@ -86,6 +86,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=24,
         help="孤儿父块清理宽限时间（小时，默认 24），避免影响在途检索",
     )
+    parser.add_argument("--preview-prune", action="store_true", help="只预览清理数量，不执行导入或删除")
     return parser
 
 
@@ -112,6 +113,7 @@ async def main(
     if_empty: bool = False,
     prune_orphan_parents: bool = False,
     orphan_grace_hours: int = 24,
+    preview_prune: bool = False,
 ) -> None:
     configure_logging(settings.logging.level)
 
@@ -122,6 +124,12 @@ async def main(
             RAGPipeline(prefer_optimized=prefer_optimized)
         )
 
+        if orphan_grace_hours < 1:
+            raise ValueError("宽限时间必须至少一小时")
+        if preview_prune:
+            await pipeline.prune_orphan_parents(older_than_hours=orphan_grace_hours,
+                                               product_ids=product_ids, preview=True)
+            return
         products = await find_all_products(product_ids)
         logger.info(
             "开始构建RAG知识库",
@@ -160,6 +168,7 @@ if __name__ == "__main__":
             prefer_optimized=args.prefer_optimized,
             if_empty=args.if_empty,
             prune_orphan_parents=args.prune_orphan_parents,
+            preview_prune=args.preview_prune,
             orphan_grace_hours=args.orphan_grace_hours,
         )
     )

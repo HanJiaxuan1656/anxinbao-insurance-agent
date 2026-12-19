@@ -298,7 +298,8 @@ class OrderCheckoutUseCase:
             )
 
         if (
-            len(order.quote_ids) != 1
+            len(order.quote_ids or []) != 1
+            or (order.quote_id is not None and order.quote_id != order.quote_ids[0])
             or first_item.get("quote_id") != str(order.quote_ids[0])
         ):
             raise InvalidOrderQuoteError(
@@ -375,7 +376,7 @@ class OrderCheckoutUseCase:
         policy_id = uuid4()
         policy_snapshot: dict[str, Any] = {
             "order_number": order.order_number,
-            "quote_ids": [str(q) for q in (order.quote_ids or [])],
+            "quote_ids": [str(effective_quote_id)],
             "quote_answers": quote_answers,
             "pricing_mode": quote.pricing_mode,
             "insured_relation": application.insured.relation_to_holder,

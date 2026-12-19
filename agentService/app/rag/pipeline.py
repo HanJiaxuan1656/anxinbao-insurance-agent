@@ -591,17 +591,21 @@ class RAGPipeline:
         *,
         older_than_hours: int = 24,
         product_ids: list[int] | None = None,
+        preview: bool = False,
     ) -> int:
         """在导入完成后受控清理超过宽限期且不再被清单引用的历史孤儿父块。"""
         async with AsyncSessionFactory() as session:
             async with session.begin():
                 repository = ParentChunkRepository(session)
+                await session.execute(text("SELECT pg_advisory_xact_lock(:id)"),
+                                      {"id": INGESTION_LOCK_ID})
                 deleted = await repository.prune_orphan_parents(
+                    preview=preview,
                     older_than_hours=older_than_hours,
                     product_ids=product_ids,
                 )
         logger.info(
-            "孤儿父块清理完成",
+            "孤儿父块清理预览" if preview else "孤儿父块清理完成",
             deleted_count=deleted,
             older_than_hours=older_than_hours,
             product_ids=product_ids,
