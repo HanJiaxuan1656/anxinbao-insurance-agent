@@ -67,6 +67,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: 安装 PostgreSQL 客户端
         run: |
           sudo apt-get update
@@ -78,18 +80,13 @@ jobs:
           cache-dependency-path: agentService/requirements.txt
       - name: 安装后端依赖
         run: pip install -r agentService/requirements.txt
-      - name: 验证 init SQL、V25/V26 迁移幂等及 Alembic 升级
+      - name: 验证新装、存量升级与失败回滚
         env:
+          PGHOST: 127.0.0.1
+          PGUSER: insurance
           PGPASSWORD: ci_password
-        run: |
-          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/01-init-biz-schema.sql
-          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/02-init-agent-schema.sql
-          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/init/03-seed-demo-data.sql
-          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V25__architecture_normalization.sql
-          psql -h 127.0.0.1 -U insurance -d insurance -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
-          cd agentService
-          ALEMBIC_DATABASE_URL="postgresql+psycopg://insurance:ci_password@127.0.0.1:5432/insurance" DASHSCOPE_API_KEY="ci-placeholder" alembic stamp 0001_v25_baseline
-          ALEMBIC_DATABASE_URL="postgresql+psycopg://insurance:ci_password@127.0.0.1:5432/insurance" DASHSCOPE_API_KEY="ci-placeholder" alembic upgrade head
+          DASHSCOPE_API_KEY: ci-placeholder
+        run: python deploy/postgres/check_upgrade.py
       - name: 运行 PostgreSQL 迁移 SQL 回归脚本
         env:
           PGPASSWORD: ci_password
@@ -98,9 +95,9 @@ jobs:
             echo "Running ${test_file}..."
             psql -h 127.0.0.1 -U insurance -d insurance -X -v ON_ERROR_STOP=1 -f "${test_file}"
           done
-      - name: 运行 PostgreSQL 并发注册集成测试
+      - name: 运行 PostgreSQL 并发集成测试
         working-directory: agentService
         env:
           DASHSCOPE_API_KEY: ci-placeholder
           HM_INSURANCE_TEST_POSTGRES_URL: postgresql+asyncpg://insurance:ci_password@127.0.0.1:5432/insurance
-        run: python -B -m unittest discover -s tests/integration -p test_auth_postgres.py -v
+        run: python -B -m unittest discover -s tests/integration -v

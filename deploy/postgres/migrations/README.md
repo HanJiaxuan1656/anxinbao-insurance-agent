@@ -101,9 +101,9 @@ docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-i
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
   -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V24__rag_source_manifest.sql
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
-  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V25__architecture_normalization.sql
+  -1 -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V25__architecture_normalization.sql
 docker compose exec -T postgres psql -U "${DB_USER:-insurance}" -d "${DB_NAME:-insurance}" \
-  -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
+  -1 -v ON_ERROR_STOP=1 -f /dev/stdin < deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
 ```
 
 若 PostgreSQL 直接运行在本机，使用 `psql` 客户端依次指定文件路径即可：
@@ -131,9 +131,9 @@ psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAM
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
   -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V24__rag_source_manifest.sql
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
-  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V25__architecture_normalization.sql
+  -1 -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V25__architecture_normalization.sql
 psql "postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT:-5432}/${DB_NAME}" \
-  -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
+  -1 -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V26__normalize_rules_and_audit.sql
 ```
 
 脚本可重复执行。V15 的状态约束新枚举是旧枚举的超集，重建不会与存量数据冲突。
@@ -151,9 +151,9 @@ psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postg
 if ($LASTEXITCODE -ne 0) { throw 'V23 执行失败' }
 psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V24__rag_source_manifest.sql
 if ($LASTEXITCODE -ne 0) { throw 'V24 执行失败' }
-psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V25__architecture_normalization.sql
+psql -h localhost -U insurance -d insurance -1 -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V25__architecture_normalization.sql
 if ($LASTEXITCODE -ne 0) { throw 'V25 执行失败' }
-psql -h localhost -U insurance -d insurance -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V26__normalize_rules_and_audit.sql
+psql -h localhost -U insurance -d insurance -1 -v ON_ERROR_STOP=1 -f .\deploy\postgres\migrations\V26__normalize_rules_and_audit.sql
 if ($LASTEXITCODE -ne 0) { throw 'V26 执行失败' }
 ```
 
