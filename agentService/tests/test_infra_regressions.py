@@ -248,7 +248,7 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 events.append(name)
                 if fail:
                     raise RuntimeError(name)
-                return object()
+                return SimpleNamespace(available=AsyncMock(return_value=True))
             return run
 
         def create_agent(saver, *, resources=None):
@@ -264,30 +264,32 @@ class ApplicationLifecycleTests(unittest.IsolatedAsyncioTestCase):
             patch("app.rag.init_rag", action("rag_init", fail=fail_start)),
             patch("app.rag.close_rag", action("rag_close", fail=fail_close)),
             patch.object(main, "init_insurance_orchestrator", create_agent),
+            patch.object(main.settings.dashscope, "api_key", "test"),
             patch.object(main, "logger"),
         ):
             try:
                 async with main.lifespan(FastAPI()):
                     events.append("running")
+                    await asyncio.sleep(0.01)
             except RuntimeError:
                 if not (fail_start or fail_close):
                     raise
             else:
-                if fail_start or fail_close:
+                if fail_close:
                     self.fail("injected lifecycle error was lost")
         return events
 
     async def test_normal_shutdown_closes_all_resources_in_reverse_order(self):
         events = await self.exercise()
         self.assertEqual(events, [
-            "database_check", "checkpoint_init", "rag_init", "agent_init",
-            "running", "rag_close", "checkpoint_close", "database_close",
+            "database_check", "running", "checkpoint_init", "agent_init",
+            "rag_init", "rag_close", "checkpoint_close", "database_close",
         ])
 
     async def test_partial_startup_failure_closes_all_acquired_resources(self):
         events = await self.exercise(fail_start=True)
-        self.assertNotIn("running", events)
-        self.assertNotIn("agent_init", events)
+        self.assertIn("running", events)
+        self.assertIn("agent_init", events)
         self.assertEqual(events[-3:], ["rag_close", "checkpoint_close", "database_close"])
 
     async def test_one_cleanup_failure_does_not_skip_other_resources(self):

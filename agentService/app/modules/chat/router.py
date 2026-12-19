@@ -9,6 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent, format_sse_event
 
+from app.core.capabilities import require_agent
 from app.modules.auth.dependencies import get_current_user_id
 
 from .schemas import ChatRequest
@@ -19,7 +20,7 @@ _PING_INTERVAL = 15.0
 
 
 async def get_chat_service(request: Request) -> AsyncIterator[ChatService]:
-    service = ChatService(agent=request.app.state.agent)
+    service = ChatService(agent=require_agent(request))
     try:
         yield service
     finally:

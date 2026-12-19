@@ -80,6 +80,11 @@ class ParentChunkRetriever:
             )
             return self._schema_ready
 
+    async def available(self) -> bool:
+        if not self._schema_ready:
+            return await self._ensure_schema()
+        return await asyncio.to_thread(_collection_indexes_ready, self.vector_store)
+
     async def retrieve(self, query: str, k: int, product_id: int) -> list[ParentChunk]:
         if not await self._ensure_schema():
             return []

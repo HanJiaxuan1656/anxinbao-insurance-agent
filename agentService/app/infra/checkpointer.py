@@ -11,22 +11,29 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 # 0.创建checkpointer专用连接池
-checkpoint_pool = AsyncConnectionPool(
-    conninfo=settings.db.checkpoint_url,
-    min_size=1,  # 池最小连接数
-    max_size=5,  # 池最大连接数
-    kwargs={
-        "autocommit": True,  # 自动提交事务
-        "prepare_threshold": 0,  # 不做预准备sql
-        "row_factory": dict_row,  # 查询结果以dict返回
-    },
-    open=False,  # 不自动创建连接
-)
+def _new_pool():
+    return AsyncConnectionPool(
+        conninfo=settings.db.checkpoint_url,
+        min_size=1,  # 池最小连接数
+        max_size=5,  # 池最大连接数
+        kwargs={
+            "autocommit": True,  # 自动提交事务
+            "prepare_threshold": 0,  # 不做预准备sql
+            "row_factory": dict_row,  # 查询结果以dict返回
+        },
+        open=False,  # 不自动创建连接
+    )
+
+
+checkpoint_pool = _new_pool()
 
 
 async def init_checkpointer() -> AsyncPostgresSaver:
     """初始化checkpointer"""
 
+    global checkpoint_pool
+    if checkpoint_pool.closed:
+        checkpoint_pool = _new_pool()
     # 1.初始化连接池
     await checkpoint_pool.open()  # 初始化连接
     await checkpoint_pool.wait()  # 等待连接池就绪

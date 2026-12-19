@@ -1,5 +1,7 @@
 from contextlib import AsyncExitStack, asynccontextmanager
 import sys
+import asyncio
+from app.core.capabilities import capabilities
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -24,41 +26,71 @@ from app.modules.chat_thread.router import router as chat_thread_router
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
 
-# 生命周期管理
+async def _supervise(name, initialize):
+    delay = 1
+    while True:
+        try:
+            async with asyncio.timeout(30):
+                await initialize()
+            logger.info("AI 组件就绪", component=name)
+            if name != "rag":
+                return
+            delay = 1
+            await asyncio.sleep(15)
+        except Exception as exc:
+            if name == "rag":
+                capabilities.retrieval = False
+            logger.warning("AI 初始化暂不可用", component=name, kind=type(exc).__name__, retry=delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"【{settings.app.name}】应用启动中...")
-
     from app.infra.database import check_database, close_database
     from app.rag import close_rag, init_rag
 
     async with AsyncExitStack() as resources:
-        # 初始化失败或任意关闭步骤失败时，其余资源仍然执行清理。
         resources.push_async_callback(close_database)
-        # 1.检查业务数据库连接
         await check_database()
-
-        # 2.初始化Checkpointer
-        resources.push_async_callback(close_checkpointer)
-        checkpointer = await init_checkpointer()
-
-        # 3.显式初始化查询资源；导入 app.rag 本身不创建外部连接。
-        resources.push_async_callback(close_rag)
-        app.state.rag_retriever = await init_rag()
-
-        # 4.初始化保险顾问Agent，并把模型 HTTP 客户端清理挂入应用退出栈
-        app.state.agent = init_insurance_orchestrator(
-            checkpointer,
-            resources=resources,
-        )
-
-        # 5.确保 JWT 签名密钥就绪（生产模式缺失直接阻断启动）
         get_jwt_secret()
+        app.state.agent = None
+        capabilities.retrieval = False
+        resources.push_async_callback(close_checkpointer)
+        resources.push_async_callback(close_rag)
 
+        async def start_chat():
+            async with AsyncExitStack() as attempt:
+                saver = await init_checkpointer()
+                graph = init_insurance_orchestrator(saver, resources=attempt)
+                resources.push_async_callback(attempt.pop_all().aclose)
+                app.state.agent = graph
+
+        async def start_rag():
+            target = await init_rag()
+            if not await target.available():
+                raise RuntimeError("尚无可检索的集合")
+            app.state.rag_retriever = target
+            capabilities.retrieval = True
+
+        key = settings.dashscope.api_key.strip()
+        llm = settings.llm
+        local = all((getattr(llm, name + "_provider") or llm.provider) == "ollama"
+                    for name in ("route", "advisor", "claim", "handoff", "chitchat"))
+        tasks = []
+        if key or local:
+            tasks.append(asyncio.create_task(_supervise("chat", start_chat)))
+        if key:
+            tasks.append(asyncio.create_task(_supervise("rag", start_rag)))
         try:
             yield
         finally:
-            logger.info("应用关闭中... ")
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            capabilities.retrieval = None
+            app.state.agent = None
+
 
 #初始化fastapi
 app = FastAPI(
@@ -151,6 +183,22 @@ app.include_router(chat_thread_router)
 app.include_router(chat_router)
 app.include_router(human_ticket_router)
 app.include_router(agent_ticket_router)
+
+@app.get("/ready")
+async def readiness():
+    from app.infra.database import check_database
+    try:
+        async with asyncio.timeout(3):
+            await check_database()
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    return {"status": "ready"}
+
+
+@app.get("/api/v1/capabilities")
+async def capability_status(request: Request):
+    return capabilities.snapshot(request.app)
+
 
 @app.get("/health", summary="健康检测接口")
 async def health_check() -> dict[str, str]:

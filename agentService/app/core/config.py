@@ -73,7 +73,7 @@ class DashScopeSettings(EnvSettings):
     知识库向量化（rag/vector_store.py）始终用这里的 api_key；
     语义重排由 Milvus 服务端通过 MILVUS_DASHSCOPE_API_KEY 环境变量提供凭据，与这里的 key 无关。
     """
-    api_key: str = Field(alias="DASHSCOPE_API_KEY")
+    api_key: str = Field(alias="DASHSCOPE_API_KEY", default="")
     base_url: str = Field(
         alias="DASHSCOPE_BASE_URL",
         default="https://dashscope.aliyuncs.com/compatible-mode/v1",

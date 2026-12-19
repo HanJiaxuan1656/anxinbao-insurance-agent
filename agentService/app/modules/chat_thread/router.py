@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
+from app.core.capabilities import require_agent
 from app.modules.auth.dependencies import get_current_user_id
 from app.modules.chat_thread.schemas import ChatHistoryResponse
 from .schemas import *
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/api/v1/chat-threads", tags=["会话管理的接口"]
 def get_service(request:Request,session: AsyncSession = Depends(get_session)):
     return ChatThreadService(
         session=session,
-        agent=request.app.state.agent,
+        agent=require_agent(request),
     )
 
 

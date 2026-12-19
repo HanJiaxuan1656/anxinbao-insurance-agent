@@ -24,7 +24,7 @@ x-backend-env: &backend_env
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
   OLLAMA_REASONING: ${OLLAMA_REASONING:-false}
   DASHSCOPE_CHAT_MODEL: ${DASHSCOPE_CHAT_MODEL:-deepseek-v4.1-flash}
-  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?请在根目录 .env 中配置 DASHSCOPE_API_KEY}
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
   DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
   MAX_CHITCHAT_COUNT: ${MAX_CHITCHAT_COUNT:-5}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3.7-text-embedding-flash}
@@ -105,7 +105,7 @@ services:
       MINIO_ADDRESS: minio:9000
       MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
-      MILVUS_DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?请在根目录 .env 中配置 DASHSCOPE_API_KEY}
+      MILVUS_DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
     command: ["milvus", "run", "standalone"]
     ports:
       - "${MILVUS_PORT:-19530}:19530"
@@ -150,10 +150,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      milvus:
-        condition: service_healthy
-      rag-init:
-        condition: service_completed_successfully
     environment: *backend_env
     volumes:
       - ./agentService/data:/app/data:ro
@@ -162,7 +158,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ready', timeout=5)"]
       interval: 10s
       timeout: 5s
       retries: 10
