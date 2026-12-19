@@ -332,11 +332,12 @@ def search_parent_ids(
     product_id: int,
     fetch_k: int,
     dense_metric: str,
+    published: list[str],
 ) -> list[str]:
     """按指定模式检索子块，返回按召回顺序去重的 parent_id 列表。"""
     from pymilvus import AnnSearchRequest, RRFRanker
 
-    expr = f"product_id == {product_id}"
+    expr = f"product_id == {product_id} and parent_id in {json.dumps(published)}"
     output_fields = ["parent_id", "product_id"]
     vector = embeddings.embed_query(query) if mode in ("dense", "hybrid", "hybrid_rerank") else None
 
@@ -389,7 +390,7 @@ def search_parent_ids(
     for hit in hits:
         entity = hit.get("entity") or {}
         parent_id = entity.get("parent_id", hit.get("parent_id"))
-        if parent_id is not None and str(parent_id) not in parent_ids:
+        if str(parent_id) in published and str(parent_id) not in parent_ids:
             parent_ids.append(str(parent_id))
     return parent_ids
 
@@ -450,6 +451,10 @@ async def run_live(
                 error = None
                 chunks: list[dict] = []
                 try:
+                    from app.infra.database import AsyncSessionFactory
+                    from app.rag.repository import ParentChunkRepository
+                    async with AsyncSessionFactory() as session:
+                        published = await ParentChunkRepository(session).published_ids(case["product_id"])
                     parent_ids = search_parent_ids(
                         client,
                         embeddings,
@@ -458,6 +463,7 @@ async def run_live(
                         case["product_id"],
                         fetch_k,
                         dense_metric,
+                        published,
                     )
                     chunks = await fetch_parent_chunks(parent_ids[:k])
                 except Exception as exc:  # 单题单模式失败不影响其余样本

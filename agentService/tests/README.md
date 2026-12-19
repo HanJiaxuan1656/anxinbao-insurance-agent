@@ -56,13 +56,13 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/rag_source_manifest.sql
 psql -X -v ON_ERROR_STOP=1 -f deploy/postgres/tests/architecture_normalization.sql
 ```
 
-注册并发集成测试单独运行。它只使用所提供测试库内新建的随机 schema，完成后删除该 schema，不使用应用连接配置。在 `agentService` 目录为隔离测试库设置连接地址：
+PostgreSQL 集成测试单独运行。它只使用所提供测试库内新建的随机 schema，完成后删除该 schema，不使用应用连接配置。在 `agentService` 目录为隔离测试库设置连接地址：
 
 ```powershell
 $env:HM_INSURANCE_TEST_POSTGRES_URL = 'postgresql+asyncpg://test_user:test_password@127.0.0.1:5432/test_database'
-.\venv\Scripts\python.exe -B -m unittest discover -s tests/integration -p test_auth_postgres.py -v
+.\venv\Scripts\python.exe -B -m unittest discover -s tests/integration -v
 ```
 
-该测试并发提交 10 次跨字段冲突注册，要求只创建一个账户，其余均返回注册冲突。需要测试用户拥有创建和删除 schema 的权限；连接地址未提供时跳过。
+覆盖支付竞争、审核竞争、条款回切与清理、百条同时间戳分页。注册测试并发提交 10 次跨字段冲突注册，要求只创建一个账户，其余均返回注册冲突。需要测试用户拥有创建和删除 schema 的权限；连接地址未提供时跳过。
 
 真实 PostgreSQL、Milvus 和模型服务的联调及负载测试需在独立测试环境执行。

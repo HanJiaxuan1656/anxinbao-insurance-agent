@@ -105,10 +105,23 @@
 
 ## 系统架构
 
+核心业务和 AI 工作流由同一 FastAPI 进程提供。服务先验证核心数据库结构与认证配置，再异步初始化对话和检索。无模型密钥时可单独启动前端、后端和 PostgreSQL。详细验收与发布顺序见[工程改造与验证](docs/engineering-validation.md)。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /health` | 进程存活 |
+| `GET /ready` | 核心表及读取权限检查，失败返回 503 |
+| `GET /api/v1/capabilities` | 当前进程的对话与检索状态，具体产品还需有效清单 |
+| `GET /api/v1/products/{product_id}` | 在售产品详情，缺失或下架返回 404 |
+
+
 ```mermaid
 flowchart TB
     FE[React 前端] -->|Bearer JWT + SSE /api/v1/chat| API[FastAPI]
-    API --> ORCH[LangGraph<br/>父图编排]
+    API --> CORE[投保、订单、保单、理赔、个人中心]
+    CORE --> DB
+    API --> CAP[能力状态与会话入口]
+    CAP --> ORCH[LangGraph<br/>父图编排]
     ORCH --> ROUTE[route<br/>意图路由]
     ROUTE --> CHAT[chitchat 子图]
     ROUTE --> ADV[recommendation_plan<br/>子图]
@@ -130,7 +143,7 @@ flowchart TB
     HVAL --> HCONF[confirm_handoff<br/>工单确认]
     HCONF -->|approve| TICKETS[(人工服务工单)]
     HCONF -->|载荷校验失败| HAND
-    ADV --> TOOLS[九个推荐工具]
+    ADV --> TOOLS[按依赖状态选择工具]
     CLAIM --> CTOOLS[保单 / 理赔 / 条款工具]
     HAND --> HTOOLS[画像 / 工单草稿工具]
     TOOLS --> RET[retriever<br/>混合检索 + 重排]
@@ -215,7 +228,7 @@ hm-insurance/
 │   └── eslint.config.js          # ESLint 扁平配置
 ├── deploy/
 │   ├── postgres/init/*.sql       # 业务库、RAG 表及预置演示账号数据初始化（01/02/03）
-│   └── postgres/migrations/      # 已初始化库的 V15 至 V26 幂等增量迁移
+│   └── postgres/migrations/      # 已初始化库的 V15 至 V27 幂等增量迁移
 ├── docs/
 │   ├── evaluation/               # RAG 检索基准、分组多轮端到端基准、离线回归报告与 results/ 逐题原始记录
 │   └── images/                   # 本文档中的演示截图
@@ -227,12 +240,12 @@ hm-insurance/
 
 ## 快速开始
 
-### 方式一：Docker Compose 一键运行（已实测）
+### 方式一：Docker Compose 一键运行
 
 只需本机已安装 Docker（含 Compose v2），即可自动拉起 PostgreSQL 16、Milvus 3.0、首次知识库导入（`--if-empty`，Compose 默认开启 `RAG_PREFER_OPTIMIZED`，复用仓库自带 `data/optimized/` 免 `MINERU_TOKEN`）、FastAPI 后端与 Nginx 前端：
 
 ```bash
-# 1. 复制根目录环境变量模板，只需填入 DASHSCOPE_API_KEY
+# 1. 复制模板。使用百炼对话或条款检索时填入 DASHSCOPE_API_KEY
 cp .env.example .env
 
 # 2. 一键构建并启动全栈服务
@@ -248,11 +261,11 @@ docker compose up -d --build
 - 可选启用 Milvus 可视化工具 Attu：`docker compose --profile tools up -d`（访问 <http://localhost:3000>）
 - 查看知识库首次导入日志：`docker compose logs -f rag-init`
 
-> 初次启动时，`rag-init` 会对条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准。后续重启先核对输入摘要、父块和向量，完整产品在解析或模型优化前跳过；静态条款数据与本地预设目录通过卷挂载 `./agentService/data:/app/data:ro` 提供（不再打入后端镜像），生成的优化缓存保存在 `rag_optimized_data` 命名卷。已有数据库请先按[迁移说明](deploy/postgres/migrations/README.md)升级至 V26（含 V25 基线规则、用户角色与工作台审计表）。旧清单没有输入摘要，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若使用百炼 MaaS 专属推理接入点，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
+> 配置模型密钥后，`rag-init` 首次启动会对条款切块并调用百炼 Embedding 写入 Milvus，实际耗时以 `docker compose logs -f rag-init` 为准。后续重启先核对输入摘要、父块和向量，完整产品在解析或模型优化前跳过；静态条款数据与本地预设目录通过卷挂载 `./agentService/data:/app/data:ro` 提供（不再打入后端镜像），生成的优化缓存保存在 `rag_optimized_data` 命名卷。已有数据库请先按[迁移说明](deploy/postgres/migrations/README.md)升级至 V27（含规则、角色、审计和条款回切清单）。旧清单没有输入摘要，升级后首次运行会重新向量化所选产品，可能产生 Embedding 费用。若使用百炼 MaaS 专属推理接入点，请在 `.env` 中显式设置 `DASHSCOPE_BASE_URL`。
 
 #### 复现验证记录
 
-以下为较早版本的验证记录（当时对应早期 V25 阶段）：Windows + Docker Desktop（Compose v2），`cp .env.example .env` 后填入 `DASHSCOPE_API_KEY`，单次执行 `docker compose up -d --build` 完成。现行版本已新增 V26 迁移、Alembic 演进与 `data/` 卷挂载解耦，工作台支持密钥与角色鉴权手工输入；该历史记录不代表本次修改重新完成了全栈容器联调。
+以下为较早版本的验证记录（当时对应早期 V25 阶段）：Windows + Docker Desktop（Compose v2），`cp .env.example .env` 后填入 `DASHSCOPE_API_KEY`，单次执行 `docker compose up -d --build` 完成。现行版本已新增 V27 迁移、Alembic 演进与 `data/` 卷挂载解耦，工作台支持密钥与角色鉴权手工输入；该历史记录不代表本次修改重新完成了全栈容器联调。
 
 | 服务 | 镜像 | 状态 | 端口 |
 | --- | --- | --- | --- |
@@ -324,7 +337,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 | 模型 | `ROUTE_PROVIDER` / `ADVISOR_PROVIDER` / `CHITCHAT_PROVIDER` / `CLAIM_PROVIDER` / `HANDOFF_PROVIDER` / `CLAUSE_PROVIDER` | 意图识别 / 保险顾问 / 闲聊 / 智能理赔 / 转人工受理 / 条款整理各自的通道；**留空跟随 `CHAT_PROVIDER`**，填 `ollama` 或 `dashscope` 则本节点单独指定 | 空 |
 | 模型 | `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_REASONING` | Ollama 通道参数 | `qwen3.8` / `http://127.0.0.1:11434` / `false` |
 | 模型 | `DASHSCOPE_CHAT_MODEL` | 百炼通道的聊天模型名 | `deepseek-v4.1-flash` |
-| 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据（API Key 必填；**Embedding 固定依赖，切 Ollama 时仍需保留**） | — / `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| 模型 | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 百炼凭据（核心业务可留空，Embedding 和百炼对话需要密钥） | — / `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | 模型 | `MAX_CHITCHAT_COUNT` | 连续闲聊轮次上限 | `5` |
 | RAG | `MINERU_TOKEN` | MinerU 解析 Token（**按需必填**，仅首次解析未跳过优化的 PDF 时需要；启动 API、导入 `.md` 或复用优化文件时可留空） | 空 |
 | RAG | `EMBEDDING_MODEL` | Embedding 模型名 | `qwen3.7-text-embedding-flash` |
@@ -374,7 +387,7 @@ python scripts/ingest_rag.py --product-ids 25-48  # 第二批 24 款演示产品
 
 脚本会按产品状态 `active` 逐个处理条款、切分父子块，并写入 PostgreSQL 与 Milvus。导入时将最终优化版 Markdown 和 PDF 对应的 `.meta.json` 校验信息保存到 `agentService/data/optimized/`（不再落盘中间解析文件）；仓库已在该目录随附预优化文件，首次复现可直接运行 `python scripts/ingest_rag.py --prefer-optimized`（或设置 `RAG_PREFER_OPTIMIZED=true`），无需配置 `MINERU_TOKEN` 即可跳过 PDF 解析与整篇优化直接入库（文件缺失或校验不通过时需配置 `MINERU_TOKEN` 重新解析）；`--product-ids` 支持逗号列表与闭区间，可用于只导入新增产品，避免把已有 PDF 条款重新送进整篇优化模型。指定的 ID 不存在或非 `active` 时会直接报错，不会静默跳过。详细的数据一致性与失败恢复策略见 [`agentService/scripts/README.md`](agentService/scripts/README.md)。
 
-> 未导入知识库时 API 仍可启动，条款检索会返回空列表；首次导入后无需重启 API。
+> 未导入知识库时 API 仍可启动，条款问答提示暂不可用；首次导入后无需重启 API。
 
 ### 5. 启动前端
 
@@ -616,7 +629,7 @@ npm run build
 
 前端单元测试涵盖会话隔离、中断识别（方案 / 理赔 / 转人工）、理赔与工单表单规范化及校验、决策载荷构建、方案状态标签映射与删除保护边界、动态试算模式映射、画像预填、报价参数一致性与回退恢复、投保客户/健康告知与投保人/被保人/受益人校验、周岁严格匹配与保障期限展示、分页参数校验与切片及单页/空数据页码收敛、产品展示页每页条数选项、SSE 错误状态码解析、个人中心汇总接口/懒加载与保单/订单/理赔状态映射、React Router 路由守卫与 404 回退、以及客服工单与理赔审核工作台的状态流转、筛选、审计轨迹与提交校验。
 
-持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端离线回归、PostgreSQL 16 服务容器初始化与 V25/V26/Alembic 迁移校验，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope 或 Milvus，配置层占位值 `ci-placeholder` 仅用于满足启动校验，不发起真实模型调用。并发注册和迁移的本地 PostgreSQL 验证命令见[后端测试说明](agentService/tests/README.md)。
+持续集成：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` 的 push 与 pull request 上自动执行上述后端离线回归、PostgreSQL 16 服务容器初始化与 V25–V27 与 Alembic 迁移校验，以及前端 lint、`npm test` 与 `npm run build`。CI 不调用 DashScope 或 Milvus，配置层占位值 `ci-placeholder` 仅用于满足启动校验，不发起真实模型调用。并发注册和迁移的本地 PostgreSQL 验证命令见[后端测试说明](agentService/tests/README.md)。
 
 ## 已知限制
 
@@ -626,7 +639,7 @@ npm run build
 - **在线人工坐席会话**：转人工是异步工单回电，不即时接入真人客服。子图收集姓名、有效电话、第一人称诉求与咨询分类，确认卡片提交后按 `thread_id + draft_id` 幂等写入工单，客服在工作台按预留联系方式回电并更新 6 种状态与处理备注。当前对话不转接坐席，聊天页不接收坐席消息，没有排队与回执回流；`preferred_time` 只记录方便回电时间，不触发外呼。提示词已写明这一边界，要求如实告知用户「登记信息、等待回电」，不承诺即时接入。
 - **真实保司接口、真实支付渠道与全量 PDF 费率解析**：系统已完整打通「动态保费试算（`table` / `mock_adapter` / `demo_formula`）→ 客户告知 → 健康告知（异常转人工核保复议）→ 投保人/被保人/受益人核保校验 → 幂等下单 → 模拟支付确认与电子保单签发」闭环；但支付环节仍为站内模拟确认、未接入微信/支付宝真实收单，保司试算与承保采用 `mock` 规则与公式兜底（`data/rate_tables/` 下的 10 份费率表 PDF 仅产品 2/6/10 录入少量结构化样例，其余产品尚未批量抽取入库）。
 - **评测体系**：[`docs/evaluation/`](docs/evaluation/README.md) 已归档 30 题 RAG 检索基准（Hit@k / MRR / 延迟）与逐题原始记录，检索评测可由 [`agentService/scripts/eval_rag.py`](agentService/scripts/eval_rag.py) 离线重算（与归档报告误差 0）或在线重跑四模式（新产物默认落盘至 `output/evaluation/`）；另有 30 轮分组多轮端到端回答基准集、[`agentService/scripts/eval_e2e.py`](agentService/scripts/eval_e2e.py) 采集/重算脚本与三次真实模型对话采集（复核结果、阶段达标率与办理覆盖范围见 [`e2e-multiturn-report.md`](docs/evaluation/e2e-multiturn-report.md)），标注为 AI 辅助初判而非人工金标准，**尚未建立自动化在线评估门禁**。
-- **后台密钥与数据库迁移**：客服与理赔工作台支持共享密钥与员工/管理员角色鉴权；共享密钥默认留空禁用，启用后手工输入，不注入前端；旧版本曾将自定义密钥配置到 `VITE_AGENT_TICKET_KEY` 的部署应更换后端密钥并重建前端。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V26 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化由 init SQL 完成。
+- **后台密钥与数据库迁移**：客服与理赔工作台支持共享密钥与员工/管理员角色鉴权；共享密钥默认留空禁用，启用后手工输入，不注入前端；旧版本曾将自定义密钥配置到 `VITE_AGENT_TICKET_KEY` 的部署应更换后端密钥并重建前端。已初始化的库在部署新版后端前按顺序补齐 [V15 至 V27 的增量迁移](deploy/postgres/migrations/README.md)，首次初始化由 init SQL 完成。
 - **Markdown 渲染**：前端为轻量自实现，不解析 HTML 标签；条款中的 `<sup>` 已在工具层转换为「（注N）」。
 
 ## License

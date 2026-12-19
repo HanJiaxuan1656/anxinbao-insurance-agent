@@ -69,6 +69,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: 无模型密钥时验证 Compose 配置
+        run: docker compose config --quiet
       - name: 安装 PostgreSQL 客户端
         run: |
           sudo apt-get update
@@ -95,6 +97,12 @@ jobs:
             echo "Running ${test_file}..."
             psql -h 127.0.0.1 -U insurance -d insurance -X -v ON_ERROR_STOP=1 -f "${test_file}"
           done
+      - name: 检查独立评测题、SSE 指标和归档复算
+        working-directory: agentService
+        run: |
+          python scripts/eval_isolated.py --regression
+          python scripts/eval_e2e.py --self-check
+          python scripts/eval_rag.py --offline
       - name: 运行 PostgreSQL 并发集成测试
         working-directory: agentService
         env:

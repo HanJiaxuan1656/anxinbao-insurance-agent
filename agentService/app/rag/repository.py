@@ -73,6 +73,11 @@ class ParentChunkRepository:
                 if not eligible:
                     continue
             active = [UUID(key) for key in published[pid]]
+            existing = (await self.session.execute(select(func.count()).select_from(ParentChunk).where(
+                ParentChunk.product_id == pid, ParentChunk.id.in_(active)
+            ))).scalar_one()
+            if existing != len(active):
+                raise ValueError("已发布父块数量或产品归属异常，停止清理")
             criteria = (ParentChunk.product_id == pid, ParentChunk.created_at <= cutoff,
                         ParentChunk.id.not_in(active))
             if preview:

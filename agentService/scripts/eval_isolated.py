@@ -28,7 +28,7 @@ BASELINE = ev.RESULTS_DIR / "e2e-multiturn-20261214-150518-pooled"
 POLICY = "one_active_policy_product_4"
 EMPTY_TABLES = ("users chat_threads claims human_handoff_tickets insurance_plans "
                 "insurance_plan_items insurance_plan_confirmations policies orders premium_quotes").split()
-CATALOG = ("products parent_chunks product_pricing_bindings product_pricing_schemas "
+CATALOG = ("products product_underwriting_rules rag_ingestion_manifest parent_chunks product_pricing_bindings product_pricing_schemas "
            "insurer_api_adapters rate_plans rate_table_files rate_table_items").split()
 
 
@@ -138,12 +138,16 @@ async def isolated_app(settings):
                 if (await conn.execute(text("SELECT current_schema()"))).scalar() != schema:
                     raise RuntimeError("业务连接未隔离")
             from app.main import app
-            from app.infra.checkpointer import checkpoint_pool
+            from app.infra import checkpointer
+            from app.core.capabilities import capabilities
             with psycopg.connect(url) as db:
                 check_owner(schema, db.execute("SELECT current_schema()").fetchone()[0],
                             db.execute("SELECT nonce FROM eval_owner").fetchone(), nonce)
                 async with app.router.lifespan_context(app):
-                    async with checkpoint_pool.connection() as con:
+                    async with asyncio.timeout(90):
+                        while app.state.agent is None or not capabilities.retrieval:
+                            await asyncio.sleep(0.2)
+                    async with checkpointer.checkpoint_pool.connection() as con:
                         row = await (await con.execute("SELECT current_schema() AS s")).fetchone()
                         if row["s"] != schema:
                             raise RuntimeError("对话状态连接未隔离")
@@ -297,8 +301,14 @@ def main():
     selected = parser.add_mutually_exclusive_group()
     selected.add_argument("--batch", type=int, choices=range(1, 9))
     selected.add_argument("--groups", nargs="+")
+    selected.add_argument("--regression", action="store_true", help="运行独立的知识与办理回归集")
     args = parser.parse_args()
-    groups = load_groups(args.batch, args.groups)
+    if args.regression:
+        cases = ev.load_benchmark(ev.ROOT / "docs/evaluation/engineering-regression.jsonl")
+        validate_evidence(cases)
+        groups = select_groups(cases)
+    else:
+        groups = load_groups(args.batch, args.groups)
     print(f"题库校验通过，共 {len(groups)} 组、{sum(map(len, groups.values()))} 轮。")
     if not args.live:
         return 0

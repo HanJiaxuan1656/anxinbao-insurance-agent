@@ -29,6 +29,7 @@ def guarded(messages, response):
     requested = {}
     evidence = {}
     policies = []
+    seen_refs = set()
     failed = empty = False
     for msg in turn:
         if isinstance(msg, AIMessage):
@@ -50,15 +51,19 @@ def guarded(messages, response):
                 policies.extend(p for p in rows if isinstance(p, dict))
         if msg.name == "query_product_clause" and isinstance(data, dict):
             for key, row in data.items():
+                if key in seen_refs:
+                    failed = True
+                seen_refs.add(key)
                 if (isinstance(row, dict) and row.get("content") and row.get("product_id")
                         and row["product_id"] == requested.get(msg.tool_call_id)):
                     evidence[key] = row["product_id"]
 
-    if not (requested or refs or SENSITIVE.search(question) or SENSITIVE.search(response.text)):
+    if not (requested or refs or "[ref-" in response.text.lower() or SENSITIVE.search(question) or SENSITIVE.search(response.text)):
         return response
     if response.tool_calls:
         return response.model_copy(update={"content": ""})
     if (capabilities.retrieval is not False and not failed and not empty and refs
+            and response.text.lower().count("[ref-") == len(REF.findall(response.text))
             and refs <= evidence.keys() and set(requested.values()) == {evidence[r] for r in refs}):
         return response
     facts = [f"保单 {p['policy_number']}（{p.get('status', '')}）" for p in policies[:10]

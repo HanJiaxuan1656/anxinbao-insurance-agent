@@ -606,7 +606,7 @@ async def query_product_clause(
     """
     from app.rag import retriever
 
-    from app.agents.evidence import UNAVAILABLE
+    from app.agents.evidence import UNAVAILABLE, NO_MATCH
     from app.core.capabilities import capabilities
 
     if capabilities.retrieval is False:
@@ -619,7 +619,7 @@ async def query_product_clause(
         get_logger(__name__).warning("条款检索异常", kind=type(exc).__name__, product_id=product_id)
         return UNAVAILABLE
     if not chunks:
-        return "没有查询到相关保险条款。"
+        return NO_MATCH
 
     start = _allocate_clause_ref_start(len(chunks))
     # 把model转换字典数据

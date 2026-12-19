@@ -70,5 +70,12 @@ async def close_database() -> None:
 # 6. 数据库健康检查
 async def check_database() -> None:
     async with engine.connect() as connection:
-        await connection.execute(text("SELECT 1"))
+        # 验证核心结构及读取权限，不依赖会话表、向量库或条款导入状态。
+        await connection.execute(text("""
+            SELECT u.role, p.id, o.quote_id, r.occupation_options, c.requested_amount,
+                   a.id, t.id, b.id
+            FROM users u, products p, orders o, product_underwriting_rules r,
+                 claims c, agent_audit_logs a, human_handoff_tickets t, policies b
+            WHERE false
+        """))
     logger.info("数据库连接池初始化成功")

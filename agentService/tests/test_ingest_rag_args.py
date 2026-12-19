@@ -38,6 +38,7 @@ def load_ingest_script(products):
         "app.core.config": fake_module(
             "app.core.config",
             settings=types.SimpleNamespace(
+                dashscope=types.SimpleNamespace(api_key="offline"),
                 logging=types.SimpleNamespace(level="INFO")
             ),
         ),

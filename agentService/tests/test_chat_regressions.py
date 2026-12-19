@@ -994,6 +994,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         model_cls: type[_MultiClauseFakeChatModel] = _MultiClauseFakeChatModel,
     ):
         from app.agents.middleware import load_profile_on_first_turn
+        from app.agents.evidence import enforce_evidence
         from app.agents.tools import (
             delete_insurance_plan,
             query_candidate_products,
@@ -1004,7 +1005,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         advisor = create_agent(
             model=model_cls(turns),
             tools=[query_candidate_products, query_product_clause, save_insurance_plan, delete_insurance_plan],
-            middleware=[load_profile_on_first_turn],
+            middleware=[load_profile_on_first_turn, enforce_evidence],
             checkpointer=False,
             context_schema=InsuranceAgentContext,
         )
@@ -1052,6 +1053,21 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             data = "\n".join(line[5:].lstrip() for line in lines if line.startswith("data:"))
             return json.loads(data)
         raise AssertionError("SSE stream did not emit interrupt event")
+
+    def test_degraded_advisor_does_not_stream_or_store_unsupported_claim(self):
+        from app.agents.evidence import UNAVAILABLE, capabilities
+        client = self._build_client([[AIMessage("牙科可报销90%[ref-123]")]], model_cls=_StreamingPlanModel)
+        service = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
+        with (patch.object(capabilities, "retrieval", False),
+              patch("app.agents.middleware.AsyncSessionFactory"),
+              patch("app.agents.middleware.InsurancePlanService", return_value=service)):
+            response = client.post("/api/v1/chat", json={"thread_id": str(self.thread_id), "message": "牙科报销吗"})
+        self.assertIn(UNAVAILABLE, response.text)
+        self.assertNotIn("90", response.text)
+        history_service = ChatThreadService(self.sessions(), self.agent)
+        history_service.repository = SimpleNamespace(find_owned=AsyncMock(return_value=object()))
+        history = asyncio.run(history_service.get_history(self.thread_id, 7))
+        self.assertEqual(history.messages[-1].content, UNAVAILABLE)
 
     def test_direct_purchase_returns_same_explanation_in_stream_and_history(self):
         response = self.client.post(

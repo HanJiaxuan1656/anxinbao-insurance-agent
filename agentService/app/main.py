@@ -1,7 +1,6 @@
 from contextlib import AsyncExitStack, asynccontextmanager
-import sys
 import asyncio
-from app.core.capabilities import capabilities
+import sys
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -12,6 +11,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
 
 from app.agents.orchestrator import init_insurance_orchestrator
+from app.core.capabilities import capabilities
+from app.core.tracing import RequestTracing
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.core.logging import configure_logging, get_logger
@@ -26,18 +27,23 @@ from app.modules.chat_thread.router import router as chat_thread_router
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
 
+
 async def _supervise(name, initialize):
     delay = 1
+    reported = False
     while True:
         try:
             async with asyncio.timeout(30):
                 await initialize()
-            logger.info("AI 组件就绪", component=name)
+            if not reported:
+                logger.info("AI 组件就绪", component=name)
+                reported = True
             if name != "rag":
                 return
             delay = 1
             await asyncio.sleep(15)
         except Exception as exc:
+            reported = False
             if name == "rag":
                 capabilities.retrieval = False
             logger.warning("AI 初始化暂不可用", component=name, kind=type(exc).__name__, retry=delay)
@@ -56,6 +62,7 @@ async def lifespan(app: FastAPI):
         get_jwt_secret()
         app.state.agent = None
         capabilities.retrieval = False
+        capabilities.retry_at = 0.0
         resources.push_async_callback(close_checkpointer)
         resources.push_async_callback(close_rag)
 
@@ -89,6 +96,7 @@ async def lifespan(app: FastAPI):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             capabilities.retrieval = None
+            capabilities.retry_at = 0.0
             app.state.agent = None
 
 
@@ -105,7 +113,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+app.add_middleware(RequestTracing)
 
 from app.modules.product.router import router as product_router
 from app.modules.pricing.router import router as pricing_router

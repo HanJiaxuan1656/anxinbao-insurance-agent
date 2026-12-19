@@ -118,6 +118,8 @@ async def main(
     restore_previous: int | None = None,
 ) -> None:
     configure_logging(settings.logging.level)
+    if not preview_prune and not restore_previous and not settings.dashscope.api_key.strip():
+        raise ValueError("导入条款需配置 DASHSCOPE_API_KEY")
 
     async with AsyncExitStack() as resources:
         # 逐一注册清理：初始化或任何关闭步骤失败时，其余资源仍会释放。

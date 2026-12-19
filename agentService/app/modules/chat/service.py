@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing
+from time import monotonic
 from typing import Any
 
 import anyio
@@ -24,6 +25,9 @@ from app.agents.workflows.interrupt_specs import (
     validate_interrupt_decision,
 )
 from app.core.exceptions import ApplicationError
+from app.core.tracing import ToolTiming
+from app.core.capabilities import capabilities
+from psycopg import OperationalError
 from app.core.logging import get_logger
 from app.infra.checkpointer import extract_interrupts, resolve_pending_interrupts
 from app.infra.database import AsyncSessionFactory
@@ -153,7 +157,8 @@ class ChatService:
         pre_interrupts: tuple[Any, ...] = (),
     ) -> AsyncIterator[ServerSentEvent]:
         config: dict[str, Any] = {
-            "configurable": {"thread_id": str(request.thread_id)}
+            "configurable": {"thread_id": str(request.thread_id)},
+            "callbacks": [ToolTiming()],
         }
         stream_run = None
         try:
@@ -209,13 +214,18 @@ class ChatService:
                 await ChatThreadService(session).touch(request.thread_id, user_id)
             yield ServerSentEvent(data="[DONE]", event="done")
         except Exception as exc:
-            logger.exception("聊天流处理失败", thread_id=str(request.thread_id))
+            logger.error("聊天流处理失败", kind=type(exc).__name__)
+            if isinstance(exc, OperationalError):
+                capabilities.pause_chat()
             if isinstance(exc, ApplicationError):
                 error = {
                     "status": exc.status_code,
                     "code": exc.code,
                     "message": exc.message,
                 }
+            elif capabilities.retry_at > monotonic():
+                error = {"status": 503, "code": "CHAT_UNAVAILABLE",
+                         "message": "智能顾问暂不可用。请先核对会话记录和办理状态，避免重复提交。"}
             else:
                 error = {
                     "status": 500,

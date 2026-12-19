@@ -53,14 +53,13 @@ class IntentRouter:
                     HumanMessage(f"历史对话信息：{context}\n用户本轮消息：{message}\n"),
                 ]
             )
-            logger.info("模型意图识别完成", route_result=result)
+            logger.info("模型意图识别完成", intent=result.intent)
             return result #已经设置模型结构化输出，返回的是RouteResult
-        except Exception:
-            logger.exception("模型意图识别失败")
-            return RouteResult(
-                intent="fallback",
-                reason="模型意图识别失败",
-            )
+        except Exception as exc:
+            from app.core.capabilities import capabilities
+            capabilities.pause_chat()
+            logger.warning("模型意图识别失败", kind=type(exc).__name__)
+            return "智能顾问暂不可用，请稍后重试。您仍可在个人中心查询保单和申请理赔。"
 
 # 基于规则的识别是否为寒暄
 

@@ -303,6 +303,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
         else:
             s["confirms"] += 1
 
+    first = [r["first_text_ms"] for r in scored if r.get("first_text_ms") is not None]
     latencies = [r["latency_ms"] for r in scored if r.get("latency_ms") is not None]
     return {
         "total": total,
@@ -339,6 +340,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
         "task_success_rate": rate(sum(task_ok.values()), len(task_ok)),
         "annotation_count": len(labels),
         "annotation_sources": dict(Counter(a.get("annotator", "unknown") for a in labels.values())),
+        "first_text_p50_ms": percentile(first, 0.5) if first else None,
         "latency_ms": {
             "p50": percentile(latencies, 0.5),
             "p95": percentile(latencies, 0.95),
@@ -419,6 +421,7 @@ def render_report(agg: dict, *, note: str = "") -> str:
         "",
         f"- 基准轮请求错误 {agg['errors']} 条，正文为空 {agg['empty_answers']} 条（含仅返回卡片的轮次）。确认轮请求错误 {agg['confirm_errors']} 条。",
         f"- 标注覆盖 {agg['annotation_count']}/{agg['total']} 轮，来源为 `{json.dumps(agg['annotation_sources'], ensure_ascii=False)}`。",
+        f"- 首段正文耗时 P50（毫秒）为 {agg.get('first_text_p50_ms') or '未采集'}。",
         f"- 基准轮整轮耗时 P50 / P95 / 最大值分别为 {agg['latency_ms']['p50']:.2f} / {agg['latency_ms']['p95']:.2f} / {agg['latency_ms']['max']:.2f} ms。",
         "",
         "## 分类明细",
@@ -584,6 +587,7 @@ async def send_request(client, headers: dict, thread_id: str, payload: dict, met
     interrupts: list = []
     errors: list = []
     event_count = 0
+    first_text_ms = None
     done = False
     state = {"event": "", "data": []}
     start = time.perf_counter()
@@ -602,6 +606,8 @@ async def send_request(client, headers: dict, thread_id: str, payload: dict, met
                 event_count += 1
                 name, data = event["event"], event["data"]
                 if name == "message" and isinstance(data, str):
+                    if data.strip() and first_text_ms is None:
+                        first_text_ms = round((time.perf_counter() - start) * 1000, 2)
                     answer_parts.append(data)
                 elif name == "additional_info" and isinstance(data, dict):
                     additional.append(data)
@@ -625,6 +631,7 @@ async def send_request(client, headers: dict, thread_id: str, payload: dict, met
         "interrupts": interrupts,
         "error": errors[0] if errors else None,
         "latency_ms": round(latency_ms, 2),
+        "first_text_ms": first_text_ms,
         "event_count": event_count,
         "message_count": len(answer_parts),
     }
