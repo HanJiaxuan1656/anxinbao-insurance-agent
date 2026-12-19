@@ -1,5 +1,7 @@
 # 数据库增量迁移
 
+**V27** 在 V26 基础上运行 psql -1 -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V27__rag_previous_manifest.sql 或从已标记 V26 的库执行 alembic upgrade head。先升级全部检索端，再启动新导入。python scripts/ingest_rag.py --restore-previous 16 在回收前交换产品 16 的当前版与上一版。先停止自动导入，防止按现有文件立即重建。--preview-prune 只预览，--if-empty --prune-orphan-parents 会先检查并补齐导入，默认距上次发布 24 小时后才可清理。
+
 首次初始化与存量升级走两条路径：
 
 - **空库（首次 `docker compose up`）**：compose 将 `deploy/postgres/init/` 只读挂载到 `/docker-entrypoint-initdb.d`，PostgreSQL 初始化数据目录时按文件名顺序执行 `01-init-biz-schema.sql`、`02-init-agent-schema.sql`、`03-seed-demo-data.sql`。`01` 和 `02` 已包含 V15 至 V26 的变更与全量 48 款产品规则种子；完成初始化后可通过 `agentService/` 内的 Alembic 执行 `alembic stamp head` 纳入版本追踪。**注意：纯空白库严禁跳过 `01~03` 初始化直接执行 `alembic upgrade head`**——`0001_v25_baseline` 仅包含建表结构快照，不含产品和规则种子数据。

@@ -182,7 +182,7 @@ class VectorStoreTests(unittest.IsolatedAsyncioTestCase):
 class RetrieverTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_created_after_api_start_refreshes_schema(self):
         state = {"exists": False, "indexes_ready": False}
-        parent = types.SimpleNamespace(id="parent-1")
+        parent = types.SimpleNamespace(id="parent-1", product_id=1)
 
         class Session:
             async def __aenter__(self):
@@ -192,7 +192,7 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
                 pass
 
         repository = types.SimpleNamespace(
-            list_by_ids=AsyncMock(return_value=[parent])
+            published_ids=AsyncMock(return_value=["parent-1"]), list_by_ids=AsyncMock(return_value=[parent])
         )
         dependencies = {
             "langchain_milvus": fake_module("langchain_milvus", Milvus=object),
@@ -261,6 +261,7 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await retriever.retrieve("question", 3, 1), [parent])
             factory.assert_awaited_once()
             repository.list_by_ids.assert_awaited_once_with(["parent-1"])
+            self.assertIn('parent_id in ["parent-1"]', refreshed_store.asimilarity_search.await_args.kwargs["expr"])
             self.assertEqual(len(retriever.vector_store.search_params), 2)
             self.assertEqual(
                 refreshed_store.asimilarity_search.await_args.kwargs["fetch_k"], 10
@@ -269,8 +270,8 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_parent_chunk_is_skipped_and_schema_refresh_is_serialized(self):
         import asyncio
 
-        parent = types.SimpleNamespace(id="parent-1")
-        repository = types.SimpleNamespace(list_by_ids=AsyncMock(return_value=[parent]))
+        parent = types.SimpleNamespace(id="parent-1", product_id=1)
+        repository = types.SimpleNamespace(published_ids=AsyncMock(return_value=["parent-1"]), list_by_ids=AsyncMock(return_value=[parent]))
 
         class Session:
             async def __aenter__(self):
@@ -542,7 +543,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('parent_id in ["new-1", "new-2"]', expression)
         self.assertNotIn("not in", expression)
 
-    async def test_old_delete_failure_keeps_complete_new_vectors(self):
+    async def test_candidate_write_never_deletes_the_published_vectors(self):
         children = [types.SimpleNamespace(metadata={"parent_id": "new-1"})]
         store = types.SimpleNamespace(
             collection_name="insurance_collection",
@@ -554,10 +555,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             "offline_pipeline", "app/rag/pipeline.py",
             self.dependencies(object(), Mock()),
         ) as module:
-            with self.assertRaisesRegex(RuntimeError, "向量删除失败"):
-                module.RAGPipeline()._save_child_chunks(1, children, store)
-        store.delete.assert_called_once()
-        self.assertIn("parent_id not in", store.delete.call_args.kwargs["expr"])
+            module.RAGPipeline()._save_child_chunks(1, children, store)
+        store.delete.assert_not_called()
         self.assertEqual(
             store.client.query.call_args.kwargs["consistency_level"], "Strong"
         )

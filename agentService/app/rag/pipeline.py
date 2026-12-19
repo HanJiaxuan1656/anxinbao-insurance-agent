@@ -250,7 +250,7 @@ class RAGPipeline:
     def _vectors_match(self, product_id: int, counts: dict[str, int], store: Milvus) -> bool:
         # 总数相同也可能是新旧批次混杂，逐个核对父块的向量数量。
         expr = f'product_id == {product_id}'
-        if self._count_vectors(expr, store) != sum(counts.values()):
+        if not counts:
             return False
         actual: Counter[str] = Counter()
         ids = list(counts)
@@ -318,9 +318,11 @@ class RAGPipeline:
                 await lock_connection.execute(text("""
                     INSERT INTO rag_ingestion_manifest (product_id, content_hash, input_hash, parent_counts)
                     VALUES (:pid, :content_hash, :input_hash, CAST(:counts AS jsonb))
-                    ON CONFLICT (product_id) DO UPDATE SET content_hash = EXCLUDED.content_hash,
+                    ON CONFLICT (product_id) DO UPDATE SET
+                        previous_manifest = to_jsonb(rag_ingestion_manifest) - 'previous_manifest',
+                        content_hash = EXCLUDED.content_hash,
                         input_hash = EXCLUDED.input_hash, parent_counts = EXCLUDED.parent_counts,
-                        updated_at = CURRENT_TIMESTAMP
+                        updated_at = clock_timestamp()
                 """), {'pid': product.id, 'content_hash': digest, 'input_hash': input_hash,
                          'counts': json.dumps(counts)})
 
@@ -530,7 +532,7 @@ class RAGPipeline:
         parent_ids = sorted({chunk.metadata["parent_id"] for chunk in child_chunks})
         parent_list = json.dumps(parent_ids)
         new_filter = f"product_id == {product_id} and parent_id in {parent_list}"
-        old_filter = f"product_id == {product_id} and parent_id not in {parent_list}"
+
 
         # 这批父块的 UUID 均为本次新建，失败补偿只会清理本次新子块。
         # 任何新向量开始可见之前，对应父块已经提交到 PostgreSQL。
@@ -553,11 +555,6 @@ class RAGPipeline:
                     product_id=product_id,
                 )
             raise
-
-        # 新向量完整可见后才清理旧向量；此阶段失败不能再回收新向量。
-        self._delete_vectors(old_filter, vector_store)
-        if self._count_vectors(old_filter, vector_store) != 0:
-            raise RuntimeError(f"产品 {product_id} 仍有旧向量，停止后续导入")
 
     def _count_vectors(self, expr: str, vector_store: Milvus) -> int:
         rows = vector_store.client.query(
@@ -586,6 +583,36 @@ class RAGPipeline:
                 # 不能因本次入库失败或旧向量已删除就在线删除父块。
                 repository.add_all(parent_chunks)
 
+    async def restore_previous(self, product_id: int) -> None:
+        """Switch only after checking both stores under the ingestion lock."""
+        from app.rag.repository import validated_counts
+
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": INGESTION_LOCK_ID})
+            prior = await conn.scalar(text(
+                "SELECT previous_manifest FROM rag_ingestion_manifest WHERE product_id=:pid FOR UPDATE"
+            ), {"pid": product_id})
+            if not prior or prior.get("product_id") != product_id:
+                raise ValueError("无可恢复的历史版本")
+            counts = validated_counts(prior["parent_counts"])
+            n = await conn.scalar(text("""
+                SELECT count(*) FROM parent_chunks WHERE product_id=:pid
+                AND id = ANY(CAST(:ids AS uuid[]))
+            """), {"pid": product_id, "ids": [UUID(i) for i in counts]})
+            if n != len(counts):
+                raise ValueError("旧版父块不完整")
+            async with open_vector_store() as store:
+                if not await asyncio.to_thread(self._vectors_match, product_id, counts, store):
+                    raise ValueError("旧版向量不完整")
+            await conn.execute(text("""
+                UPDATE rag_ingestion_manifest AS m SET
+                    previous_manifest=to_jsonb(m) - 'previous_manifest',
+                    content_hash=previous_manifest->>'content_hash',
+                    input_hash=previous_manifest->>'input_hash',
+                    parent_counts=previous_manifest->'parent_counts', updated_at=clock_timestamp()
+                WHERE product_id=:pid
+            """), {"pid": product_id})
+
     async def prune_orphan_parents(
         self,
         *,
@@ -599,7 +626,20 @@ class RAGPipeline:
                 repository = ParentChunkRepository(session)
                 await session.execute(text("SELECT pg_advisory_xact_lock(:id)"),
                                       {"id": INGESTION_LOCK_ID})
+                async def purge(pid, ids):
+                    async with open_vector_store() as store:
+                        for start in range(0, len(ids), 100):
+                            batch = json.dumps([str(i) for i in ids[start:start + 100]])
+                            expr = f"product_id == {pid} and parent_id in {batch}"
+                            await asyncio.to_thread(self._delete_vectors, expr, store)
+                            if await asyncio.to_thread(self._count_vectors, expr, store):
+                                raise RuntimeError("旧向量仍存在，保留父块")
+                    await session.execute(text("""
+                        UPDATE rag_ingestion_manifest SET previous_manifest=NULL WHERE product_id=:pid
+                    """), {"pid": pid})
+
                 deleted = await repository.prune_orphan_parents(
+                    purge=purge,
                     preview=preview,
                     older_than_hours=older_than_hours,
                     product_ids=product_ids,

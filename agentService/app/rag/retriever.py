@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 
 from langchain_milvus import Milvus
@@ -82,12 +83,15 @@ class ParentChunkRetriever:
     async def retrieve(self, query: str, k: int, product_id: int) -> list[ParentChunk]:
         if not await self._ensure_schema():
             return []
+        async with AsyncSessionFactory() as session:
+            published = await ParentChunkRepository(session).published_ids(product_id)
+        allowed = set(published)
         # 1.在指定产品内混合检索并重排，得到子块
         child_chunks = await self.vector_store.asimilarity_search(
             query=query,
             k=k,
             fetch_k=10,
-            expr=f"product_id == {product_id}",
+            expr=f"product_id == {product_id} and parent_id in {json.dumps(published)}",
             reranker=create_reranker(query),
         )
 
@@ -95,6 +99,7 @@ class ParentChunkRetriever:
         parent_ids = list(
             dict.fromkeys(  # 用dict.fromkeys对parent_id滤重
                 child.metadata["parent_id"] for child in child_chunks
+                if child.metadata["parent_id"] in allowed
             )
         )
         if not parent_ids:
@@ -110,7 +115,7 @@ class ParentChunkRetriever:
         # 4.1.先组装dict[parent_id, parent_chunk]
         parent_chunk_map = {
             str(parent.id): parent
-            for parent in parent_chunks
+            for parent in parent_chunks if parent.product_id == product_id
         }
         # 4.2.按照召回的parent_ids顺序遍历，跳过已不可见的父块避免KeyError
         return [

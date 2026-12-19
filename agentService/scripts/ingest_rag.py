@@ -87,6 +87,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="孤儿父块清理宽限时间（小时，默认 24），避免影响在途检索",
     )
     parser.add_argument("--preview-prune", action="store_true", help="只预览清理数量，不执行导入或删除")
+    parser.add_argument("--restore-previous", type=int, metavar="PRODUCT_ID", help="校验并回切单个产品的上一版清单")
     return parser
 
 
@@ -114,6 +115,7 @@ async def main(
     prune_orphan_parents: bool = False,
     orphan_grace_hours: int = 24,
     preview_prune: bool = False,
+    restore_previous: int | None = None,
 ) -> None:
     configure_logging(settings.logging.level)
 
@@ -124,6 +126,11 @@ async def main(
             RAGPipeline(prefer_optimized=prefer_optimized)
         )
 
+        if restore_previous is not None:
+            if product_ids or preview_prune or prune_orphan_parents or if_empty:
+                raise ValueError("回切必须独立执行")
+            await pipeline.restore_previous(restore_previous)
+            return
         if orphan_grace_hours < 1:
             raise ValueError("宽限时间必须至少一小时")
         if preview_prune:
@@ -168,6 +175,7 @@ if __name__ == "__main__":
             prefer_optimized=args.prefer_optimized,
             if_empty=args.if_empty,
             prune_orphan_parents=args.prune_orphan_parents,
+            restore_previous=args.restore_previous,
             preview_prune=args.preview_prune,
             orphan_grace_hours=args.orphan_grace_hours,
         )

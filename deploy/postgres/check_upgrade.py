@@ -33,7 +33,7 @@ def snapshot(db):
     return sql(db, """
     SELECT count(*) FROM product_underwriting_rules WHERE product_id BETWEEN 1 AND 48
         AND occupation_options IS NOT NULL;
-    SELECT count(*) FROM rag_ingestion_manifest;
+    SELECT count(previous_manifest) FROM rag_ingestion_manifest;
     SELECT count(*) FROM agent_audit_logs;
     SELECT count(*) FROM orders;
     SELECT indexname FROM pg_indexes WHERE indexname IN
@@ -69,6 +69,7 @@ def main():
                 sql(target, v26)
                 sql(target, v25)
                 sql(target, v26)
+                sql(target, next((SQL / "migrations").glob("V27__*.sql")).read_bytes())
             else:
                 migrate(target, "stamp", "0001_v25_baseline")
                 migrate(target, "upgrade", "head")

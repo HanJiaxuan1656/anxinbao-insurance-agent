@@ -34,6 +34,12 @@ class ParentChunkRepository:
     def add_all(self, parent_chunks: list[ParentChunk]) -> None:
         self.session.add_all(parent_chunks)
 
+    async def published_ids(self, product_id: int) -> list[str]:
+        counts = await self.session.scalar(text(
+            "SELECT parent_counts FROM rag_ingestion_manifest WHERE product_id=:pid"
+        ), {"pid": product_id})
+        return list(validated_counts(counts))
+
     async def list_by_ids(self, ids: list[str]) -> list[ParentChunk]:
         result = await self.session.scalars(
             select(ParentChunk).where(ParentChunk.id.in_(ids))
@@ -46,6 +52,7 @@ class ParentChunkRepository:
         older_than_hours: int = 24,
         product_ids: list[int] | None = None,
         preview: bool = False,
+        purge=None,
     ) -> int:
         if older_than_hours < 1 or product_ids == []:
             raise ValueError("清理必须指定有效范围且宽限至少一小时")
@@ -59,6 +66,12 @@ class ParentChunkRepository:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
         total = 0
         for pid in targets:
+            if purge is not None:
+                eligible = await self.session.scalar(text("""
+                    SELECT updated_at <= :cutoff FROM rag_ingestion_manifest WHERE product_id=:pid
+                """), {"cutoff": cutoff, "pid": pid})
+                if not eligible:
+                    continue
             active = [UUID(key) for key in published[pid]]
             criteria = (ParentChunk.product_id == pid, ParentChunk.created_at <= cutoff,
                         ParentChunk.id.not_in(active))
@@ -66,5 +79,11 @@ class ParentChunkRepository:
                 query = select(func.count()).select_from(ParentChunk).where(*criteria)
                 total += (await self.session.execute(query)).scalar_one()
             else:
-                total += (await self.session.execute(delete(ParentChunk).where(*criteria))).rowcount
+                ids = list((await self.session.execute(select(ParentChunk.id).where(*criteria))).scalars())
+                if ids and purge is not None:
+                    await purge(pid, ids)
+                for start in range(0, len(ids), 500):
+                    deleted = await self.session.execute(delete(ParentChunk).where(
+                        ParentChunk.id.in_(ids[start:start + 500])))
+                    total += deleted.rowcount
         return total
