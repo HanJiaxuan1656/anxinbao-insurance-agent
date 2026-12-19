@@ -15,6 +15,7 @@ from langgraph.types import Command
 from langchain_core.messages import ToolMessage
 from fastapi.encoders import jsonable_encoder
 
+from app.common.schemas import PaginationParams
 from app.infra.database import AsyncSessionFactory
 from app.modules.product.service import ProductService
 from app.usecases.recommendation import CandidateRecommendationService
@@ -368,14 +369,21 @@ async def save_handoff_draft(
 @tool
 async def list_my_policies(
     runtime: ToolRuntime[InsuranceAgentContext],
-) -> list[dict[str, Any]]:
-    """查询当前用户名下全部保单，用于理赔资格核验、保单关联与条款产品匹配。"""
+    page: Annotated[int, Field(ge=1, le=100000)] = 1,
+    policy_id: UUID | None = None,
+) -> dict[str, Any]:
+    """按页查询本人保单，每页 10 条。has_more 为真时可翻页，指定 policy_id 可查单条。"""
     async with AsyncSessionFactory() as session:
         service = build_policy_service(session)
-        policies = await service.list_policies(user_id=runtime.context.user_id)
+        if policy_id:
+            policies = [await service.get_policy(runtime.context.user_id, policy_id)]
+            more = False
+        else:
+            result = await service.list_policies_paged(runtime.context.user_id, PaginationParams(page=page, page_size=10))
+            policies = result.items
+            more = page < result.total_pages
 
-    return jsonable_encoder(
-        [
+    return jsonable_encoder({"page": page, "has_more": more, "items": [
             {
                 "id": str(policy.id),
                 "policy_number": policy.policy_number,
@@ -392,20 +400,25 @@ async def list_my_policies(
                 "premium_amount": policy.premium_amount,
             }
             for policy in policies
-        ]
-    )
+        ]})
 
 
 @tool
 async def list_my_claims(
     runtime: ToolRuntime[InsuranceAgentContext],
-) -> list[dict[str, Any]]:
-    """查询当前用户历史及进行中的理赔案件记录与审核备注。"""
+    page: Annotated[int, Field(ge=1, le=100000)] = 1,
+    claim_id: UUID | None = None,
+) -> dict[str, Any]:
+    """每页查询本人 10 条理赔摘要。has_more 表示可翻页，传 claim_id 获取说明和审核备注。"""
     async with AsyncSessionFactory() as session:
         service = build_claim_service(session)
-        claims = await service.list_claims(user_id=runtime.context.user_id)
-
-    return jsonable_encoder(claims)
+        if claim_id:
+            claim = await service.get_claim(runtime.context.user_id, claim_id)
+            return jsonable_encoder({"items": [claim], "has_more": False})
+        result = await service.list_claims_paged(runtime.context.user_id, PaginationParams(page=page, page_size=10))
+        return {"items": [c.model_dump(mode="json", exclude={"description", "review_note"})
+                          for c in result.items],
+                "page": page, "has_more": page < result.total_pages}
 
 
 @tool

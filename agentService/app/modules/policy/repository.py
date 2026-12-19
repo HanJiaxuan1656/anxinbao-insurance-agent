@@ -20,7 +20,7 @@ class PolicyRepository:
         rows = await self.session.scalars(
             select(Policy)
             .where(Policy.user_id == user_id)
-            .order_by(Policy.effective_at.desc(), Policy.created_at.desc())
+            .order_by(Policy.effective_at.desc(), Policy.created_at.desc(), Policy.id.desc())
         )
         return list(rows.all())
 
@@ -30,7 +30,7 @@ class PolicyRepository:
         statement = (
             select(Policy)
             .where(Policy.user_id == user_id)
-            .order_by(Policy.effective_at.desc(), Policy.created_at.desc())
+            .order_by(Policy.effective_at.desc(), Policy.created_at.desc(), Policy.id.desc())
         )
         return await paginate_scalars(self.session, statement, pagination)
 

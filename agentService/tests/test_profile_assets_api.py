@@ -30,8 +30,8 @@ from app.usecases.factories import (
     build_policy_service,
 )
 from app.usecases.order_checkout import OrderCheckoutUseCase
-from app.usecases.profile_assets import (
-    ProfileAssetsUseCase,
+from app.usecases.profile_assets import ProfileAssetsUseCase
+from app.modules.profile_router import (
     get_profile_assets_usecase,
     router as profile_router,
 )

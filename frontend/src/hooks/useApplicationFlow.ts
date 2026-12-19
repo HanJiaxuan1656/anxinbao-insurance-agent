@@ -6,7 +6,7 @@ import {
   createOrder,
   getInsurancePlan,
   getOrder,
-  listProducts,
+  getProduct,
   payOrder,
 } from '../api';
 import {
@@ -28,7 +28,6 @@ import type {
   OrderPaymentResult,
   OrderRecord,
   PremiumQuote,
-  Product,
 } from '../types';
 
 export interface ApplicationItemSummary {
@@ -67,7 +66,8 @@ export function useApplicationFlow(options: {
   const [cancelling, setCancelling] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [paid, setPaid] = useState(false);
-  const [loadingPlan, setLoadingPlan] = useState(Boolean(planId));
+  const [loadingPlan, setLoadingPlan] = useState(Boolean(planId || productId));
+  const [attempt, setAttempt] = useState(0);
   const [planIssue, setPlanIssue] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [manualReviewRequired, setManualReviewRequired] = useState(false);
@@ -91,9 +91,14 @@ export function useApplicationFlow(options: {
     const controller = new AbortController();
     async function loadItemSummary() {
       if (!productId && !planId) return;
+      setLoadingPlan(true);
+      setPlanIssue(null);
       try {
-        const [products, planRaw] = await Promise.all([
-          listProducts('all', controller.signal).catch(() => [] as Product[]),
+        const [product, planRaw] = await Promise.all([
+          productId ? getProduct(productId, controller.signal).catch((reason) => {
+            if (planId && reason instanceof ApiError && reason.status === 404) return null;
+            throw reason;
+          }) : null,
           planId
             ? getInsurancePlan(session.accessToken, planId, controller.signal)
             : Promise.resolve(null),
@@ -101,7 +106,6 @@ export function useApplicationFlow(options: {
         if (controller.signal.aborted) return;
 
         setInsuredProfile(planRaw?.insured_profile ?? null);
-        const product = products.find((p) => String(p.id) === productId);
         const planItem = planRaw?.items.find(
           (item) => item.id === itemId && String(item.product_id) === productId,
         );
@@ -147,7 +151,7 @@ export function useApplicationFlow(options: {
     }
     void loadItemSummary();
     return () => controller.abort();
-  }, [itemId, onSessionExpired, planId, productId, session.accessToken]);
+  }, [attempt, itemId, onSessionExpired, planId, productId, session.accessToken]);
 
   const handleQuoteChange = useCallback((nextQuote: PremiumQuote | null) => {
     setQuote(nextQuote);
@@ -307,6 +311,7 @@ export function useApplicationFlow(options: {
     submittingOrder,
     paid,
     loadingPlan,
+    retrySummary: () => setAttempt((value) => value + 1),
     planIssue,
     error,
     setError,

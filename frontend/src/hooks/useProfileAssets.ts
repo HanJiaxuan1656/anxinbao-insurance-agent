@@ -12,7 +12,7 @@ import {
   listHumanTicketsPage,
   listInsurancePlansPage,
   listOrdersPage,
-  listPolicies,
+  getPolicy,
   listPoliciesPage,
   payOrder,
 } from '../api';
@@ -85,7 +85,11 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
 
   const abortRef = useRef<AbortController | null>(null);
   const loadedTabsRef = useRef<Set<ProfileTab>>(new Set());
-  const policyOptionsLoadedRef = useRef(false);
+  const optionsAbort = useRef<AbortController | null>(null);
+  const [optionsPage, setOptionsPage] = useState(1);
+  const [optionsLoading, setOptionsLoading] = useState(false);
+  const [optionsError, setOptionsError] = useState(false);
+  const [moreOptions, setMoreOptions] = useState(false);
   const activeTabRef = useRef<ProfileTab>(activeTab);
   activeTabRef.current = activeTab;
 
@@ -199,25 +203,44 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     [handleLoadError, loadTab, refreshSummary],
   );
 
-  const ensurePolicyOptions = useCallback(async () => {
-    if (policyOptionsLoadedRef.current) return policyOptionsSource;
+  const loadOptions = useCallback(async (pageNumber: number, preferred?: string) => {
+    optionsAbort.current?.abort();
+    const controller = new AbortController();
+    optionsAbort.current = controller;
+    setOptionsLoading(true);
+    setOptionsError(false);
+    setOptionsPage(pageNumber);
     try {
-      const allPolicies = await listPolicies(accessToken);
-      setPolicyOptionsSource(allPolicies);
-      policyOptionsLoadedRef.current = true;
-      return allPolicies;
-    } catch {
-      return policyOptionsSource;
+      const result = await listPoliciesPage(accessToken, { page: pageNumber, page_size: 20 }, controller.signal);
+      const items = [...result.items];
+      if (preferred && !items.some((item) => item.id === preferred)) {
+        items.unshift(await getPolicy(accessToken, preferred, controller.signal));
+      }
+      if (controller.signal.aborted) return;
+      setMoreOptions(result.total > pageNumber * result.page_size);
+      setPolicyOptionsSource((previous) => {
+        const combined = pageNumber === 1 ? items : [...previous, ...items];
+        return [...new Map(combined.map((p) => [p.id, p])).values()];
+      });
+      const eligible = items.find((p) => p.status === 'active') ??
+        items.find((p) => p.status === 'expired' && p.expires_at);
+      setClaimPolicyId((current) => current || eligible?.id || '');
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      if (reason instanceof ApiError && reason.status === 401) onSessionExpired();
+      else setOptionsError(true);
+    } finally {
+      if (!controller.signal.aborted) setOptionsLoading(false);
     }
-  }, [accessToken, policyOptionsSource]);
+  }, [accessToken, onSessionExpired]);
 
   useEffect(() => {
     loadedTabsRef.current.clear();
-    policyOptionsLoadedRef.current = false;
     void loadSummaryAndTab(activeTabRef.current, DEFAULT_PAGE);
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      optionsAbort.current?.abort();
     };
   }, [loadSummaryAndTab]);
 
@@ -267,7 +290,6 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
 
   const refreshAll = useCallback(async () => {
     loadedTabsRef.current.clear();
-    policyOptionsLoadedRef.current = false;
     await loadSummaryAndTab(activeTab, page[activeTab]);
   }, [activeTab, loadSummaryAndTab, page]);
 
@@ -310,7 +332,6 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
         loadedTabsRef.current.delete('policies');
         loadedTabsRef.current.delete('orders');
         loadedTabsRef.current.delete('plans');
-        policyOptionsLoadedRef.current = false;
         setActiveTab('policies');
         const params = new URLSearchParams(window.location.search);
         params.set('tab', 'policies');
@@ -370,24 +391,17 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
       setClaimDescription('');
       setIncidentTime('');
       setClaimFormError(null);
-      if (preferredPolicyId) {
-        setClaimPolicyId(preferredPolicyId);
-      }
+      setClaimPolicyId(preferredPolicyId ?? '');
+      setPolicyOptionsSource([]);
+      setMoreOptions(false);
       setClaimModalOpen(true);
-      const source = await ensurePolicyOptions();
-      if (!preferredPolicyId) {
-        const eligible = [
-          ...source.filter((policy) => policy.status.toLowerCase() === 'active'),
-          ...source.filter((policy) => policy.status === 'expired' && policy.expires_at),
-        ];
-        setClaimPolicyId((current) => current || eligible[0]?.id || '');
-      }
+      await loadOptions(1, preferredPolicyId);
     },
-    [ensurePolicyOptions],
+    [loadOptions],
   );
 
   const handleSubmitClaim = useCallback(async () => {
-    if (submittingClaim) return;
+    if (submittingClaim || !claimPolicies.some((p) => p.id === claimPolicyId)) return;
     if (!incidentTime && claimPolicies.find((policy) => policy.id === claimPolicyId)?.status === 'expired') {
       setClaimFormError('补报已到期保单时，请填写保障期内的出险时间');
       return;
@@ -449,6 +463,13 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     claims,
     tickets,
     claimPolicies,
+    policyPicker: {
+      loading: optionsLoading,
+      failed: optionsError,
+      more: moreOptions,
+      load: () => loadOptions(optionsError ? optionsPage : optionsPage + 1,
+        optionsError && optionsPage === 1 ? claimPolicyId || undefined : undefined),
+    },
     page,
     totals,
     loading,

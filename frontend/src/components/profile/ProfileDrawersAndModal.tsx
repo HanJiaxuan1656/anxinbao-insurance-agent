@@ -1,4 +1,4 @@
-import { Alert, Drawer, Input, Modal, Select, Tag } from 'antd';
+import { Alert, Button, Drawer, Input, Modal, Select, Tag } from 'antd';
 
 import { formatAgentTicketTime } from '../../agentTicketState';
 import { formatCategoryLabel } from '../../categoryLabels';
@@ -27,6 +27,7 @@ interface ProfileDrawersAndModalProps {
   claimFormError: string | null;
   onClearClaimFormError: () => void;
   claimPolicies: PolicyRecord[];
+  policyPicker: { loading: boolean; failed: boolean; more: boolean; load: () => Promise<void> };
   claimPolicyId: string;
   onChangeClaimPolicyId: (id: string) => void;
   incidentTime: string;
@@ -49,6 +50,7 @@ export function ProfileDrawersAndModal({
   claimFormError,
   onClearClaimFormError,
   claimPolicies,
+  policyPicker,
   claimPolicyId,
   onChangeClaimPolicyId,
   incidentTime,
@@ -247,6 +249,7 @@ export function ProfileDrawersAndModal({
         okText="提交理赔申请"
         cancelText="取消"
         confirmLoading={submittingClaim}
+        okButtonProps={{ disabled: !claimPolicies.some((p) => p.id === claimPolicyId) }}
         onOk={onSubmitClaim}
         cancelButtonProps={{ disabled: submittingClaim }}
         closable={!submittingClaim}
@@ -258,6 +261,7 @@ export function ProfileDrawersAndModal({
             <span>选择理赔保单</span>
             <Select
               value={claimPolicyId || undefined}
+              loading={policyPicker.loading}
               placeholder="请选择保单"
               options={claimPolicies.map((policy) => ({
                 value: policy.id,
@@ -268,6 +272,12 @@ export function ProfileDrawersAndModal({
                 onClearClaimFormError();
               }}
             />
+          </label>
+          <label>
+            {policyPicker.failed ? <Alert type="warning" message="保单加载失败"
+              action={<Button onClick={policyPicker.load}>重试</Button>} /> :
+              policyPicker.more ? <Button loading={policyPicker.loading} onClick={policyPicker.load}>加载更多保单</Button> :
+              !policyPicker.loading && !claimPolicies.length ? <span>暂无可申请理赔的保单</span> : null}
           </label>
           <label>
             <span>出险时间（北京时间，补报必填）</span>

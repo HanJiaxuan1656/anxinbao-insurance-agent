@@ -135,7 +135,9 @@ test('ProfilePage 首次挂载仅请求 summary 与当前激活页签，且统�
     await harness.renderer.act(async () => {
       claimButton.props.onClick();
     });
-    assert.equal(requestedUrls.includes('/api/v1/policies'), true);
+    assert.equal(requestedUrls.includes('/api/v1/policies'), false);
+    assert.equal(requestedUrls.filter((url) => url === '/api/v1/policies/page?page=1&page_size=20').length, 2);
+    assert.ok(view!.root.findAllByType('Button').some((node) => collectText(node).includes('加载更多保单')));
   } finally {
     harness.renderer.act(() => view!.unmount());
   }

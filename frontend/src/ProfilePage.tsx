@@ -47,6 +47,7 @@ export function ProfilePage({
     claims,
     tickets,
     claimPolicies,
+    policyPicker,
     page,
     totals,
     loading,
@@ -311,6 +312,7 @@ export function ProfilePage({
         claimFormError={claimFormError}
         onClearClaimFormError={() => setClaimFormError(null)}
         claimPolicies={claimPolicies}
+        policyPicker={policyPicker}
         claimPolicyId={claimPolicyId}
         onChangeClaimPolicyId={setClaimPolicyId}
         incidentTime={incidentTime}

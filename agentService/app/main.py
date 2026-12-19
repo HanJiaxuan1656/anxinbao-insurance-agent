@@ -118,7 +118,7 @@ from app.modules.human_ticket.router import router as human_ticket_router
 from app.modules.human_ticket.agent_router import router as agent_ticket_router
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.security import get_jwt_secret
-from app.usecases.profile_assets import router as profile_assets_router
+from app.modules.profile_router import router as profile_assets_router
 
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息

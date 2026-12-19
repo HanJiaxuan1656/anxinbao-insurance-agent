@@ -114,6 +114,11 @@ class ProductHttpTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()[0]["highlights"])
         self.assertIsNone(response.json()[0]["image_url"])
+        self.service.list_by_ids = AsyncMock(return_value=self.service.list_products.return_value)
+        self.assertEqual(self.client.get("/api/v1/products/1").json()["id"], 1)
+        self.service.list_by_ids.assert_awaited_once_with([1])
+        self.service.list_products.return_value[0].status = "inactive"
+        self.assertEqual(self.client.get("/api/v1/products/1").status_code, 404)
 
     def test_invalid_candidate_parameters_are_rejected_before_service(self):
         for params in (

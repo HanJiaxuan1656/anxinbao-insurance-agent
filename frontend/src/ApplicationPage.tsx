@@ -118,9 +118,10 @@ export function ApplicationPage({
               showIcon
               type="warning"
               message={flow.planIssue}
-              action={onNavigate && (
-                <Button onClick={() => onNavigate('/profile?tab=orders')}>前往我的订单</Button>
-              )}
+              action={<>
+                <Button onClick={flow.retrySummary}>重试</Button>
+                {onNavigate && <Button onClick={() => onNavigate('/profile?tab=orders')}>前往我的订单</Button>}
+              </>}
             />
           ) : flow.paid ? (
             <PaymentSuccessView

@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, Pagination
@@ -69,3 +69,12 @@ async def list_candidates(
         gender=gender,
         social_security=social_security,
     )
+
+
+@router.get("/{product_id}", response_model=ProductResponse)
+async def product_detail(product_id: int, service: ProductService = Depends(get_product_service)):
+    if 0 < product_id < 2**63:
+        products = await service.list_by_ids([product_id])
+        if products and products[0].status == "active":
+            return products[0]
+    raise HTTPException(404, "产品不存在或已下架")

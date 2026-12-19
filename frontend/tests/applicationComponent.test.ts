@@ -21,7 +21,7 @@ test('投保表单要求其它证件主动选择性别，身份证显示自动�
   const app = componentHarness({
     window: { location: { pathname: '/apply', search: '?product_id=1&from=home' } },
     fetch: async (url, init = {}) => {
-      if (url === '/api/v1/products') return jsonResponse([]);
+      if (url === '/api/v1/products/1') return jsonResponse({ id: 1, name: '测试寿险', category: 'life' });
       if (url.includes('/pricing-schema')) return jsonResponse(schema);
       if (url === '/api/v1/quotes') return jsonResponse(quote);
       if (url === '/api/v1/orders') { orders.push(JSON.parse(init.body)); return jsonResponse({ message: 'test finished' }, 422); }

@@ -166,6 +166,10 @@ export async function getCurrentUser(
   return normalizeUserSummary(data);
 }
 
+export function getProduct(productId: string, signal?: AbortSignal): Promise<Product> {
+  return request<Product>('/products/' + encodeURIComponent(productId), { signal });
+}
+
 export function listProducts(
   category: InsuranceCategory | 'all',
   signal?: AbortSignal,

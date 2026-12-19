@@ -38,7 +38,7 @@ class ClaimRepository:
         rows = await self.session.scalars(
             select(Claim)
             .where(Claim.user_id == user_id)
-            .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc())
+            .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc(), Claim.id.desc())
         )
         return list(rows.all())
 
@@ -48,7 +48,7 @@ class ClaimRepository:
         statement = (
             select(Claim)
             .where(Claim.user_id == user_id)
-            .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc())
+            .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc(), Claim.id.desc())
         )
         return await paginate_scalars(self.session, statement, pagination)
 
