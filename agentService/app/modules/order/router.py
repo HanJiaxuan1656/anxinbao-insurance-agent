@@ -8,6 +8,7 @@ from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
+from app.usecases.factories import build_order_checkout_usecase
 from app.usecases.order_checkout import OrderCheckoutUseCase
 
 from .schemas import OrderCreate, OrderPaymentResult, OrderRead
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/api/v1/orders", tags=["订单接口"])
 def get_order_service(
     session: AsyncSession = Depends(get_session),
 ) -> OrderCheckoutUseCase:
-    return OrderCheckoutUseCase(session)
+    return build_order_checkout_usecase(session)
 
 
 @router.post("", response_model=OrderRead, status_code=status.HTTP_201_CREATED)

@@ -38,10 +38,11 @@ class PolicyService:
         session: AsyncSession,
         *,
         legacy_profile_lookup: LegacyProfileLookup | None = None,
+        product_service: ProductService | None = None,
     ) -> None:
         self.session = session
         self.repository = PolicyRepository(session)
-        self.product_service = ProductService(session)
+        self.product_service = product_service or ProductService(session)
         self.legacy_profile_lookup = legacy_profile_lookup
 
     @staticmethod

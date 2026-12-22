@@ -363,8 +363,8 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(human_handoff, "build_chat_model", return_value=new_model("handoff")),
             patch.object(insurance_advisor, "create_agent", return_value=fake_node),
             patch.object(chitchat.ChitchatAgent, "build", return_value=fake_node),
-            patch.object(claim_agent.ClaimAgent, "build", return_value=fake_node),
-            patch.object(human_handoff.HumanHandoffAgent, "build", return_value=fake_node),
+            patch.object(claim_agent, "create_agent", return_value=fake_node),
+            patch.object(human_handoff, "create_agent", return_value=fake_node),
             patch.object(orchestrator.StateGraph, "compile", return_value=object()),
             patch.object(insurance_advisor, "logger"),
         ):
@@ -384,6 +384,185 @@ class AgentResourceTests(unittest.IsolatedAsyncioTestCase):
                 "handoff:sync", "handoff:async",
             },
         )
+
+
+class CoordinationPoolRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pooled_thread_operation_reuses_pool_and_explicitly_unlocks(self):
+        created_pools = []
+
+        class PooledConnection:
+            def __init__(self):
+                self.executed = []
+                self.closed = False
+                self.fail_unlock = False
+
+            async def execute(self, sql, params):
+                self.executed.append((sql, params))
+                if "pg_advisory_unlock" in sql and self.fail_unlock:
+                    raise RuntimeError("unlock error")
+                return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
+
+            async def close(self):
+                self.closed = True
+
+        class FakePool:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.closed = False
+                self.opened = False
+                self.waited = False
+                self.conn = PooledConnection()
+                created_pools.append(self)
+
+            async def open(self):
+                self.opened = True
+
+            async def wait(self):
+                self.waited = True
+
+            async def close(self):
+                self.closed = True
+
+            @asynccontextmanager
+            async def connection(self, timeout=None):
+                yield self.conn
+
+        from unittest.mock import AsyncMock
+
+        tid = uuid4()
+        try:
+            with patch.object(thread_coordination, "AsyncConnectionPool", FakePool):
+                async with thread_coordination.thread_operation(tid):
+                    pass
+                async with thread_coordination.thread_operation(tid):
+                    pass
+
+                self.assertEqual(len(created_pools), 1)
+                pool = created_pools[0]
+                self.assertTrue(pool.opened and pool.waited)
+                unlocks = [
+                    sql for sql, _ in pool.conn.executed if "pg_advisory_unlock" in sql
+                ]
+                self.assertEqual(len(unlocks), 2)
+                self.assertFalse(pool.conn.closed)
+
+                # 解锁异常时必须主动销毁坏连接，避免带锁连接回池。
+                pool.conn.fail_unlock = True
+                with patch.object(thread_coordination, "logger"):
+                    async with thread_coordination.thread_operation(tid):
+                        pass
+                self.assertTrue(pool.conn.closed)
+
+                await thread_coordination.close_coordination_pool()
+                self.assertTrue(pool.closed)
+        finally:
+            await thread_coordination.close_coordination_pool()
+
+
+class ObservabilityRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_request_tracing_propagates_safe_request_id_and_rejects_unsafe(self):
+        from app.core.tracing import RequestTracing
+
+        captured_headers: list[list[tuple[bytes, bytes]]] = []
+
+        async def downstream(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.end", "body": b"ok"})
+
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                captured_headers.append(msg["headers"])
+
+        mw = RequestTracing(downstream)
+        with patch("app.core.tracing.logger"):
+            await mw(
+                {"type": "http", "headers": [(b"x-request-id", b"req-trace_01")]},
+                None,
+                send,
+            )
+            await mw(
+                {"type": "http", "headers": [(b"x-request-id", b"bad\r\nid spaces")]},
+                None,
+                send,
+            )
+
+        self.assertEqual(dict(captured_headers[0])[b"x-request-id"], b"req-trace_01")
+        generated = dict(captured_headers[1])[b"x-request-id"].decode()
+        self.assertEqual(len(generated), 32)
+        self.assertNotIn("bad", generated)
+
+    def test_tool_timing_records_ttft_and_token_usage(self):
+        from app.core.tracing import ToolTiming
+
+        timing = ToolTiming()
+        run_id = uuid4()
+        logged: list[tuple[str, dict]] = []
+
+        fake_logger = SimpleNamespace(
+            info=lambda event, **kw: logged.append((event, kw)),
+            warning=lambda *a, **kw: None,
+        )
+        with patch("app.core.tracing.logger", fake_logger):
+            timing.on_chat_model_start({}, [], run_id=run_id)
+            timing.on_llm_new_token("你", run_id=run_id)
+            timing.on_llm_end(
+                SimpleNamespace(
+                    llm_output={
+                        "token_usage": {
+                            "prompt_tokens": 120,
+                            "completion_tokens": 35,
+                        }
+                    }
+                ),
+                run_id=run_id,
+            )
+
+        self.assertEqual(len(logged), 1)
+        event, kwargs = logged[0]
+        self.assertEqual(event, "agent_llm")
+        self.assertIsNotNone(kwargs["ttft_ms"])
+        self.assertGreaterEqual(kwargs["ttft_ms"], 0.0)
+        self.assertEqual(kwargs["input_tokens"], 120)
+        self.assertEqual(kwargs["output_tokens"], 35)
+        self.assertEqual(timing.llm_starts, {})
+
+    def test_logging_redacts_sensitive_keys_and_outputs_json_in_production_mode(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from app.core.logging import _redact_sensitive, configure_logging, get_logger
+
+        redacted = _redact_sensitive(
+            None,
+            "info",
+            {
+                "event": "auth_attempt",
+                "password": "secret",
+                "X-Agent-Key": "k-123",
+                "username": "alice",
+            },
+        )
+        self.assertEqual(redacted["password"], "[REDACTED]")
+        self.assertEqual(redacted["X-Agent-Key"], "[REDACTED]")
+        self.assertEqual(redacted["username"], "alice")
+
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                configure_logging("INFO", json_logs=True)
+                get_logger("test.obs").info(
+                    "prod_event",
+                    access_token="raw-jwt",
+                    user_id=7,
+                )
+        finally:
+            configure_logging("INFO", json_logs=False)
+
+        payload = json.loads(buf.getvalue().strip().splitlines()[-1])
+        self.assertEqual(payload["event"], "prod_event")
+        self.assertEqual(payload["access_token"], "[REDACTED]")
+        self.assertEqual(payload["user_id"], 7)
+        self.assertIn("timestamp", payload)
 
 
 if __name__ == "__main__":

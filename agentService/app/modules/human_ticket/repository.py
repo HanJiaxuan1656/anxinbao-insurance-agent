@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 
 from .models import HumanHandoffTicket
@@ -55,6 +55,7 @@ class HumanTicketRepository:
                 HumanHandoffTicket.created_at.desc(),
                 HumanHandoffTicket.id.desc(),
             )
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(result.all())
 
@@ -91,7 +92,7 @@ class HumanTicketRepository:
         statement = statement.order_by(
             HumanHandoffTicket.created_at.desc(),
             HumanHandoffTicket.id.desc(),
-        )
+        ).limit(LEGACY_LIST_LIMIT)
         result = await self.session.scalars(statement)
         return list(result.all())
 

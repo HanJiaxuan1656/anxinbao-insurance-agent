@@ -21,7 +21,7 @@ import { MessageContent } from './components/advisor/MessageList';
 import { PlansDrawer } from './components/advisor/PlansDrawer';
 import { ThreadSidebar } from './components/advisor/ThreadSidebar';
 import { TicketsDrawer } from './components/advisor/TicketsDrawer';
-import { useAdvisorDrawers } from './hooks/useAdvisorDrawers';
+import { useAdvisorDrawers, type AdvisorDrawerType } from './hooks/useAdvisorDrawers';
 import { useAdvisorStream } from './hooks/useAdvisorStream';
 import { useAdvisorThreads } from './hooks/useAdvisorThreads';
 import type { AuthSession } from './types';
@@ -29,6 +29,8 @@ import type { AuthSession } from './types';
 interface AdvisorPageProps {
   initialInput: string;
   onPrefillConsumed: () => void;
+  initialDrawer?: AdvisorDrawerType | null;
+  onConsumeDrawerQuery?: () => void;
   session: AuthSession;
   onBack: () => void;
   onGoProfile: () => void;
@@ -39,6 +41,8 @@ interface AdvisorPageProps {
 export function AdvisorPage({
   initialInput,
   onPrefillConsumed,
+  initialDrawer,
+  onConsumeDrawerQuery,
   session,
   onBack,
   onGoProfile,
@@ -51,7 +55,10 @@ export function AdvisorPage({
     composerRef.current?.focus({ preventScroll: true });
   }, []);
 
-  const drawers = useAdvisorDrawers(accessToken, onSessionExpired);
+  const drawers = useAdvisorDrawers(accessToken, onSessionExpired, {
+    initialDrawer,
+    onConsumeDrawerQuery,
+  });
   const threadState = useAdvisorThreads({ accessToken, onSessionExpired });
 
   const stream = useAdvisorStream({

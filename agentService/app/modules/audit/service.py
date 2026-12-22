@@ -1,11 +1,11 @@
 """工作台审计服务。"""
 
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import AgentAuditLog
+from .models import AgentAuditLog, generate_monotonic_audit_id
 from .repository import AgentAuditRepository
 from .schemas import AgentAuditLogRead, AgentOperator
 
@@ -29,7 +29,7 @@ class AgentAuditService:
         note: str | None = None,
     ) -> AgentAuditLog:
         log = AgentAuditLog(
-            id=uuid4(),
+            id=generate_monotonic_audit_id(),
             entity_type=entity_type,
             entity_id=entity_id,
             action=action,

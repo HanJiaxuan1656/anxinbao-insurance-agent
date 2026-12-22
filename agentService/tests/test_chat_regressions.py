@@ -353,9 +353,13 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         self.model.final_message = AIMessage(content="本次未能生成方案草稿，未保存新方案。")
         events = await self.service.prepare_chat(7, self.request)
         self.assertEqual((await anext(events)).data, "保障期")
-        rest = [e.data async for e in events if e.event == "message"]
-        self.assertNotIn("方案卡片", "".join(rest))
-        self.assertIn("未能生成", "".join(rest))
+        rest = [e async for e in events]
+        self.assertNotIn("方案卡片", "".join(str(e.data) for e in rest if e.event in ("message", "replace")))
+        self.assertEqual(
+            [e.event for e in rest],
+            ["message", "replace", "done"],
+        )
+        self.assertIn("未能生成", next(e.data for e in rest if e.event == "replace"))
 
     async def test_draft_tokens_wait_for_the_validated_message_before_the_card(self):
         async def stream_draft(*args, **kwargs):
@@ -456,6 +460,7 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.model.astream = stream_with_preamble
+        self.model.final_message = AIMessage(id="lc_run--ans", content="POL-2026 是您的有效保单")
         events = await self.service.prepare_chat(7, self.request)
         result = [event async for event in events]
         self.assertEqual([event.event for event in result], ["message", "done"])
@@ -471,6 +476,7 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.model.astream = pure_ascii_stream
+        self.model.final_message = AIMessage(id="lc_run--plain", content="OK")
         events = await self.service.prepare_chat(7, self.request)
         result = [event async for event in events]
         self.assertEqual([event.event for event in result], ["message", "done"])
@@ -513,6 +519,7 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.model.astream = stream_with_zh_preamble
+        self.model.final_message = AIMessage(id="lc_run--zh-ans", content="您可以为该保单报案。")
         events = await self.service.prepare_chat(7, self.request)
         result = [event async for event in events]
         self.assertEqual([event.event for event in result], ["message", "message", "done"])
@@ -545,6 +552,10 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.model.astream = stream_with_mid_tool_call
+        self.model.final_message = AIMessage(
+            id="lc_run--part2",
+            content="可以。当前保费已在您的预算范围内。\n\n以下是匹配的候选产品。",
+        )
         events = await self.service.prepare_chat(7, self.request)
         result = [event async for event in events]
         text = "".join(e.data for e in result if e.event == "message")
@@ -993,22 +1004,8 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         *,
         model_cls: type[_MultiClauseFakeChatModel] = _MultiClauseFakeChatModel,
     ):
-        from app.agents.middleware import load_profile_on_first_turn
-        from app.agents.evidence import enforce_evidence
-        from app.agents.tools import (
-            delete_insurance_plan,
-            query_candidate_products,
-            query_product_clause,
-            save_insurance_plan,
-        )
+        from app.agents import insurance_advisor
 
-        advisor = create_agent(
-            model=model_cls(turns),
-            tools=[query_candidate_products, query_product_clause, save_insurance_plan, delete_insurance_plan],
-            middleware=[load_profile_on_first_turn, enforce_evidence],
-            checkpointer=False,
-            context_schema=InsuranceAgentContext,
-        )
         fake_router = SimpleNamespace(
             route=AsyncMock(return_value=RouteResult(intent="recommendation_plan", reason="推荐方案"))
         )
@@ -1016,7 +1013,7 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         with (
             patch.object(routing, "IntentRouter", return_value=fake_router),
             patch.object(chitchat, "init_chitchat_agent", return_value=lambda state: {}),
-            patch.object(plan_workflow, "init_insurance_advisor", return_value=advisor),
+            patch.object(insurance_advisor, "build_chat_model", return_value=model_cls(turns)),
             patch.object(claim, "init_claim_agent", return_value=lambda state: {}),
             patch.object(handoff, "init_human_handoff_agent", return_value=lambda state: {}),
         ):
@@ -1530,3 +1527,46 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             self.assertEqual(approve_res.status_code, 200)
             self.assertIn(str(saved_plan_id), approve_res.text)
             plan_service.create_or_get_plan_from_draft.assert_awaited_once()
+
+    def test_chat_rejects_overlong_message_and_enforces_rate_limit(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.core.config import settings
+        from app.modules.auth.dependencies import get_current_user_id
+        from app.modules.chat.router import get_chat_service, router as chat_router
+        from app.modules.chat.schemas import MAX_CHAT_MESSAGE_LENGTH
+
+        app = FastAPI()
+        app.include_router(chat_router)
+        app.dependency_overrides[get_current_user_id] = lambda: 7
+
+        fake_service = SimpleNamespace(
+            prepare_chat=AsyncMock(return_value=iter(())),
+            aclose=AsyncMock(),
+        )
+        app.dependency_overrides[get_chat_service] = lambda: fake_service
+        client = TestClient(app)
+
+        overlong = client.post(
+            "/api/v1/chat",
+            json={"thread_id": str(self.thread_id), "message": "x" * (MAX_CHAT_MESSAGE_LENGTH + 1)},
+        )
+        self.assertEqual(overlong.status_code, 422)
+
+        async def empty_events():
+            if False:
+                yield
+
+        fake_service.prepare_chat = AsyncMock(side_effect=lambda *_a, **_kw: empty_events())
+        with patch.object(settings.rate_limit, "chat_per_minute", 2):
+            for _ in range(2):
+                ok_res = client.post(
+                    "/api/v1/chat",
+                    json={"thread_id": str(self.thread_id), "message": "你好"},
+                )
+                self.assertEqual(ok_res.status_code, 200)
+            limited = client.post(
+                "/api/v1/chat",
+                json={"thread_id": str(self.thread_id), "message": "你好"},
+            )
+            self.assertEqual(limited.status_code, 429)

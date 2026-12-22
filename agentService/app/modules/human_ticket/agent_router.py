@@ -11,6 +11,7 @@ from app.infra.database import get_session
 from app.modules.audit.schemas import AgentAuditLogRead, AgentOperator
 from app.modules.audit.service import AgentAuditService
 from app.modules.auth.dependencies import verify_agent_operator
+from app.usecases.factories import build_audit_service, build_human_ticket_service
 
 from .agent_schemas import (
     AgentTicketRead,
@@ -26,13 +27,13 @@ verify_agent_key = verify_agent_operator
 def get_agent_ticket_service(
     session: AsyncSession = Depends(get_session),
 ) -> HumanTicketService:
-    return HumanTicketService(session)
+    return build_human_ticket_service(session)
 
 
 def get_agent_audit_service(
     session: AsyncSession = Depends(get_session),
 ) -> AgentAuditService:
-    return AgentAuditService(session)
+    return build_audit_service(session)
 
 
 @router.get(

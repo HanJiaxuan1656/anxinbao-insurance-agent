@@ -61,6 +61,32 @@ class Stage1ArchitectureTests(unittest.TestCase):
         self.assertEqual(err_body["message"], "请求参数校验失败")
         self.assertIsInstance(err_body["detail"], list)
 
+    def test_routers_and_factories_use_unified_assembly(self):
+        from types import SimpleNamespace
+        from app.usecases import factories
+
+        # 验证统一工厂能在无跨模块初始化环的情况下完成全部服务装配
+        dummy_session = SimpleNamespace()
+        claim_svc = factories.build_claim_service(dummy_session)
+        self.assertIsNotNone(claim_svc.audit_service)
+        self.assertIsNotNone(claim_svc.user_lookup)
+        self.assertIsNotNone(claim_svc.policy_service.legacy_profile_lookup)
+
+        checkout = factories.build_order_checkout_usecase(dummy_session)
+        self.assertIs(checkout.plan_service.pricing_service, checkout.pricing_service)
+        self.assertIs(checkout.policy_service.legacy_profile_lookup, checkout.plan_service)
+
+        # 验证核心业务/工作台路由均委托给 factories，而非散落各自手工组装
+        router_paths = list(APP_MODULES_DIR.rglob("*router.py"))
+        self.assertGreaterEqual(len(router_paths), 10)
+        for router_file in router_paths:
+            source = router_file.read_text(encoding="utf-8")
+            self.assertIn(
+                "app.usecases.factories",
+                source,
+                f"路由 {router_file.relative_to(APP_MODULES_DIR)} 未统一委托 factories 装配服务",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

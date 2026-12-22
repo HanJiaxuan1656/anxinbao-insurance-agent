@@ -38,6 +38,8 @@ class ParentChunkRepository:
         counts = await self.session.scalar(text(
             "SELECT parent_counts FROM rag_ingestion_manifest WHERE product_id=:pid"
         ), {"pid": product_id})
+        if counts is None:
+            return []
         return list(validated_counts(counts))
 
     async def list_by_ids(self, ids: list[str]) -> list[ParentChunk]:

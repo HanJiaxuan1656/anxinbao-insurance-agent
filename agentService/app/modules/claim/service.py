@@ -98,11 +98,12 @@ class ClaimService:
         policy_service: PolicyService | None = None,
         user_lookup: UserSummaryLookup | None = None,
         audit_service: AgentAuditService | None = None,
+        product_service: ProductService | None = None,
     ) -> None:
         self.session = session
         self.repository = ClaimRepository(session)
         self.policy_service = policy_service or PolicyService(session)
-        self.product_service = ProductService(session)
+        self.product_service = product_service or ProductService(session)
         self.user_lookup = user_lookup
         self.audit_service = audit_service or AgentAuditService(session)
 

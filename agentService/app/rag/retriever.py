@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from itertools import zip_longest
 
 from langchain_milvus import Milvus
 from pymilvus import Function, FunctionType
@@ -12,6 +13,7 @@ from app.rag.models import ParentChunk
 from app.rag.repository import ParentChunkRepository
 
 logger = get_logger(__name__)
+_PARENT_EXPR_BATCH_SIZE = 100
 
 
 def create_reranker(query: str) -> Function:
@@ -90,23 +92,52 @@ class ParentChunkRetriever:
             return []
         async with AsyncSessionFactory() as session:
             published = await ParentChunkRepository(session).published_ids(product_id)
+        if not published:
+            return []
         allowed = set(published)
-        # 1.在指定产品内混合检索并重排，得到子块
-        child_chunks = await self.vector_store.asimilarity_search(
-            query=query,
-            k=k,
-            fetch_k=10,
-            expr=f"product_id == {product_id} and parent_id in {json.dumps(published)}",
-            reranker=create_reranker(query),
-        )
+        fetch_k = max(k * 3, 10)
+        reranker = create_reranker(query)
 
-        # 2.提取parent_id，并按照召回顺序去重
+        # 1.在指定产品内按批次混合检索并重排，避免超长 parent_id IN 表达式触碰 Milvus 上限。
+        batches = [
+            published[index : index + _PARENT_EXPR_BATCH_SIZE]
+            for index in range(0, len(published), _PARENT_EXPR_BATCH_SIZE)
+        ]
+        if len(batches) == 1:
+            child_chunks = await self.vector_store.asimilarity_search(
+                query=query,
+                k=k,
+                fetch_k=fetch_k,
+                expr=f"product_id == {product_id} and parent_id in {json.dumps(batches[0])}",
+                reranker=reranker,
+            )
+        else:
+            batch_results = await asyncio.gather(
+                *(
+                    self.vector_store.asimilarity_search(
+                        query=query,
+                        k=k,
+                        fetch_k=fetch_k,
+                        expr=f"product_id == {product_id} and parent_id in {json.dumps(batch)}",
+                        reranker=reranker,
+                    )
+                    for batch in batches
+                )
+            )
+            child_chunks = [
+                item
+                for group in zip_longest(*batch_results)
+                for item in group
+                if item is not None
+            ]
+
+        # 2.提取parent_id，并按照召回顺序去重截断至 k
         parent_ids = list(
             dict.fromkeys(  # 用dict.fromkeys对parent_id滤重
                 child.metadata["parent_id"] for child in child_chunks
                 if child.metadata["parent_id"] in allowed
             )
-        )
+        )[:k]
         if not parent_ids:
             return []
 

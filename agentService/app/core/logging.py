@@ -6,43 +6,61 @@ from typing import Any
 
 import structlog
 
+_SENSITIVE_LOG_KEYS = frozenset(
+    {
+        "password",
+        "password_hash",
+        "authorization",
+        "token",
+        "access_token",
+        "x_agent_key",
+        "x-agent-key",
+        "api_key",
+    }
+)
 
-def configure_logging(level: str = "INFO") -> None:
-    """配置彩色控制台日志。"""
+
+def _redact_sensitive(_logger: Any, _method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
+    for key in list(event_dict):
+        if key.lower() in _SENSITIVE_LOG_KEYS:
+            event_dict[key] = "[REDACTED]"
+    return event_dict
+
+
+def configure_logging(level: str = "INFO", *, json_logs: bool | None = None) -> None:
+    """配置结构化日志：调试模式输出彩色控制台，生产环境自动切换 JSON 行格式。"""
+    from app.core.config import settings
 
     log_level = _log_level(level)
+    use_json = (not settings.app.debug) if json_logs is None else json_logs
 
-    # 配置 Python 标准 logging
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
     root_logger.handlers.clear()
 
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(log_level)
-    console_handler.setFormatter(
-        logging.Formatter("%(message)s")
-    )
-
+    console_handler.setFormatter(logging.Formatter("%(message)s"))
     root_logger.addHandler(console_handler)
 
-    # 配置 structlog
+    renderer: Any = (
+        structlog.processors.JSONRenderer(ensure_ascii=False)
+        if use_json
+        else structlog.dev.ConsoleRenderer(colors=True)
+    )
     processors: list[Any] = [
-        # 合并 request_id、conversation_id 等上下文变量
         structlog.contextvars.merge_contextvars,
-        # 添加 Logger 名称
         structlog.stdlib.add_logger_name,
-        # 添加日志级别
         structlog.stdlib.add_log_level,
-        # 添加时间
-        structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
-        # 允许添加占位符参数
+        structlog.processors.TimeStamper(
+            fmt="iso" if use_json else "%Y-%m-%d %H:%M:%S",
+            utc=use_json,
+        ),
+        _redact_sensitive,
         structlog.stdlib.PositionalArgumentsFormatter(),
-        # 渲染 stack_info=True
         structlog.processors.StackInfoRenderer(),
-        # 渲染异常堆栈
         structlog.processors.format_exc_info,
-        # 彩色控制台渲染
-        structlog.dev.ConsoleRenderer(colors=True),
+        renderer,
     ]
 
     structlog.configure(
@@ -52,13 +70,9 @@ def configure_logging(level: str = "INFO") -> None:
         cache_logger_on_first_use=True,
     )
 
-    # 控制第三方库日志数量
     logging.getLogger("sqlalchemy.engine").setLevel(
-        logging.INFO
-        if log_level == logging.DEBUG
-        else logging.WARNING
+        logging.INFO if log_level == logging.DEBUG else logging.WARNING
     )
-
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -66,6 +80,7 @@ def configure_logging(level: str = "INFO") -> None:
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:
     """获取 structlog 日志器。"""
     return structlog.get_logger(name)
+
 
 def _log_level(level: str) -> int:
     """将字符串日志级别转换为 logging 常量。"""

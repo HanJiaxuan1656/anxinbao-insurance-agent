@@ -54,6 +54,7 @@ async def _supervise(name, initialize):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.infra.database import check_database, close_database
+    from app.infra.thread_coordination import close_coordination_pool
     from app.rag import close_rag, init_rag
 
     async with AsyncExitStack() as resources:
@@ -61,14 +62,17 @@ async def lifespan(app: FastAPI):
         await check_database()
         get_jwt_secret()
         app.state.agent = None
+        app.state.checkpointer = None
         capabilities.retrieval = False
         capabilities.retry_at = 0.0
+        resources.push_async_callback(close_coordination_pool)
         resources.push_async_callback(close_checkpointer)
         resources.push_async_callback(close_rag)
 
         async def start_chat():
             async with AsyncExitStack() as attempt:
                 saver = await init_checkpointer()
+                app.state.checkpointer = saver
                 graph = init_insurance_orchestrator(saver, resources=attempt)
                 resources.push_async_callback(attempt.pop_all().aclose)
                 app.state.agent = graph
@@ -98,6 +102,7 @@ async def lifespan(app: FastAPI):
             capabilities.retrieval = None
             capabilities.retry_at = 0.0
             app.state.agent = None
+            app.state.checkpointer = None
 
 
 #初始化fastapi

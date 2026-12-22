@@ -2,13 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   deleteInsurancePlan,
-  listHumanTickets,
-  listInsurancePlans,
+  listHumanTicketsPage,
+  listInsurancePlansPage,
 } from '../api';
 import { isAbortError, isUnauthorized } from '../components/advisor/advisorFormatters';
 import type { HumanTicket, InsurancePlan } from '../types';
 
-export function useAdvisorDrawers(accessToken: string, onSessionExpired: () => void) {
+export type AdvisorDrawerType = 'plans' | 'tickets';
+
+export function useAdvisorDrawers(
+  accessToken: string,
+  onSessionExpired: () => void,
+  options?: {
+    initialDrawer?: AdvisorDrawerType | null;
+    onConsumeDrawerQuery?: () => void;
+  },
+) {
+  const initialDrawerProp = options?.initialDrawer;
+  const onConsumeDrawerQuery = options?.onConsumeDrawerQuery;
+  const consumedQueryRef = useRef<string | null>(null);
   const [ticketsDrawerOpen, setTicketsDrawerOpen] = useState(false);
   const [tickets, setTickets] = useState<HumanTicket[]>([]);
   const [loadingTickets, setLoadingTickets] = useState(false);
@@ -37,9 +49,13 @@ export function useAdvisorDrawers(accessToken: string, onSessionExpired: () => v
     setLoadingPlans(true);
     setPlansError(null);
     try {
-      const loaded = await listInsurancePlans(accessToken, controller.signal);
+      const result = await listInsurancePlansPage(
+        accessToken,
+        { page: 1, page_size: 50 },
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
-        setPlans(loaded);
+        setPlans(result.items);
         return true;
       }
       return false;
@@ -95,9 +111,13 @@ export function useAdvisorDrawers(accessToken: string, onSessionExpired: () => v
     setLoadingTickets(true);
     setTicketsError(null);
     try {
-      const loaded = await listHumanTickets(accessToken, controller.signal);
+      const result = await listHumanTicketsPage(
+        accessToken,
+        { page: 1, page_size: 50 },
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
-        setTickets(loaded);
+        setTickets(result.items);
       }
     } catch (reason) {
       if (isAbortError(reason) || controller.signal.aborted) return;
@@ -122,23 +142,32 @@ export function useAdvisorDrawers(accessToken: string, onSessionExpired: () => v
   }, [loadHumanTickets]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('drawer') !== 'plans') return;
+    const target =
+      initialDrawerProp !== undefined
+        ? initialDrawerProp
+        : (() => {
+            const raw = new URLSearchParams(window.location.search).get('drawer');
+            return raw === 'plans' || raw === 'tickets' ? raw : null;
+          })();
+    if (target !== 'plans' && target !== 'tickets') {
+      consumedQueryRef.current = null;
+      return;
+    }
+    if (consumedQueryRef.current === target) return;
+    consumedQueryRef.current = target;
 
-    setPlansDrawerOpen(true);
-    void loadInsurancePlans().then((completed) => {
-      if (!completed) return;
-      const nextParams = new URLSearchParams(window.location.search);
-      if (nextParams.get('drawer') !== 'plans') return;
-      nextParams.delete('drawer');
-      const query = nextParams.toString();
-      window.history.replaceState(
-        {},
-        '',
-        query ? `${window.location.pathname}?${query}` : window.location.pathname,
-      );
-    });
-  }, [loadInsurancePlans]);
+    if (target === 'plans') {
+      setPlansDrawerOpen(true);
+      void loadInsurancePlans().then((completed) => {
+        if (completed) onConsumeDrawerQuery?.();
+      });
+    } else {
+      setTicketsDrawerOpen(true);
+      void loadHumanTickets().then(() => {
+        onConsumeDrawerQuery?.();
+      });
+    }
+  }, [initialDrawerProp, loadHumanTickets, loadInsurancePlans, onConsumeDrawerQuery]);
 
   return {
     ticketsDrawerOpen,

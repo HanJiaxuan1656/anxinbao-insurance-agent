@@ -54,7 +54,7 @@ async def close_checkpointer() -> None:
 async def delete_thread_atomically(
     thread_id: UUID,
     user_id: int,
-    checkpointer: AsyncPostgresSaver,
+    checkpointer: AsyncPostgresSaver | None = None,
 ) -> bool:
     """在同一连接和事务中删除会话及历史，任何一步失败都会一起回滚。
 
@@ -71,8 +71,11 @@ async def delete_thread_atomically(
             if await cursor.fetchone() is None:
                 return False
 
-            transactional_saver = AsyncPostgresSaver(
-                connection, serde=checkpointer.serde
+            serde = getattr(checkpointer, "serde", None)
+            transactional_saver = (
+                AsyncPostgresSaver(connection, serde=serde)
+                if serde is not None
+                else AsyncPostgresSaver(connection)
             )
             await transactional_saver.adelete_thread(str(thread_id))
             await connection.execute(

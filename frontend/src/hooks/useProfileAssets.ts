@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { incidentPayload } from '../advisorState';
 import {
   ApiError,
   cancelOrder,
-  createClaim,
   DEFAULT_PAGE_SIZE,
   deleteInsurancePlan,
   getProfileSummary,
@@ -12,13 +10,11 @@ import {
   listHumanTicketsPage,
   listInsurancePlansPage,
   listOrdersPage,
-  getPolicy,
   listPoliciesPage,
   payOrder,
 } from '../api';
 import { DEFAULT_PAGE, loadValidPage } from '../paginationState';
-import { parseProfileTab, validateClaimDraft, type ProfileTab } from '../profileState';
-import { makeClientRequestId } from '../requestId';
+import { parseProfileTab, type ProfileTab } from '../profileState';
 import type {
   ClaimRecord,
   HumanTicket,
@@ -29,6 +25,7 @@ import type {
   PolicyRecord,
   ProfileAssetsSummary,
 } from '../types';
+import { useProfileClaimModal } from './useProfileClaimModal';
 
 const EMPTY_SUMMARY: ProfileAssetsSummary = {
   policies_total: 0,
@@ -40,9 +37,19 @@ const EMPTY_SUMMARY: ProfileAssetsSummary = {
   open_tickets_count: 0,
 };
 
-export function useProfileAssets(accessToken: string, onSessionExpired: () => void) {
-  const [activeTab, setActiveTab] = useState<ProfileTab>(() =>
-    parseProfileTab(window.location.search),
+export function useProfileAssets(
+  accessToken: string,
+  onSessionExpired: () => void,
+  options?: {
+    initialTab?: ProfileTab;
+    onTabUrlChange?: (tab: ProfileTab) => void;
+  },
+) {
+  const initialTabProp = options?.initialTab;
+  const onTabUrlChange = options?.onTabUrlChange;
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>(
+    () => initialTabProp ?? parseProfileTab(window.location.search),
   );
   const [summary, setSummary] = useState<ProfileAssetsSummary>(EMPTY_SUMMARY);
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
@@ -50,7 +57,6 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
   const [plans, setPlans] = useState<InsurancePlan[]>([]);
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [tickets, setTickets] = useState<HumanTicket[]>([]);
-  const [policyOptionsSource, setPolicyOptionsSource] = useState<PolicyRecord[]>([]);
   const [page, setPage] = useState<Record<ProfileTab, number>>({
     policies: DEFAULT_PAGE,
     orders: DEFAULT_PAGE,
@@ -74,36 +80,11 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [selectedPolicy, setSelectedPolicy] = useState<PolicyRecord | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
-  const [claimModalOpen, setClaimModalOpen] = useState(false);
-  const [claimPolicyId, setClaimPolicyId] = useState('');
-  const [claimAmount, setClaimAmount] = useState('');
-  const [claimDescription, setClaimDescription] = useState('');
-  const [incidentTime, setIncidentTime] = useState('');
-  const [claimFormError, setClaimFormError] = useState<string | null>(null);
-  const claimRequestId = useRef('');
-  const [submittingClaim, setSubmittingClaim] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const loadedTabsRef = useRef<Set<ProfileTab>>(new Set());
-  const optionsAbort = useRef<AbortController | null>(null);
-  const [optionsPage, setOptionsPage] = useState(1);
-  const [optionsLoading, setOptionsLoading] = useState(false);
-  const [optionsError, setOptionsError] = useState(false);
-  const [moreOptions, setMoreOptions] = useState(false);
   const activeTabRef = useRef<ProfileTab>(activeTab);
   activeTabRef.current = activeTab;
-
-  const activePolicies = useMemo(
-    () => policyOptionsSource.filter((policy) => policy.status.toLowerCase() === 'active'),
-    [policyOptionsSource],
-  );
-  const claimPolicies = useMemo(
-    () => [
-      ...activePolicies,
-      ...policyOptionsSource.filter((policy) => policy.status === 'expired' && policy.expires_at),
-    ],
-    [activePolicies, policyOptionsSource],
-  );
 
   const handleLoadError = useCallback(
     (reason: unknown, controller: AbortController) => {
@@ -203,36 +184,19 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     [handleLoadError, loadTab, refreshSummary],
   );
 
-  const loadOptions = useCallback(async (pageNumber: number, preferred?: string) => {
-    optionsAbort.current?.abort();
-    const controller = new AbortController();
-    optionsAbort.current = controller;
-    setOptionsLoading(true);
-    setOptionsError(false);
-    setOptionsPage(pageNumber);
-    try {
-      const result = await listPoliciesPage(accessToken, { page: pageNumber, page_size: 20 }, controller.signal);
-      const items = [...result.items];
-      if (preferred && !items.some((item) => item.id === preferred)) {
-        items.unshift(await getPolicy(accessToken, preferred, controller.signal));
-      }
-      if (controller.signal.aborted) return;
-      setMoreOptions(result.total > pageNumber * result.page_size);
-      setPolicyOptionsSource((previous) => {
-        const combined = pageNumber === 1 ? items : [...previous, ...items];
-        return [...new Map(combined.map((p) => [p.id, p])).values()];
-      });
-      const eligible = items.find((p) => p.status === 'active') ??
-        items.find((p) => p.status === 'expired' && p.expires_at);
-      setClaimPolicyId((current) => current || eligible?.id || '');
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      if (reason instanceof ApiError && reason.status === 401) onSessionExpired();
-      else setOptionsError(true);
-    } finally {
-      if (!controller.signal.aborted) setOptionsLoading(false);
-    }
-  }, [accessToken, onSessionExpired]);
+  const handleClaimCreated = useCallback(async () => {
+    loadedTabsRef.current.delete('claims');
+    setActiveTab('claims');
+    onTabUrlChange?.('claims');
+    await loadSummaryAndTab('claims', DEFAULT_PAGE);
+  }, [loadSummaryAndTab, onTabUrlChange]);
+
+  const claimModal = useProfileClaimModal({
+    accessToken,
+    onSessionExpired,
+    onClaimCreated: handleClaimCreated,
+  });
+  const { abortClaimOptions } = claimModal;
 
   useEffect(() => {
     loadedTabsRef.current.clear();
@@ -240,11 +204,21 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
-      optionsAbort.current?.abort();
+      abortClaimOptions();
     };
-  }, [loadSummaryAndTab]);
+  }, [abortClaimOptions, loadSummaryAndTab]);
 
   useEffect(() => {
+    if (initialTabProp && initialTabProp !== activeTabRef.current) {
+      setActiveTab(initialTabProp);
+      if (!loadedTabsRef.current.has(initialTabProp)) {
+        void loadSummaryAndTab(initialTabProp, page[initialTabProp]);
+      }
+    }
+  }, [initialTabProp, loadSummaryAndTab, page]);
+
+  useEffect(() => {
+    if (onTabUrlChange) return;
     const syncTabFromUrl = () => {
       const next = parseProfileTab(window.location.search);
       setActiveTab(next);
@@ -254,7 +228,7 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     };
     window.addEventListener('popstate', syncTabFromUrl);
     return () => window.removeEventListener('popstate', syncTabFromUrl);
-  }, [loadSummaryAndTab, page]);
+  }, [loadSummaryAndTab, onTabUrlChange, page]);
 
   const changePage = useCallback(
     (tab: ProfileTab, nextPage: number) => {
@@ -278,14 +252,12 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
   const switchTab = useCallback(
     (nextTab: ProfileTab) => {
       setActiveTab(nextTab);
-      const params = new URLSearchParams(window.location.search);
-      params.set('tab', nextTab);
-      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+      onTabUrlChange?.(nextTab);
       if (!loadedTabsRef.current.has(nextTab)) {
         changePage(nextTab, page[nextTab]);
       }
     },
-    [changePage, page],
+    [changePage, onTabUrlChange, page],
   );
 
   const refreshAll = useCallback(async () => {
@@ -333,9 +305,7 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
         loadedTabsRef.current.delete('orders');
         loadedTabsRef.current.delete('plans');
         setActiveTab('policies');
-        const params = new URLSearchParams(window.location.search);
-        params.set('tab', 'policies');
-        window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+        onTabUrlChange?.('policies');
         await loadSummaryAndTab('policies', DEFAULT_PAGE);
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 401) {
@@ -347,7 +317,7 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
         setPayingOrderId((current) => (current === orderId ? null : current));
       }
     },
-    [accessToken, cancellingOrderId, loadSummaryAndTab, onSessionExpired, payingOrderId, selectedOrder],
+    [accessToken, cancellingOrderId, loadSummaryAndTab, onSessionExpired, onTabUrlChange, payingOrderId, selectedOrder],
   );
 
   const handleCancelPendingOrder = useCallback(
@@ -384,76 +354,6 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     [accessToken, activeTab, cancellingOrderId, changePage, onSessionExpired, page.plans, payingOrderId, selectedOrder],
   );
 
-  const openClaimModal = useCallback(
-    async (preferredPolicyId?: string) => {
-      claimRequestId.current = makeClientRequestId();
-      setClaimAmount('');
-      setClaimDescription('');
-      setIncidentTime('');
-      setClaimFormError(null);
-      setClaimPolicyId(preferredPolicyId ?? '');
-      setPolicyOptionsSource([]);
-      setMoreOptions(false);
-      setClaimModalOpen(true);
-      await loadOptions(1, preferredPolicyId);
-    },
-    [loadOptions],
-  );
-
-  const handleSubmitClaim = useCallback(async () => {
-    if (submittingClaim || !claimPolicies.some((p) => p.id === claimPolicyId)) return;
-    if (!incidentTime && claimPolicies.find((policy) => policy.id === claimPolicyId)?.status === 'expired') {
-      setClaimFormError('补报已到期保单时，请填写保障期内的出险时间');
-      return;
-    }
-    const validated = validateClaimDraft({
-      policyId: claimPolicyId,
-      amount: claimAmount,
-      description: claimDescription,
-    });
-    if (validated.error) {
-      setClaimFormError(validated.error);
-      return;
-    }
-
-    setSubmittingClaim(true);
-    setClaimFormError(null);
-    try {
-      await createClaim(accessToken, {
-        client_request_id: claimRequestId.current,
-        policy_id: claimPolicyId,
-        incident_at: incidentPayload(incidentTime),
-        amount: validated.amount,
-        description: validated.description,
-      });
-      loadedTabsRef.current.delete('claims');
-      setClaimModalOpen(false);
-      setActiveTab('claims');
-      const params = new URLSearchParams(window.location.search);
-      params.set('tab', 'claims');
-      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
-      await loadSummaryAndTab('claims', DEFAULT_PAGE);
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) {
-        onSessionExpired();
-        return;
-      }
-      setClaimFormError(reason instanceof Error ? reason.message : '提交理赔申请失败');
-    } finally {
-      setSubmittingClaim(false);
-    }
-  }, [
-    accessToken,
-    claimAmount,
-    claimDescription,
-    claimPolicies,
-    claimPolicyId,
-    incidentTime,
-    loadSummaryAndTab,
-    onSessionExpired,
-    submittingClaim,
-  ]);
-
   return {
     activeTab,
     summary,
@@ -462,14 +362,6 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     plans,
     claims,
     tickets,
-    claimPolicies,
-    policyPicker: {
-      loading: optionsLoading,
-      failed: optionsError,
-      more: moreOptions,
-      load: () => loadOptions(optionsError ? optionsPage : optionsPage + 1,
-        optionsError && optionsPage === 1 ? claimPolicyId || undefined : undefined),
-    },
     page,
     totals,
     loading,
@@ -483,26 +375,12 @@ export function useProfileAssets(accessToken: string, onSessionExpired: () => vo
     setSelectedPolicy,
     selectedOrder,
     setSelectedOrder,
-    claimModalOpen,
-    setClaimModalOpen,
-    claimPolicyId,
-    setClaimPolicyId,
-    claimAmount,
-    setClaimAmount,
-    claimDescription,
-    setClaimDescription,
-    incidentTime,
-    setIncidentTime,
-    claimFormError,
-    setClaimFormError,
-    submittingClaim,
+    ...claimModal,
     switchTab,
     changePage,
     refreshAll,
     handleDeletePlan,
     handlePayPendingOrder,
     handleCancelPendingOrder,
-    openClaimModal,
-    handleSubmitClaim,
   };
 }

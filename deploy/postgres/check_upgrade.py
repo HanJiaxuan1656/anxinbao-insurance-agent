@@ -38,6 +38,8 @@ def snapshot(db):
     SELECT count(*) FROM orders;
     SELECT indexname FROM pg_indexes WHERE indexname IN
         ('uk_orders_active_quote_v2','idx_orders_quote_id','idx_orders_plan_item_status') ORDER BY 1;
+    SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+        AND table_name = 'users' AND column_name = 'token_version';
     SELECT conname FROM pg_constraint WHERE conname IN
         ('fk_chat_threads_user_id','fk_parent_chunks_product_id') ORDER BY 1;
     """)
@@ -52,7 +54,7 @@ def main():
         sql(db, path.read_bytes())
     migrate(db, "stamp", "head")
     expected = snapshot(db)
-    assert expected.startswith(b"48") and len(expected.splitlines()) == 9, expected
+    assert expected.startswith(b"48") and len(expected.splitlines()) == 10, expected
     v25, v26 = [next((SQL / "migrations").glob(f"V{v}__*.sql")).read_bytes() for v in (25, 26)]
     for method in ("sql", "alembic"):
         target = "upgrade_" + uuid4().hex
@@ -70,6 +72,7 @@ def main():
                 sql(target, v25)
                 sql(target, v26)
                 sql(target, next((SQL / "migrations").glob("V27__*.sql")).read_bytes())
+                sql(target, next((SQL / "migrations").glob("V28__*.sql")).read_bytes())
             else:
                 migrate(target, "stamp", "0001_v25_baseline")
                 migrate(target, "upgrade", "head")

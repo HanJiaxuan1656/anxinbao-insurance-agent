@@ -488,16 +488,16 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.calls = 0
 
-            def bind_tools(self, tools):
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
+            async def ainvoke(self, messages, **kwargs):
                 self.calls += 1
-                yield AIMessageChunk(content="不应继续调用")
+                return AIMessage(content="不应继续调用")
 
         fake_model = FakeModel()
         with patch.object(claim_agent, "build_chat_model", return_value=fake_model):
-            agent = claim_agent.ClaimAgent()
+            graph = claim_agent.init_claim_agent()
 
         repeated_tools = []
         for idx in range(claim_agent.MAX_CLAIM_TOOL_ROUNDS):
@@ -511,39 +511,46 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
                 ToolMessage(content="[]", tool_call_id=f"tc-{idx}", name="list_my_policies")
             )
 
-        result = await agent.handle_claim(
-            {"messages": [HumanMessage(content="理赔"), *repeated_tools]}
+        result = await graph.ainvoke(
+            {"messages": [HumanMessage(content="理赔"), *repeated_tools]},
+            context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
         self.assertEqual(fake_model.calls, 0)
-        self.assertFalse(result["messages"][0].tool_calls)
-        self.assertIn("理赔记录", result["messages"][0].text)
+        self.assertFalse(result["messages"][-1].tool_calls)
+        self.assertIn("理赔记录", result["messages"][-1].text)
 
     async def test_subgraph_executes_save_claim_draft_and_exits(self):
         policy_id = uuid4()
 
         class FakeModel:
-            def bind_tools(self, tools):
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
-                yield AIMessageChunk(
+            async def ainvoke(self, messages, **kwargs):
+                self.calls += 1
+                return AIMessage(
                     content="",
-                    tool_call_chunks=[
+                    tool_calls=[
                         {
                             "name": "save_claim_draft",
-                            "args": (
-                                '{"claim": {"policy_id": "'
-                                + str(policy_id)
-                                + '", "amount": 900, "description": "门急诊意外受伤治疗"}}'
-                            ),
+                            "args": {
+                                "claim": {
+                                    "policy_id": str(policy_id),
+                                    "amount": 900,
+                                    "description": "门急诊意外受伤治疗",
+                                }
+                            },
                             "id": "tc-claim-1",
-                            "index": 0,
                         }
                     ],
                 )
 
-        with patch.object(claim_agent, "build_chat_model", return_value=FakeModel()):
-            subgraph = claim_agent.ClaimAgent().build()
+        fake_model = FakeModel()
+        with patch.object(claim_agent, "build_chat_model", return_value=fake_model):
+            subgraph = claim_agent.init_claim_agent()
             parent = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
             parent.add_node("claim", subgraph)
             parent.add_edge(START, "claim")
@@ -555,34 +562,48 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
             {"configurable": {"thread_id": str(uuid4())}},
             context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
+        self.assertEqual(fake_model.calls, 1)
         self.assertEqual(output["pending_draft"]["kind"], "claim")
         self.assertEqual(output["pending_draft"]["payload"]["policy_id"], str(policy_id))
         self.assertEqual(output["pending_draft"]["payload"]["description"], "门急诊意外受伤治疗")
 
     async def test_handle_claim_strips_english_preamble_from_tool_call_message(self):
         class PreambleModel:
-            def bind_tools(self, tools):
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
-                yield AIMessageChunk(content="I'll check your policies now")
-                yield AIMessageChunk(
-                    content="",
-                    tool_call_chunks=[
-                        {
-                            "name": "list_my_policies",
-                            "args": "{}",
-                            "id": "tc-policies",
-                            "index": 0,
-                        }
-                    ],
-                )
+            async def ainvoke(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return AIMessage(
+                        content="I'll check your policies now",
+                        tool_calls=[
+                            {
+                                "name": "list_my_policies",
+                                "args": {},
+                                "id": "tc-policies",
+                            }
+                        ],
+                    )
+                return AIMessage(content="未查询到您的保单。")
 
-        with patch.object(claim_agent, "build_chat_model", return_value=PreambleModel()):
-            agent = claim_agent.ClaimAgent()
-
-        result = await agent.handle_claim({"messages": [HumanMessage(content="查我的保单")]})
-        msg = result["messages"][0]
+        fake_policy_svc = SimpleNamespace(
+            list_policies_paged=AsyncMock(return_value=SimpleNamespace(items=[], total_pages=1))
+        )
+        with (
+            patch.object(claim_agent, "build_chat_model", return_value=PreambleModel()),
+            patch("app.agents.tools.AsyncSessionFactory"),
+            patch("app.agents.tools.build_policy_service", return_value=fake_policy_svc),
+        ):
+            graph = claim_agent.init_claim_agent()
+            result = await graph.ainvoke(
+                {"messages": [HumanMessage(content="查我的保单")]},
+                context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
+            )
+        msg = next(m for m in result["messages"] if isinstance(m, AIMessage) and m.tool_calls)
         self.assertTrue(msg.tool_calls)
         self.assertEqual(msg.content, "")
 
@@ -1023,6 +1044,46 @@ class AgentClaimApiTests(unittest.TestCase):
                 self.assertEqual(logs.status_code, 200)
                 self.assertEqual(logs.json()[0]["operator_id"], 102)
                 self.assertEqual(logs.json()[0]["operator_name"], "核赔员小李")
+
+    def test_audit_logs_keep_deterministic_reverse_order_when_created_at_collides(self):
+        from datetime import datetime, timezone
+
+        claim = self.create_sample_claim(self.owner, self.owner_policy_id, amount=None)
+        fixed_ts = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
+        app = self.make_app()
+        with TestClient(app) as client:
+            headers = self.headers(self.key)
+            # 冻结 AgentAuditLog.created_at 为同一秒时间戳，验证 UUIDv7 + id.desc() 稳定排序
+            with patch(
+                "app.modules.audit.models.datetime",
+                SimpleNamespace(now=lambda tz=None: fixed_ts),
+            ):
+                steps = [
+                    {"status": "rejected", "review_note": "材料不全"},
+                    {"status": "reviewing", "review_note": "重审中"},
+                    {"status": "approved", "amount": 500, "review_note": "核定赔付"},
+                    {"status": "paid", "review_note": "已打款"},
+                ]
+                for step in steps:
+                    res = client.patch(
+                        f"/api/v1/agent/claims/{claim.id}",
+                        headers=headers,
+                        json={"expected_updated_at": self.current_version(claim), **step},
+                    )
+                    self.assertEqual(res.status_code, 200, res.text)
+
+            logs = client.get(f"/api/v1/agent/claims/{claim.id}/audit-logs", headers=headers)
+            self.assertEqual(logs.status_code, 200)
+            items = logs.json()
+            self.assertEqual(
+                [item["after_state"]["status"] for item in items],
+                ["paid", "approved", "reviewing", "rejected"],
+            )
+            self.assertEqual(len({item["created_at"] for item in items}), 1)
+            self.assertEqual(
+                items,
+                sorted(items, key=lambda item: item["id"], reverse=True),
+            )
 
 
 if __name__ == "__main__":

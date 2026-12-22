@@ -278,3 +278,52 @@ class ThreadHttpValidationTests(unittest.TestCase):
         self.assertEqual(len(payload["items"]), 1)
         self.assertEqual(payload["items"][0]["id"], str(self.thread_id))
         self.assertEqual(payload["items"][0]["title"], "分页会话")
+
+    def test_chat_thread_get_service_works_when_ai_paused_or_missing(self):
+        from app.core.capabilities import capabilities
+
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(agent=None, checkpointer=None)))
+        with patch.object(capabilities, "retry_at", 10**12):
+            svc_offline = get_service(req, self.service)
+            self.assertIsNone(svc_offline.agent)
+            self.assertIsNone(svc_offline.checkpointer)
+
+        saver = SimpleNamespace()
+        req_paused = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(agent=SimpleNamespace(checkpointer=saver), checkpointer=saver))
+        )
+        with patch.object(capabilities, "retry_at", 10**12):
+            svc_paused = get_service(req_paused, self.service)
+            self.assertIs(svc_paused.checkpointer, saver)
+
+
+class ThreadOfflineResilienceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delete_and_get_history_succeed_without_agent_when_checkpointer_is_none(self):
+        thread_id = uuid4()
+        session = SimpleNamespace()
+        svc = ChatThreadService(session, agent=None, checkpointer=None)
+        fake_thread = SimpleNamespace(id=thread_id)
+        svc.repository = SimpleNamespace(
+            find_owned=AsyncMock(return_value=fake_thread),
+            delete=AsyncMock(),
+        )
+
+        class _Tx:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        @asynccontextmanager
+        async def op(_tid):
+            yield
+
+        session.commit = AsyncMock()
+        session.rollback = AsyncMock()
+        with patch("app.modules.chat_thread.service.thread_operation", op):
+            history = await svc.get_history(thread_id, 7)
+            self.assertEqual(history.messages, [])
+            self.assertIsNone(history.interrupt)
+            await svc.delete(thread_id, 7)
+        svc.repository.delete.assert_awaited_once_with(fake_thread)

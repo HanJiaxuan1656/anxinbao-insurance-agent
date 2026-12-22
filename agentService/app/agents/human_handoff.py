@@ -1,9 +1,10 @@
-"""转人工受理子图：基于 BaseToolAgent 收集联系信息并提交待确认工单草稿。"""
+"""转人工受理子图：基于统一 create_agent 中间件栈收集联系信息并提交待确认工单草稿。"""
 
 from contextlib import AsyncExitStack
-from typing import Any
 
-from app.agents.base_tool_agent import BaseToolAgent, ToolAgentState
+from langchain.agents import create_agent
+
+from app.agents.middleware import WorkflowAgentState, build_workflow_agent
 from app.agents.tools import find_personal_profile, save_handoff_draft
 from app.core.config import settings
 from app.core.llm import build_chat_model
@@ -43,31 +44,6 @@ SYSTEM_PROMPT = f"""
 5. 当姓名、有效联系电话和问题描述均已明确时，直接调用 save_handoff_draft 提交工单草稿，不要在调用工具前输出过渡性回复文字；若系统因格式或校验原因返回错误，根据错误提示温和告知用户修正，不得泄露内部字段名或堆栈信息。
 """.strip()
 
-HumanHandoffState = ToolAgentState
-
-
-class HumanHandoffAgent(BaseToolAgent):
-    """转人工受理子图：收集必填联系信息并提交待确认工单草稿。"""
-
-    def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
-        super().__init__(
-            model=build_chat_model(settings.llm.handoff_provider),
-            tools=_HANDOFF_TOOLS,
-            system_prompt=SYSTEM_PROMPT,
-            retry_kind="handoff",
-            draft_kind="handoff",
-            node_name="collect_handoff",
-            fallback_reply="请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。",
-            tool_limit_reply="请直接回复您的姓名、有效联系电话（6至20位数字）以及遇到的问题，我将为您整理提交人工服务工单。",
-            max_tool_rounds=MAX_HANDOFF_TOOL_ROUNDS,
-            strip_refs=False,
-            log_label="转人工受理节点",
-            resources=resources,
-        )
-
-    async def collect_handoff(self, state: HumanHandoffState | dict[str, Any]) -> dict[str, Any]:
-        return await self.run_step(state)
-
 
 def init_human_handoff_agent(
     *,
@@ -75,4 +51,20 @@ def init_human_handoff_agent(
     checkpointer: bool | object = False,
 ):
     """初始化转人工受理子图。"""
-    return HumanHandoffAgent(resources=resources).build(checkpointer=checkpointer)
+    return build_workflow_agent(
+        model=build_chat_model(settings.llm.handoff_provider),
+        tools=_HANDOFF_TOOLS,
+        system_prompt=SYSTEM_PROMPT,
+        max_tool_rounds=MAX_HANDOFF_TOOL_ROUNDS,
+        tool_limit_reply="请直接回复您的姓名、有效联系电话（6至20位数字）以及遇到的问题，我将为您整理提交人工服务工单。",
+        fallback_reply="请提供您的姓名、联系电话以及遇到的问题，我将为您提交人工服务工单。",
+        draft_kinds=("handoff",),
+        stop_on_draft_kinds=("handoff",),
+        retry_kinds=("handoff",),
+        strip_refs=False,
+        log_label="转人工受理节点",
+        name_prefix="Handoff",
+        resources=resources,
+        checkpointer=checkpointer,
+        agent_factory=create_agent,
+    )

@@ -30,6 +30,12 @@ class User(Base, CreateAtMixin, UpdateAtMixin):
         server_default="active",
         nullable=False,
     )
+    token_version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
 
     def __repr__(self) -> str:
         """避免将密码哈希输出到应用日志。"""

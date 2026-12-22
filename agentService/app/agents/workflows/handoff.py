@@ -28,6 +28,9 @@ from app.modules.human_ticket import (
     merge_handoff_payload,
 )
 from app.modules.human_ticket.service import HumanTicketConflictError
+from app.usecases.factories import build_human_ticket_service
+
+_DEFAULT_HUMAN_TICKET_SERVICE = HumanTicketService
 
 MAX_HANDOFF_RETRIES = 2
 
@@ -176,7 +179,12 @@ async def confirm_handoff_node(
 
     try:
         async with AsyncSessionFactory() as session:
-            ticket = await HumanTicketService(session).create_or_get_ticket(
+            ticket_service = (
+                build_human_ticket_service(session)
+                if HumanTicketService is _DEFAULT_HUMAN_TICKET_SERVICE
+                else HumanTicketService(session)
+            )
+            ticket = await ticket_service.create_or_get_ticket(
                 user_id=user_id,
                 thread_id=resolved_thread_id,
                 draft_id=draft_uuid,

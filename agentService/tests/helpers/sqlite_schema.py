@@ -23,6 +23,7 @@ _TABLE_DDL: dict[str, tuple[str, ...]] = {
             display_name VARCHAR(100),
             role VARCHAR(30) NOT NULL DEFAULT 'user',
             status VARCHAR(30) NOT NULL DEFAULT 'active',
+            token_version INTEGER NOT NULL DEFAULT 1,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
         )
@@ -315,6 +316,7 @@ _TABLE_DDL: dict[str, tuple[str, ...]] = {
             claim_type VARCHAR(50) NOT NULL,
             requested_amount NUMERIC(14,2),
             approved_amount NUMERIC(14,2),
+            legacy_amount NUMERIC(14,2),
             description TEXT,
             status VARCHAR(30) NOT NULL,
             review_note TEXT,
@@ -328,6 +330,30 @@ _TABLE_DDL: dict[str, tuple[str, ...]] = {
         CREATE UNIQUE INDEX uk_claims_thread_draft
         ON claims(thread_id, draft_id)
         WHERE thread_id IS NOT NULL AND draft_id IS NOT NULL
+        """,
+    ),
+    "parent_chunks": (
+        """
+        CREATE TABLE parent_chunks (
+            id CHAR(32) PRIMARY KEY,
+            product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            clause_name VARCHAR(300) NOT NULL,
+            section_path JSON NOT NULL DEFAULT '[]',
+            content TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+    ),
+    "rag_ingestion_manifest": (
+        """
+        CREATE TABLE rag_ingestion_manifest (
+            product_id BIGINT PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+            content_hash TEXT NOT NULL,
+            input_hash TEXT,
+            parent_counts JSON NOT NULL DEFAULT '{}',
+            previous_manifest JSON,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
         """,
     ),
     "human_handoff_tickets": (

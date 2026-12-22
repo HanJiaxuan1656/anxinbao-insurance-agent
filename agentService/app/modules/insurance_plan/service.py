@@ -83,11 +83,13 @@ class InsurancePlanService:
         session: AsyncSession,
         *,
         pending_order_lookup: PendingPlanOrderLookup | None = None,
+        product_service: ProductService | None = None,
+        pricing_service: PricingService | None = None,
     ):
         self.session = session
         self.repository = InsurancePlanRepository(session)
-        self.product_service = ProductService(session)
-        self.pricing_service = PricingService(session)
+        self.product_service = product_service or ProductService(session)
+        self.pricing_service = pricing_service or PricingService(session)
         self.pending_order_lookup = pending_order_lookup
 
     async def validate_plan_products(

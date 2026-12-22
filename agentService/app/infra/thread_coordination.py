@@ -1,14 +1,16 @@
-"""跨 worker 的会话运行互斥，不占用业务或 Checkpointer 连接池，并限制并发裸连接上限。"""
+"""跨 worker 的会话运行互斥，复用受控连接池并在释放前显式解锁。"""
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from hashlib import blake2b
+from typing import Any
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
 import anyio
 from psycopg import AsyncConnection, Error as PsycopgError
+from psycopg_pool import AsyncConnectionPool
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
@@ -16,9 +18,27 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+_DEFAULT_ASYNC_CONNECT = AsyncConnection.connect
+_coordination_pool: AsyncConnectionPool | None = None
+_pool_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    WeakKeyDictionary()
+)
 _lock_semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     WeakKeyDictionary()
 )
+
+
+def _get_pool_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _pool_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _pool_locks[loop] = lock
+    return lock
+
+
+def _coordination_limit() -> int:
+    return max(16, (settings.db.pool_size + settings.db.max_overflow) * 2)
 
 
 def _get_lock_semaphore() -> asyncio.Semaphore:
@@ -26,10 +46,38 @@ def _get_lock_semaphore() -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     sem = _lock_semaphores.get(loop)
     if sem is None:
-        limit = max(16, (settings.db.pool_size + settings.db.max_overflow) * 2)
-        sem = asyncio.Semaphore(limit)
+        sem = asyncio.Semaphore(_coordination_limit())
         _lock_semaphores[loop] = sem
     return sem
+
+
+async def _ensure_coordination_pool() -> AsyncConnectionPool:
+    global _coordination_pool
+    if _coordination_pool is not None and not _coordination_pool.closed:
+        return _coordination_pool
+    async with _get_pool_lock():
+        if _coordination_pool is not None and not _coordination_pool.closed:
+            return _coordination_pool
+        pool = AsyncConnectionPool(
+            conninfo=settings.db.checkpoint_url,
+            min_size=0,
+            max_size=_coordination_limit(),
+            kwargs={"autocommit": True, "prepare_threshold": None},
+            open=False,
+        )
+        await pool.open()
+        await pool.wait()
+        _coordination_pool = pool
+        return pool
+
+
+async def close_coordination_pool() -> None:
+    """应用关闭时释放会话协调连接池。"""
+    global _coordination_pool
+    pool, _coordination_pool = _coordination_pool, None
+    if pool is not None and not pool.closed:
+        await pool.close()
+        logger.info("会话协调连接池已关闭")
 
 
 class ThreadBusyError(ApplicationError):
@@ -49,21 +97,14 @@ def _lock_key(thread_id: UUID) -> int:
     return int.from_bytes(digest, byteorder="big", signed=True)
 
 
+async def _try_lock(connection: Any, key: int) -> bool:
+    cursor = await connection.execute("SELECT pg_try_advisory_lock(%s)", (key,))
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
 @asynccontextmanager
-async def thread_operation(thread_id: UUID) -> AsyncIterator[None]:
-    """以 PostgreSQL session advisory lock 拒绝同会话的重叠写操作。
-
-    锁使用专用连接，避免长 SSE 占满业务池或导致 Saver 借不到连接；
-    同时通过进程内信号量限制并发会话锁连接总数，结束时关闭整个连接，防止 session 锁泄漏。
-    """
-    semaphore = _get_lock_semaphore()
-    timeout = max(1, settings.db.pool_timeout)
-    try:
-        await asyncio.wait_for(semaphore.acquire(), timeout=timeout)
-    except TimeoutError as exc:
-        logger.warning("等待会话互斥连接槽位超时", thread_id=str(thread_id))
-        raise ThreadCoordinationUnavailableError from exc
-
+async def _ephemeral_connection(timeout: int) -> AsyncIterator[Any]:
     connection = None
     try:
         try:
@@ -73,22 +114,68 @@ async def thread_operation(thread_id: UUID) -> AsyncIterator[None]:
                 prepare_threshold=None,
                 connect_timeout=timeout,
             )
-            cursor = await connection.execute(
-                "SELECT pg_try_advisory_lock(%s)", (_lock_key(thread_id),)
-            )
-            row = await cursor.fetchone()
         except PsycopgError as exc:
-            logger.exception("获取会话运行锁失败", thread_id=str(thread_id))
             raise ThreadCoordinationUnavailableError from exc
-
-        if row is None or not row[0]:
-            raise ThreadBusyError
-        yield
+        yield connection
     finally:
+        if connection is not None:
+            with anyio.CancelScope(shield=True):
+                await connection.close()
+
+
+@asynccontextmanager
+async def thread_operation(thread_id: UUID) -> AsyncIterator[None]:
+    """以 PostgreSQL session advisory lock 拒绝同会话的重叠写操作。
+
+    优先复用专用协调连接池并在结束时显式执行 `pg_advisory_unlock`，
+    若解锁失败或取消则关闭坏连接避免脏锁回池。
+    """
+    semaphore = _get_lock_semaphore()
+    timeout = max(1, settings.db.pool_timeout)
+    try:
+        await asyncio.wait_for(semaphore.acquire(), timeout=timeout)
+    except TimeoutError as exc:
+        logger.warning("等待会话互斥连接槽位超时", thread_id=str(thread_id))
+        raise ThreadCoordinationUnavailableError from exc
+
+    key = _lock_key(thread_id)
+    try:
+        if AsyncConnection.connect != _DEFAULT_ASYNC_CONNECT:
+            async with _ephemeral_connection(timeout) as connection:
+                try:
+                    acquired = await _try_lock(connection, key)
+                except PsycopgError as exc:
+                    logger.exception("获取会话运行锁失败", thread_id=str(thread_id))
+                    raise ThreadCoordinationUnavailableError from exc
+                if not acquired:
+                    raise ThreadBusyError
+                yield
+            return
+
         try:
-            if connection is not None:
-                # Shield against ASGI disconnect cancellation until the lock session closes.
-                with anyio.CancelScope(shield=True):
-                    await connection.close()
-        finally:
-            semaphore.release()
+            pool = await _ensure_coordination_pool()
+            async with pool.connection(timeout=timeout) as connection:
+                acquired = False
+                try:
+                    acquired = await _try_lock(connection, key)
+                except PsycopgError as exc:
+                    logger.exception("获取会话运行锁失败", thread_id=str(thread_id))
+                    raise ThreadCoordinationUnavailableError from exc
+                if not acquired:
+                    raise ThreadBusyError
+                try:
+                    yield
+                finally:
+                    with anyio.CancelScope(shield=True):
+                        try:
+                            await connection.execute("SELECT pg_advisory_unlock(%s)", (key,))
+                        except Exception:
+                            logger.warning("释放会话锁失败，丢弃连接避免脏锁", thread_id=str(thread_id))
+                            await connection.close()
+        except (ThreadBusyError, ThreadCoordinationUnavailableError):
+            raise
+        except PsycopgError as exc:
+            logger.exception("获取会话运行锁连接池失败", thread_id=str(thread_id))
+            raise ThreadCoordinationUnavailableError from exc
+    finally:
+        semaphore.release()

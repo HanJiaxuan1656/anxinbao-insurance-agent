@@ -1,9 +1,10 @@
-"""智能理赔子图：基于 BaseToolAgent 提供保单/理赔查询、条款引用与自助报案草稿收集。"""
+"""智能理赔子图：基于统一 create_agent 中间件栈提供保单/理赔查询、条款引用与自助报案草稿收集。"""
 
 from contextlib import AsyncExitStack
-from typing import Any
 
-from app.agents.base_tool_agent import BaseToolAgent, ToolAgentState
+from langchain.agents import create_agent
+
+from app.agents.middleware import WorkflowAgentState, build_workflow_agent
 from app.agents.tools import (
     list_my_claims,
     list_my_policies,
@@ -53,31 +54,6 @@ SYSTEM_PROMPT = """
 4. 遇到复杂理赔争议、重大案件纠纷或用户明确要求人工协助时，提醒用户可回复“转人工”创建人工客服工单。
 """.strip()
 
-ClaimState = ToolAgentState
-
-
-class ClaimAgent(BaseToolAgent):
-    """智能理赔子图：支持保单/理赔查询、条款引用问答与自助报案草稿收集。"""
-
-    def __init__(self, *, resources: AsyncExitStack | None = None) -> None:
-        super().__init__(
-            model=build_chat_model(settings.llm.claim_provider),
-            tools=_CLAIM_TOOLS,
-            system_prompt=SYSTEM_PROMPT,
-            retry_kind="claim",
-            draft_kind="claim",
-            node_name="handle_claim",
-            fallback_reply="请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？",
-            tool_limit_reply="请直接说明您需要理赔的保单与出险情况（也可补充申请金额），或前往个人中心「理赔记录」发起理赔。",
-            max_tool_rounds=MAX_CLAIM_TOOL_ROUNDS,
-            strip_refs=True,
-            log_label="智能理赔节点",
-            resources=resources,
-        )
-
-    async def handle_claim(self, state: ClaimState | dict[str, Any]) -> dict[str, Any]:
-        return await self.run_step(state)
-
 
 def init_claim_agent(
     *,
@@ -85,4 +61,20 @@ def init_claim_agent(
     checkpointer: bool | object = False,
 ):
     """初始化智能理赔子图。"""
-    return ClaimAgent(resources=resources).build(checkpointer=checkpointer)
+    return build_workflow_agent(
+        model=build_chat_model(settings.llm.claim_provider),
+        tools=_CLAIM_TOOLS,
+        system_prompt=SYSTEM_PROMPT,
+        max_tool_rounds=MAX_CLAIM_TOOL_ROUNDS,
+        tool_limit_reply="请直接说明您需要理赔的保单与出险情况（也可补充申请金额），或前往个人中心「理赔记录」发起理赔。",
+        fallback_reply="请告诉我您想查询理赔进度、咨询理赔材料，还是为哪份保单发起理赔申请？",
+        draft_kinds=("claim",),
+        stop_on_draft_kinds=("claim",),
+        retry_kinds=("claim",),
+        strip_refs=True,
+        log_label="智能理赔节点",
+        name_prefix="Claim",
+        resources=resources,
+        checkpointer=checkpointer,
+        agent_factory=create_agent,
+    )

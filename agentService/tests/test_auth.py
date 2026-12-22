@@ -475,6 +475,127 @@ class AuthModuleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "JWT_SECRET_KEY"):
                 get_jwt_secret()
 
+    def test_logout_increments_token_version_and_revokes_existing_tokens(self) -> None:
+        reg = self.client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "logout_user",
+                "email": "logout@example.com",
+                "password": "secret-password",
+            },
+        )
+        self.assertEqual(reg.status_code, 200)
+        token = reg.json()["access_token"]
+
+        me_before = self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(me_before.status_code, 200)
+
+        out = self.client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(out.status_code, 204)
+
+        me_after = self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(me_after.status_code, 401)
+
+        relogin = self.client.post(
+            "/api/v1/auth/login",
+            json={"account": "logout_user", "password": "secret-password"},
+        )
+        self.assertEqual(relogin.status_code, 200)
+        new_token = relogin.json()["access_token"]
+        me_relogin = self.client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_token}"})
+        self.assertEqual(me_relogin.status_code, 200)
+
+    def test_auth_login_rate_limit_blocks_excessive_attempts(self) -> None:
+        with patch.object(settings.rate_limit, "login_per_minute", 2):
+            for _ in range(2):
+                res = self.client.post(
+                    "/api/v1/auth/login",
+                    json={"account": "nonexistent", "password": "bad-password"},
+                )
+                self.assertEqual(res.status_code, 401)
+            blocked = self.client.post(
+                "/api/v1/auth/login",
+                json={"account": "nonexistent", "password": "bad-password"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("retry-after", {k.lower() for k in blocked.headers})
+
+    def test_claim_and_sqlite_schema_include_synced_columns(self) -> None:
+        from sqlalchemy import create_engine, inspect
+        from app.modules.claim.models import Claim
+        from tests.helpers.sqlite_schema import create_sqlite_tables
+
+        self.assertIn("legacy_amount", Claim.__table__.c)
+        self.assertIn("token_version", User.__table__.c)
+        mem_engine = create_engine("sqlite+pysqlite:///:memory:")
+        self.addCleanup(mem_engine.dispose)
+        with mem_engine.begin() as conn:
+            create_sqlite_tables(conn)
+            inspector = inspect(conn)
+            self.assertIn("legacy_amount", {c["name"] for c in inspector.get_columns("claims")})
+            self.assertIn("token_version", {c["name"] for c in inspector.get_columns("users")})
+            self.assertTrue(inspector.has_table("parent_chunks"))
+            self.assertTrue(inspector.has_table("rag_ingestion_manifest"))
+
+    def test_security_removes_unversioned_decode_helper(self) -> None:
+        from app.modules.auth import security
+
+        self.assertFalse(hasattr(security, "decode_access_token"))
+
+    def test_rate_limiter_ignores_untrusted_xff_and_parses_trusted_proxy_right_to_left(self) -> None:
+        from app.core.config import RateLimitSettings
+        from app.core.rate_limit import client_ip_from_request
+
+        def make_req(peer: str, xff: str | None = None, x_real_ip: str | None = None):
+            headers = {}
+            if xff is not None:
+                headers["x-forwarded-for"] = xff
+            if x_real_ip is not None:
+                headers["x-real-ip"] = x_real_ip
+            return SimpleNamespace(
+                client=SimpleNamespace(host=peer),
+                headers=headers,
+            )
+
+        # 默认无可信代理配置：彻底忽略伪造 X-Forwarded-For / X-Real-IP
+        with patch.object(settings.rate_limit, "trusted_proxies", []):
+            self.assertEqual(
+                client_ip_from_request(make_req("203.0.113.9", "1.2.3.4", "5.6.7.8")),
+                "203.0.113.9",
+            )
+            # 不同伪造 X-Forwarded-For 依然击中同一限流桶
+            with patch.object(settings.rate_limit, "login_per_minute", 2):
+                for idx in range(2):
+                    res = self.client.post(
+                        "/api/v1/auth/login",
+                        headers={"X-Forwarded-For": f"10.0.0.{idx + 1}"},
+                        json={"account": "nonexistent", "password": "bad-password"},
+                    )
+                    self.assertEqual(res.status_code, 401)
+                blocked = self.client.post(
+                    "/api/v1/auth/login",
+                    headers={"X-Forwarded-For": "198.51.100.88"},
+                    json={"account": "nonexistent", "password": "bad-password"},
+                )
+                self.assertEqual(blocked.status_code, 429)
+
+        # 配置可信代理网段后：非代理直连不采信 XFF；可信代理从右向左剥离可信跳提取真实客户端 IP
+        parsed = RateLimitSettings(RATE_LIMIT_TRUSTED_PROXIES="172.16.0.0/12, 127.0.0.1")
+        self.assertEqual(parsed.trusted_proxies, ["172.16.0.0/12", "127.0.0.1"])
+        with patch.object(settings.rate_limit, "trusted_proxies", parsed.trusted_proxies):
+            self.assertEqual(
+                client_ip_from_request(make_req("203.0.113.9", "9.9.9.9")),
+                "203.0.113.9",
+            )
+            self.assertEqual(
+                client_ip_from_request(make_req("172.18.0.5", "9.9.9.9, 198.51.100.77, 127.0.0.1")),
+                "198.51.100.77",
+            )
+            self.assertEqual(
+                client_ip_from_request(make_req("172.18.0.5", None, "198.51.100.88")),
+                "198.51.100.88",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

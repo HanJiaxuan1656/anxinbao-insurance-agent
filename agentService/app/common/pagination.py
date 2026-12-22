@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PaginationParams
 
+LEGACY_LIST_LIMIT = 200
+
 
 async def paginate_scalars(
     session: AsyncSession,

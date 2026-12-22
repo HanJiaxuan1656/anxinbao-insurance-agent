@@ -142,3 +142,66 @@ test('ProfilePage 首次挂载仅请求 summary 与当前激活页签，且统�
     harness.renderer.act(() => view!.unmount());
   }
 });
+
+test('ProfilePage 配合路由回调切换页签时触发 onTabUrlChange 而不直接修改 window.history', async () => {
+  let replaceStateCalled = false;
+  const tabUrlChanges: string[] = [];
+  const harness = componentHarness({
+    window: {
+      location: { search: '', pathname: '/profile' },
+      history: {
+        replaceState() {
+          replaceStateCalled = true;
+        },
+      },
+    },
+    fetch: async (url: string) => {
+      if (url === '/api/v1/profile/summary') {
+        return jsonResponse({
+          policies_total: 1,
+          active_policies_count: 1,
+          orders_total: 2,
+          plans_total: 0,
+          claims_total: 0,
+          tickets_total: 0,
+          open_tickets_count: 0,
+        });
+      }
+      return jsonResponse({ items: [], total: 0, page: 1, page_size: 20 });
+    },
+  });
+
+  const { ProfilePage } = harness.load('ProfilePage.tsx');
+  let view: ReturnType<typeof harness.renderer.create>;
+  await harness.renderer.act(async () => {
+    view = harness.renderer.create(
+      harness.React.createElement(ProfilePage, {
+        initialTab: 'orders',
+        onTabUrlChange(nextTab: string) {
+          tabUrlChanges.push(nextTab);
+        },
+        session: {
+          accessToken: 'token-1',
+          user: { id: 1, username: 'alice', email: 'alice@example.test', displayName: 'Alice', role: 'user' },
+        },
+        onBackHome() {},
+        onGoAdvisor() {},
+        onSessionExpired() {},
+        onApplyProduct() {},
+      }),
+    );
+  });
+
+  try {
+    const claimsStat = view!.root
+      .findAllByType('button')
+      .find((node) => collectText(node).includes('理赔记录'))!;
+    await harness.renderer.act(async () => {
+      claimsStat.props.onClick();
+    });
+    assert.deepEqual(tabUrlChanges, ['claims']);
+    assert.equal(replaceStateCalled, false);
+  } finally {
+    harness.renderer.act(() => view!.unmount());
+  }
+});

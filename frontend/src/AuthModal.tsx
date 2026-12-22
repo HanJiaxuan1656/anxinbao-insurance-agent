@@ -5,8 +5,15 @@ import { useEffect, useState } from 'react';
 import { login, register } from './api';
 import type { AuthSession, LoginType } from './types';
 
-const DEMO_ACCOUNT = import.meta.env.VITE_DEMO_ACCOUNT || 'test';
-const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || 'test123';
+const DEMO_ACCOUNT =
+  import.meta.env.VITE_DEMO_ACCOUNT ?? (import.meta.env.DEV ? 'test' : '');
+const DEMO_PASSWORD =
+  import.meta.env.VITE_DEMO_PASSWORD ?? (import.meta.env.DEV ? 'test123' : '');
+const ENABLE_DEMO_LOGIN = Boolean(
+  (import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true' || import.meta.env.DEV) &&
+    DEMO_ACCOUNT &&
+    DEMO_PASSWORD,
+);
 
 interface AuthModalProps {
   open: boolean;
@@ -38,7 +45,7 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
   const [registerForm] = Form.useForm<RegisterFormValues>();
 
   useEffect(() => {
-    if (!open || mode !== 'login') return;
+    if (!ENABLE_DEMO_LOGIN || !open || mode !== 'login') return;
     const currentAccount = loginForm.getFieldValue('account');
     const currentPassword = loginForm.getFieldValue('password');
     if (!currentAccount && !currentPassword) {
@@ -134,7 +141,11 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
         <Form<LoginFormValues>
           form={loginForm}
           layout="vertical"
-          initialValues={{ account: DEMO_ACCOUNT, password: DEMO_PASSWORD, loginType: 'auto' }}
+          initialValues={{
+            account: ENABLE_DEMO_LOGIN ? DEMO_ACCOUNT : '',
+            password: ENABLE_DEMO_LOGIN ? DEMO_PASSWORD : '',
+            loginType: 'auto',
+          }}
           onFinish={(values) => void submitLogin(values)}
           requiredMark={false}
         >
@@ -172,9 +183,11 @@ export function AuthModal({ open, onCancel, onSuccess }: AuthModalProps) {
           <button className="auth-submit" type="submit" disabled={submitting}>
             {submitting ? '登录中...' : '登录'}
           </button>
-          <p className="auth-demo-hint">
-            已自动填入演示账号（<code>{DEMO_ACCOUNT}</code> / <code>{DEMO_PASSWORD}</code>），可直接登录查看完整聊天、保单、理赔与工单示例，也可切到「新用户注册」自建账号。
-          </p>
+          {ENABLE_DEMO_LOGIN ? (
+            <p className="auth-demo-hint">
+              已自动填入演示账号（<code>{DEMO_ACCOUNT}</code> / <code>{DEMO_PASSWORD}</code>），可直接登录查看完整聊天、保单、理赔与工单示例，也可切到「新用户注册」自建账号。
+            </p>
+          ) : null}
         </Form>
       ) : (
         <Form<RegisterFormValues>

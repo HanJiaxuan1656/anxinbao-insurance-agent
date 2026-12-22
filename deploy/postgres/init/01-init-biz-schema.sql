@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
     display_name VARCHAR(100),
     role VARCHAR(30) NOT NULL DEFAULT 'user',
     status VARCHAR(30) NOT NULL DEFAULT 'active',
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_users_role CHECK (role IN ('user', 'agent', 'admin'))

@@ -19,12 +19,13 @@ def filter_tools(tools):
             or getattr(t, "name", None) != "query_product_clause"]
 
 
-def guarded(messages, response):
+def guarded(messages, response, *, turn_start: int | None = None, ignore_question: bool = False):
     if not isinstance(response, AIMessage):
         return response
     idx = last_real_user_index(messages)
-    turn = messages[idx:] if idx >= 0 else []
-    question = turn[0].text if turn else ""
+    start = max(idx, turn_start) if (idx >= 0 and turn_start is not None) else idx
+    turn = messages[start:] if start >= 0 else []
+    question = "" if ignore_question else (messages[idx].text if idx >= 0 else "")
     refs = set(REF.findall(response.text))
     requested = {}
     evidence = {}
@@ -80,5 +81,21 @@ def guarded(messages, response):
 @wrap_model_call
 async def enforce_evidence(request, handler):
     result = await handler(request.override(tools=filter_tools(request.tools)))
-    result.result[:] = [guarded(request.messages, msg) for msg in result.result]
+    state = getattr(request, "state", None) or {}
+    retry = state.get("retry_state") if isinstance(state, dict) else None
+    anchor = state.get("retry_anchor") if isinstance(state, dict) else None
+    # 进入内部纠偏重试（如补调用 save_insurance_plan）后，仅校验本次尝试产生的新检索与回答，
+    # 避免上一次尝试已截留在 reply_prefix 中的条款检索触发误拦截。
+    in_retry = isinstance(retry, dict) and bool(retry.get("hint") or retry.get("reply_prefix"))
+    turn_start = anchor if (in_retry and isinstance(anchor, int)) else None
+    ignore_question = in_retry and bool(retry.get("reply_prefix"))
+    result.result[:] = [
+        guarded(
+            request.messages,
+            msg,
+            turn_start=turn_start,
+            ignore_question=ignore_question,
+        )
+        for msg in result.result
+    ]
     return result

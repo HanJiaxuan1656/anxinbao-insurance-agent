@@ -15,6 +15,10 @@ from app.modules.product.schemas import (
     ProductResponse,
 )
 from app.modules.product.service import ProductService
+from app.usecases.factories import (
+    build_candidate_recommendation_service,
+    build_product_service,
+)
 from app.usecases.recommendation import CandidateRecommendationService
 
 router = APIRouter(prefix="/api/v1/products", tags=["products"])
@@ -23,13 +27,13 @@ router = APIRouter(prefix="/api/v1/products", tags=["products"])
 async def get_product_service(
     session: AsyncSession = Depends(get_session),
 ) -> ProductService:
-    return ProductService(session)
+    return build_product_service(session)
 
 
 async def get_recommendation_service(
     session: AsyncSession = Depends(get_session),
 ) -> CandidateRecommendationService:
-    return CandidateRecommendationService(session)
+    return build_candidate_recommendation_service(session)
 
 
 @router.get("", response_model=list[ProductResponse])

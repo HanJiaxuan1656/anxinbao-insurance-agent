@@ -1,7 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select, update
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 
 from .models import ChatThread
@@ -23,6 +23,7 @@ class ChatThreadRepository:
                 ChatThread.updated_at.desc(),
                 ChatThread.created_at.desc(),
             )
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(result.all())
 

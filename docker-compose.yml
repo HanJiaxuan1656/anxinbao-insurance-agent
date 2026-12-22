@@ -161,6 +161,7 @@ services:
     environment: *backend_env
     volumes:
       - ./agentService/data:/app/data:ro
+    # 本地直连调试端口映射；公网生产部署建议移除 ports 仅通过 frontend Nginx 反代访问，并配置 RATE_LIMIT_TRUSTED_PROXIES
     ports:
       - "${BACKEND_PORT:-8001}:8001"
     extra_hosts:

@@ -166,6 +166,10 @@ export async function getCurrentUser(
   return normalizeUserSummary(data);
 }
 
+export async function logout(accessToken: string): Promise<void> {
+  await authorizedRequest<void>('/auth/logout', accessToken, { method: 'POST' });
+}
+
 export function getProduct(productId: string, signal?: AbortSignal): Promise<Product> {
   return request<Product>('/products/' + encodeURIComponent(productId), { signal });
 }
@@ -375,6 +379,7 @@ export async function streamChat(
   input: { message?: string; decision?: Record<string, unknown> },
   handlers: {
     onMessage: (chunk: string) => void;
+    onReplace?: (text: string) => void;
     onAdditionalInfo?: (info: unknown) => void;
     onInterrupt?: (interrupt: ChatInterrupt) => void;
   },
@@ -400,6 +405,7 @@ export async function streamChat(
 
   await readChatEvents(response.body, (event, data) => {
     if (event === 'message') handlers.onMessage(parseSseMessage(data));
+    if (event === 'replace') handlers.onReplace?.(parseSseMessage(data));
     if (event === 'interrupt') {
       const interrupt = parseInterrupt(data);
       if (interrupt) handlers.onInterrupt?.(interrupt);
@@ -532,12 +538,32 @@ export function clearAgentKey(): void {
   sessionStorage.removeItem(AGENT_KEY_SESSION);
 }
 
-async function agentRequest<T>(path: string, key: string, init?: RequestInit): Promise<T> {
+export type AgentAuthCredential =
+  | string
+  | {
+      accessToken?: string | null;
+      agentKey?: string | null;
+    };
+
+async function agentRequest<T>(
+  path: string,
+  auth: AgentAuthCredential,
+  init?: RequestInit,
+): Promise<T> {
+  const authHeaders: Record<string, string> = {};
+  if (typeof auth === 'string') {
+    if (auth) authHeaders['X-Agent-Key'] = auth;
+  } else if (auth.agentKey?.trim()) {
+    authHeaders['X-Agent-Key'] = auth.agentKey.trim();
+  } else if (auth.accessToken?.trim()) {
+    authHeaders.Authorization = `Bearer ${auth.accessToken.trim()}`;
+  }
+
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      'X-Agent-Key': key,
+      ...authHeaders,
       ...init?.headers,
     },
   });
@@ -553,7 +579,7 @@ async function agentRequest<T>(path: string, key: string, init?: RequestInit): P
 }
 
 export function listAgentTickets(
-  key: string,
+  key: AgentAuthCredential,
   status?: string,
   signal?: AbortSignal,
 ): Promise<AgentTicket[]> {
@@ -562,7 +588,7 @@ export function listAgentTickets(
 }
 
 export function updateAgentTicket(
-  key: string,
+  key: AgentAuthCredential,
   ticketId: string,
   payload: AgentTicketUpdatePayload,
 ): Promise<AgentTicket> {
@@ -574,7 +600,7 @@ export function updateAgentTicket(
 }
 
 export function listAgentClaims(
-  key: string,
+  key: AgentAuthCredential,
   status?: string,
   signal?: AbortSignal,
 ): Promise<AgentClaim[]> {
@@ -583,7 +609,7 @@ export function listAgentClaims(
 }
 
 export function updateAgentClaim(
-  key: string,
+  key: AgentAuthCredential,
   claimId: string,
   payload: AgentClaimUpdatePayload,
 ): Promise<AgentClaim> {
@@ -721,7 +747,7 @@ export function listChatThreadsPage(
 }
 
 export function listAgentTicketsPage(
-  key: string,
+  key: AgentAuthCredential,
   pagination: PaginationParams,
   status?: string,
   signal?: AbortSignal,
@@ -736,7 +762,7 @@ export function listAgentTicketsPage(
 }
 
 export function listAgentClaimsPage(
-  key: string,
+  key: AgentAuthCredential,
   pagination: PaginationParams,
   status?: string,
   signal?: AbortSignal,
@@ -758,7 +784,7 @@ export function getProfileSummary(
 }
 
 export function listAgentTicketAuditLogs(
-  key: string,
+  key: AgentAuthCredential,
   ticketId: string,
   signal?: AbortSignal,
 ): Promise<AgentAuditLogRecord[]> {
@@ -770,7 +796,7 @@ export function listAgentTicketAuditLogs(
 }
 
 export function listAgentClaimAuditLogs(
-  key: string,
+  key: AgentAuthCredential,
   claimId: string,
   signal?: AbortSignal,
 ): Promise<AgentAuditLogRecord[]> {

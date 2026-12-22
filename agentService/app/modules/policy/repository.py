@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 
 from .models import Policy
@@ -21,6 +21,7 @@ class PolicyRepository:
             select(Policy)
             .where(Policy.user_id == user_id)
             .order_by(Policy.effective_at.desc(), Policy.created_at.desc(), Policy.id.desc())
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(rows.all())
 

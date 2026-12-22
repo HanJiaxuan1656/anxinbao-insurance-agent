@@ -13,11 +13,16 @@ function stream(input: string) {
   });
 }
 
-test('跨字节分帧，保留中文与引用，识别后端 JSON 编码的结束事件', async () => {
-  const messages: string[] = [];
-  await readChatEvents(stream(': ping\n\nevent: message\r\ndata: "中文"\r\n\r\nevent: done\ndata: "[DONE]"\n\n'),
-    (_, data) => messages.push(data));
-  assert.deepEqual(messages, ['"中文"']);
+test('跨字节分帧，保留中文与引用，识别后端 JSON 编码的结束事件与 replace 事件', async () => {
+  const seen: Array<[string, string]> = [];
+  await readChatEvents(
+    stream(': ping\n\nevent: message\r\ndata: "中文"\r\n\nevent: replace\ndata: "纠偏正文"\n\nevent: done\ndata: "[DONE]"\n\n'),
+    (event, data) => seen.push([event, data]),
+  );
+  assert.deepEqual(seen, [
+    ['message', '"中文"'],
+    ['replace', '"纠偏正文"'],
+  ]);
 });
 
 test('空流、心跳、提前结束及缺少结束分隔的帧均不能报告成功', async () => {

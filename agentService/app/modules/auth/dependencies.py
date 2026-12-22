@@ -59,13 +59,15 @@ async def verify_agent_operator(
 ) -> AgentOperator:
     """校验工作台访问权限：优先支持 RBAC 角色 Bearer JWT，向后兼容 X-Agent-Key。"""
     if (
-        x_agent_key is None
+        not (x_agent_key or "").strip()
         and credentials is not None
         and credentials.scheme.lower() == "bearer"
         and credentials.credentials
     ):
         async with session_factory() as session:
-            user = await AuthService(session).authenticate_token(credentials.credentials)
+            user = await AuthService(session).authenticate_token(
+                credentials.credentials
+            )
         if user.role not in ("agent", "admin"):
             raise HTTPException(status_code=403, detail="当前账号无权访问客服与理赔工作台")
         return AgentOperator(

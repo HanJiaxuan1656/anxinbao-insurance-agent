@@ -7,7 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 
 from .models import Order
@@ -34,6 +34,7 @@ class OrderRepository:
             select(Order)
             .where(Order.user_id == user_id)
             .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(result.all())
 

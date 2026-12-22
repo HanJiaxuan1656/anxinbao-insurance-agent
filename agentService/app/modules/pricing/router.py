@@ -12,6 +12,7 @@ from app.modules.pricing.schemas import (
     QuoteCreate,
 )
 from app.modules.pricing.service import PricingService
+from app.usecases.factories import build_pricing_service
 
 router = APIRouter(prefix="/api/v1", tags=["保费试算接口"])
 
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/api/v1", tags=["保费试算接口"])
 def get_pricing_service(
     session: AsyncSession = Depends(get_session),
 ) -> PricingService:
-    return PricingService(session)
+    return build_pricing_service(session)
 
 
 @router.get(

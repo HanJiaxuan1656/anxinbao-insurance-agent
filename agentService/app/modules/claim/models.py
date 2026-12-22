@@ -58,6 +58,7 @@ class Claim(Base):
     claim_type: Mapped[str] = mapped_column(String(50), nullable=False)
     requested_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     approved_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    legacy_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     incident_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(

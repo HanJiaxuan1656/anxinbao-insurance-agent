@@ -6,17 +6,14 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.runnables.base import coerce_to_runnable
 from langgraph.graph import END, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
-from app.agents.insurance_advisor import ADVISOR_TOOL_NAMES, init_insurance_advisor
-from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState, RetryState
+from app.agents.insurance_advisor import init_insurance_advisor
+from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows.common import (
-    build_dialogue_context,
     clear_draft_and_retry_state,
-    extract_turn_clause_sources,
     get_pending_draft,
     get_retry_count,
     get_retry_state,
@@ -24,10 +21,8 @@ from app.agents.workflows.common import (
     resolve_thread_uuid,
 )
 from app.agents.workflows.plan_guardrails import (
-    draft_claim_prefix,
-    latest_attempt_reply,
-    replace_latest_reply,
-    sanitize_plan_messages,
+    MAX_PLAN_RETRIES,
+    MAX_UNISSUED_PLAN_RETRIES,
 )
 from app.infra.database import AsyncSessionFactory
 from app.modules.insurance_plan.exceptions import (
@@ -39,22 +34,16 @@ from app.modules.insurance_plan.exceptions import (
 from app.modules.insurance_plan.schemas import InsurancePlanCreate, PlanChange
 from app.usecases.factories import build_insurance_plan_service
 
-# 拒绝后重做与产品校验失败共用方案重试计数，普通轮次漏调工具单独计数。
-MAX_PLAN_RETRIES = 2
-MAX_UNISSUED_PLAN_RETRIES = 1
-_REWORK_RETRY_HINT = (
-    "请实际调用 query_candidate_products 查询候选产品，"
-    "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
-    "不要只用文字说明你准备怎么做。"
-)
-_UNISSUED_DRAFT_RETRY_HINT = (
-    "你刚才在回复中声称已生成方案草稿或请用户在方案卡片确认，"
-    "但尚未实际调用 save_insurance_plan，前端没有收到确认卡片。"
-    "请立即使用本轮已查询并试算的真实 product_id、product_name、category 和试算保费，"
-    "调用 save_insurance_plan 提交方案草稿（若尚缺候选产品信息则先调用 query_candidate_products）；"
-    "若用户尚在咨询而非确认生成方案，请直接向用户追问确认，不要再写“已生成方案草稿”或“请在方案卡片确认”。"
-)
-_PLAN_EXHAUSTED_REPLY = "抱歉，本次未能生成方案草稿，未保存新方案。您可以补充保障需求或稍后重试。"
+__all__ = [
+    "MAX_PLAN_RETRIES",
+    "MAX_UNISSUED_PLAN_RETRIES",
+    "clear_plan_state",
+    "confirm_plan_node",
+    "register_plan_workflow",
+    "retry_recommendation_node",
+    "route_after_recommendation",
+    "validate_plan_node",
+]
 
 
 def clear_plan_state() -> dict[str, None]:
@@ -207,7 +196,6 @@ async def confirm_plan_node(
 
     if action == "discard":
         # 用户明确暂不生成方案：清空草稿并直接结束，不重跑推荐、不再弹确认。
-        # retry_after_reject 置 None，避免下一次普通咨询被误判为重做轮次。
         return {
             **cleared,
             "messages": [AIMessage("已取消本次方案草稿，未保存。")],
@@ -215,10 +203,7 @@ async def confirm_plan_node(
 
     if action != "approve":
         # 用户给出的调整方向是新的修改诉求（例如"再加一个重疾险"）。
-        # 跳回推荐节点让模型据此重新生成。这里不能再写入 AIMessage：
-        # 若把"下面按这个意见重新推荐"写成助手消息置于消息末尾，模型会
-        # 顺势用一句话复述计划而不发起工具调用，ReAct 随即结束，方案丢失。
-        # resume 时 ChatService 已把带原因的 HumanMessage 写入历史，足够驱动重做。
+        # 跳回推荐节点让模型据此重新生成。这里不能再写入 AIMessage。
         return Command(
             update={
                 "pending_draft": None,
@@ -307,181 +292,10 @@ def route_after_recommendation(state: InsuranceAgentState) -> str:
     return END
 
 
-def _attach_turn_additional_info(
-    final_messages: list[Any],
-    turn_messages: list[Any],
-) -> tuple[list[Any], dict[str, Any] | None]:
-    """将本轮条款引用绑定到最终 AI 消息并随图节点直接落盘，避免中断后拆分 update 检查点。"""
-    sources = extract_turn_clause_sources(turn_messages)
-    if not sources:
-        return final_messages, None
-    reply = latest_attempt_reply(final_messages)
-    if reply is None:
-        return final_messages, None
-    if reply.id:
-        return final_messages, {reply.id: sources}
-    identified = AIMessage(
-        id=f"lc_run--{uuid4()}",
-        content=reply.content,
-        additional_kwargs=dict(reply.additional_kwargs),
-        response_metadata=dict(reply.response_metadata),
-    )
-    updated_messages = [identified if msg is reply else msg for msg in final_messages]
-    return updated_messages, {identified.id: sources}
-
-
-def _finalize_recommendation(
-    incoming_retry: RetryState | None,
-    result: dict[str, Any],
-    input_count: int,
-    prior_messages: list[Any] | None = None,
-) -> dict[str, Any]:
-    """在写入父图前处理增量消息、草稿结果与本轮引用，避免失败尝试或同 id 覆写污染历史。"""
-    raw_new = list(result.get("messages", []))[input_count:]
-    scoped_turn = [*(prior_messages or ()), *raw_new]
-    new_draft = get_pending_draft(result, "plan", "plan_change")
-    profile_update: dict[str, Any] = (
-        {"personal_profile_checked": True}
-        if result.get("personal_profile_checked")
-        else {}
-    )
-    previous_prefix = (incoming_retry or {}).get("reply_prefix") or ""
-    retry_kind = incoming_retry.get("kind") if incoming_retry else None
-    retry_count = int((incoming_retry or {}).get("count") or 0)
-
-    def with_additional_info(
-        payload: dict[str, Any],
-        messages_out: list[Any],
-    ) -> dict[str, Any]:
-        final_msgs, info = _attach_turn_additional_info(messages_out, scoped_turn)
-        payload["messages"] = final_msgs
-        if info:
-            payload["additional_info"] = info
-        return payload
-
-    if new_draft is not None:
-        if new_draft["kind"] == "plan_change":
-            final_messages = replace_latest_reply(
-                raw_new, "请核对变更内容，确认前原方案保持不变。"
-            )
-        else:
-            final_messages = sanitize_plan_messages(raw_new, prefix=previous_prefix)
-        return with_additional_info(
-            {
-                **profile_update,
-                "pending_draft": new_draft,
-                "retry_state": incoming_retry if retry_kind == "plan_rework" else None,
-            },
-            final_messages,
-        )
-
-    reply = latest_attempt_reply(raw_new)
-    reply_text = reply.text if reply else ""
-    kept_messages = [msg for msg in raw_new if msg is not reply]
-
-    def build_exhausted_result(prefix: str) -> dict[str, Any]:
-        final_text = f"{prefix}\n\n{_PLAN_EXHAUSTED_REPLY}" if prefix else _PLAN_EXHAUSTED_REPLY
-        exhausted_messages = [
-            *kept_messages,
-            AIMessage(id=f"lc_run--{uuid4()}", content=final_text),
-        ]
-        return with_additional_info(
-            {
-                **profile_update,
-                **clear_plan_state(),
-            },
-            exhausted_messages,
-        )
-
-    if retry_kind == "plan_rework":
-        if retry_count < MAX_PLAN_RETRIES:
-            return {
-                **profile_update,
-                "messages": kept_messages,
-                "pending_draft": None,
-                "retry_state": {
-                    "kind": "plan_rework",
-                    "count": retry_count + 1,
-                    "hint": _REWORK_RETRY_HINT,
-                    "failed_reply": reply_text or None,
-                    "reply_prefix": previous_prefix or None,
-                },
-            }
-        return build_exhausted_result(previous_prefix)
-
-    claimed_prefix = draft_claim_prefix(reply_text)
-    if claimed_prefix is not None:
-        effective_prefix = previous_prefix or claimed_prefix
-        unissued_count = retry_count if retry_kind == "plan_unissued" else 0
-        if unissued_count < MAX_UNISSUED_PLAN_RETRIES:
-            return {
-                **profile_update,
-                "messages": kept_messages,
-                "pending_draft": None,
-                "retry_state": {
-                    "kind": "plan_unissued",
-                    "count": unissued_count + 1,
-                    "hint": _UNISSUED_DRAFT_RETRY_HINT,
-                    "failed_reply": reply_text or None,
-                    "reply_prefix": effective_prefix or None,
-                },
-            }
-        return build_exhausted_result(effective_prefix)
-
-    if previous_prefix:
-        if reply_text:
-            final_text = (
-                reply_text
-                if reply_text.startswith(previous_prefix)
-                else f"{previous_prefix}\n\n{reply_text}"
-            )
-            final_messages = replace_latest_reply(raw_new, final_text)
-        else:
-            final_messages = [
-                *raw_new,
-                AIMessage(id=f"lc_run--{uuid4()}", content=previous_prefix),
-            ]
-    else:
-        final_messages = raw_new
-
-    return with_additional_info(
-        {
-            **profile_update,
-            "pending_draft": None,
-            "retry_state": None,
-        },
-        final_messages,
-    )
-
-
 def register_plan_workflow(
     builder: StateGraph, *, resources: AsyncExitStack | None = None
 ) -> None:
-    advisor = coerce_to_runnable(init_insurance_advisor(resources=resources))
-
-    async def recommend(state: InsuranceAgentState, config: RunnableConfig) -> dict[str, Any]:
-        incoming_retry = get_retry_state(state, "plan_rework", "plan_unissued")
-        state_messages = list(state.get("messages", []))
-        sub_messages = build_dialogue_context(
-            state_messages,
-            allowed_tool_names=ADVISOR_TOOL_NAMES,
-            retry_state=incoming_retry,
-        )
-        sub_input = {
-            "messages": sub_messages,
-            "personal_profile_checked": bool(state.get("personal_profile_checked")),
-            "pending_draft": None,
-            "retry_state": None,
-        }
-        result = await advisor.ainvoke(sub_input, config)
-        return _finalize_recommendation(
-            incoming_retry,
-            result,
-            len(sub_messages),
-            prior_messages=state_messages,
-        )
-
-    builder.add_node("recommendation_plan", recommend)
+    builder.add_node("recommendation_plan", init_insurance_advisor(resources=resources))
     builder.add_node("retry_recommendation", retry_recommendation_node)
     builder.add_node("validate_plan", validate_plan_node)
     builder.add_node("confirm_plan", confirm_plan_node)

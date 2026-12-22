@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 
 from .agent_schemas import AgentClaimUpdate
@@ -39,6 +39,7 @@ class ClaimRepository:
             select(Claim)
             .where(Claim.user_id == user_id)
             .order_by(Claim.submitted_at.desc(), Claim.updated_at.desc(), Claim.id.desc())
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(rows.all())
 
@@ -110,7 +111,9 @@ class ClaimRepository:
         statement = select(Claim)
         if status is not None:
             statement = statement.where(Claim.status == status)
-        statement = statement.order_by(Claim.submitted_at.desc(), Claim.id.desc())
+        statement = statement.order_by(Claim.submitted_at.desc(), Claim.id.desc()).limit(
+            LEGACY_LIST_LIMIT
+        )
         rows = await self.session.scalars(statement)
         return list(rows.all())
 

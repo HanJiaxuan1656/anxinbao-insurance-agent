@@ -12,20 +12,34 @@ import { AgentTicketDrawer } from './components/workbench/AgentTicketDrawer';
 import { ClaimsWorkbenchTab } from './components/workbench/ClaimsWorkbenchTab';
 import { TicketsWorkbenchTab } from './components/workbench/TicketsWorkbenchTab';
 import { useAgentWorkbench, type WorkbenchTab } from './hooks/useAgentWorkbench';
+import type { AuthSession } from './types';
 
 interface AgentTicketPageProps {
   initialTab?: WorkbenchTab;
+  session?: AuthSession | null;
+  onSessionExpired?: () => void;
   onBackHome?: () => void;
   onTabNavigate?: (nextTab: WorkbenchTab) => void;
 }
 
 export function AgentTicketPage({
   initialTab = 'tickets',
+  session = null,
+  onSessionExpired,
   onBackHome,
   onTabNavigate,
 }: AgentTicketPageProps) {
-  const wb = useAgentWorkbench({ initialTab, onTabNavigate });
+  const wb = useAgentWorkbench({
+    initialTab,
+    session,
+    onTabNavigate,
+    onSessionExpired,
+  });
   const currentLoading = wb.activeTab === 'claims' ? wb.loadingClaims : wb.loadingTickets;
+  const authSubtitle =
+    wb.authMode === 'rbac' && session
+      ? `账号角色鉴权（${session.user.displayName || session.user.username} · ${session.user.role}） · 人工服务工单处理与理赔案件审核`
+      : '工作台身份访问 · 人工服务工单处理与理赔案件审核';
 
   return (
     <div className="agent-page">
@@ -33,7 +47,7 @@ export function AgentTicketPage({
         <div className="agent-page__header">
           <div>
             <h1>安心保 · 客服与理赔工作台</h1>
-            <p>独立密钥访问 · 人工服务工单处理与理赔案件审核</p>
+            <p>{authSubtitle}</p>
           </div>
           <Space>
             {onBackHome ? (
@@ -41,29 +55,32 @@ export function AgentTicketPage({
                 返回商城
               </Button>
             ) : null}
-            {wb.agentKey ? (
+            {wb.activeAuth ? (
               <>
                 <Button
                   icon={<ReloadOutlined />}
                   loading={currentLoading}
                   onClick={() =>
                     void (wb.activeTab === 'claims'
-                      ? wb.refreshClaims(wb.agentKey, wb.claimPage, wb.claimStatusFilter)
-                      : wb.refreshTickets(wb.agentKey, wb.ticketPage, wb.ticketStatusFilter))
+                      ? wb.refreshClaims(wb.activeAuth!, wb.claimPage, wb.claimStatusFilter)
+                      : wb.refreshTickets(wb.activeAuth!, wb.ticketPage, wb.ticketStatusFilter))
                   }
                 >
                   刷新
                 </Button>
-                <Button onClick={wb.leaveWorkbench}>退出工作台</Button>
+                {wb.authMode === 'key' ? (
+                  <Button onClick={wb.leaveWorkbench}>退出工作台</Button>
+                ) : null}
               </>
             ) : null}
           </Space>
         </div>
 
-        {!wb.agentKey ? (
+        {!wb.activeAuth ? (
           <AgentGateCard
             keyInput={wb.keyInput}
             gateError={wb.gateError}
+            roleNotice={wb.roleNotice}
             loading={wb.loadingTickets || wb.loadingClaims}
             onKeyInputChange={wb.setKeyInput}
             onEnter={() => void wb.enterWorkbench()}
@@ -91,10 +108,10 @@ export function AgentTicketPage({
                     onStatusFilterChange={(value) => {
                       wb.setTicketStatusFilter(value);
                       wb.setTicketPage(1);
-                      void wb.refreshTickets(wb.agentKey, 1, value);
+                      void wb.refreshTickets(wb.activeAuth!, 1, value);
                     }}
                     onPageChange={(nextPage) => {
-                      void wb.refreshTickets(wb.agentKey, nextPage, wb.ticketStatusFilter);
+                      void wb.refreshTickets(wb.activeAuth!, nextPage, wb.ticketStatusFilter);
                     }}
                     onOpenDetail={wb.openTicketDetail}
                   />
@@ -118,10 +135,10 @@ export function AgentTicketPage({
                     onStatusFilterChange={(value) => {
                       wb.setClaimStatusFilter(value);
                       wb.setClaimPage(1);
-                      void wb.refreshClaims(wb.agentKey, 1, value);
+                      void wb.refreshClaims(wb.activeAuth!, 1, value);
                     }}
                     onPageChange={(nextPage) => {
-                      void wb.refreshClaims(wb.agentKey, nextPage, wb.claimStatusFilter);
+                      void wb.refreshClaims(wb.activeAuth!, nextPage, wb.claimStatusFilter);
                     }}
                     onOpenDetail={wb.openClaimDetail}
                   />

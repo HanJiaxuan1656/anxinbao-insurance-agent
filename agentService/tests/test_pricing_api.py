@@ -571,5 +571,116 @@ def AsyncMock_or_coro(return_value):
     return AsyncMock(return_value=return_value)
 
 
+class PricingSplitAndCatalogCacheTests(unittest.IsolatedAsyncioTestCase):
+    def test_engine_reexports_split_schema_and_calculator_modules(self):
+        from app.modules.pricing import calculator, engine, schema_builder
+
+        self.assertIs(engine.build_schema_read, schema_builder.build_schema_read)
+        self.assertIs(
+            engine.validate_and_normalize_answers,
+            schema_builder.validate_and_normalize_answers,
+        )
+        self.assertIs(engine.calculate_demo_formula, calculator.calculate_demo_formula)
+        self.assertIs(
+            engine.try_calculate_from_rate_table,
+            calculator.try_calculate_from_rate_table,
+        )
+
+    async def test_catalog_cache_caches_postgres_sessions_and_isolates_sqlite(self):
+        from app.modules.pricing.catalog_cache import clear_catalog_cache
+        from app.modules.pricing.repository import PricingRepository
+        from app.modules.product.models import Product
+        from app.modules.product.repository import ProductRepository
+
+        def fake_product(pid: int) -> Product:
+            return Product(
+                id=pid,
+                name="安心重疾保",
+                clause_name="条款.pdf",
+                category="critical_illness",
+                insurer="安心保",
+                status="active",
+            )
+
+        class FakeScalarResult(list):
+            def all(self):
+                return list(self)
+
+        def fake_session(dialect_name: str):
+            scalar_calls = 0
+            scalars_calls = 0
+
+            async def scalar(_stmt):
+                nonlocal scalar_calls
+                scalar_calls += 1
+                return fake_product(9)
+
+            async def scalars(stmt):
+                nonlocal scalars_calls
+                scalars_calls += 1
+                if "product_underwriting_rules" in str(stmt):
+                    rows = [
+                        SimpleNamespace(
+                            product_id=9,
+                            age_min=18,
+                            age_max=55,
+                            min_days=0,
+                            min_months=0,
+                            amounts=[500000],
+                            periods=["20y"],
+                            payments=["20y"],
+                            occupation_options=["1-4"],
+                            deductible=None,
+                            match_payment=False,
+                            health_required=True,
+                            guardian_required=False,
+                            amount_label=None,
+                        )
+                    ]
+                    return FakeScalarResult(rows)
+                rows = [fake_product(9)]
+                return FakeScalarResult(rows)
+
+            session = SimpleNamespace(
+                get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name=dialect_name)),
+                scalar=scalar,
+                scalars=scalars,
+            )
+            return session, lambda: (scalar_calls, scalars_calls)
+
+        clear_catalog_cache()
+        try:
+            # SQLite 会话绝不走共享缓存，保证测试用例隔离
+            sqlite_session, sqlite_counts = fake_session("sqlite")
+            await PricingRepository(sqlite_session).get_active_product(9)
+            await PricingRepository(sqlite_session).get_active_product(9)
+            self.assertEqual(sqlite_counts()[0], 2)
+
+            # PostgreSQL 会话命中 product / category / underwriting_rules 缓存
+            pg_session, pg_counts = fake_session("postgresql")
+            p1 = await PricingRepository(pg_session).get_active_product(9)
+            p2 = await PricingRepository(pg_session).get_active_product(9)
+            self.assertIsNotNone(p1)
+            self.assertIsNot(p1, p2)
+            self.assertEqual(pg_counts()[0], 1)
+
+            cats1 = await ProductRepository(pg_session).find_by_category("critical_illness")
+            cats2 = await ProductRepository(pg_session).find_by_category("critical_illness")
+            self.assertEqual(len(cats1), 1)
+            self.assertIsNot(cats1[0], cats2[0])
+
+            r1 = await PricingRepository(pg_session).load_underwriting_rules([9])
+            r2 = await PricingRepository(pg_session).load_underwriting_rules([9])
+            self.assertEqual(r1[9].age_max, 55)
+            self.assertIsNot(r1, r2)
+            self.assertEqual(pg_counts()[1], 2)
+
+            clear_catalog_cache()
+            await PricingRepository(pg_session).get_active_product(9)
+            self.assertEqual(pg_counts()[0], 2)
+        finally:
+            clear_catalog_cache()
+
+
 if __name__ == "__main__":
     unittest.main()

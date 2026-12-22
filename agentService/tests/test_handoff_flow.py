@@ -435,20 +435,22 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(filtered[2].content, "我想转人工，张三，13800138000")
 
     async def test_collect_handoff_stops_after_max_tool_rounds(self):
+        from app.agents.schemas import InsuranceAgentContext
+
         class FakeModel:
             def __init__(self):
                 self.calls = 0
 
-            def bind_tools(self, tools):
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
+            async def ainvoke(self, messages, **kwargs):
                 self.calls += 1
-                yield AIMessageChunk(content="不应再调用")
+                return AIMessage(content="不应再调用")
 
         fake_model = FakeModel()
         with patch.object(human_handoff, "build_chat_model", return_value=fake_model):
-            agent = human_handoff.HumanHandoffAgent()
+            graph = human_handoff.init_human_handoff_agent()
 
         repeated_tools = []
         for idx in range(human_handoff.MAX_HANDOFF_TOOL_ROUNDS):
@@ -462,46 +464,54 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
                 ToolMessage(content="无效", tool_call_id=f"tc-{idx}", name="save_handoff_draft")
             )
 
-        result = await agent.collect_handoff(
+        result = await graph.ainvoke(
             {
                 "messages": [
                     HumanMessage(content="转人工"),
                     *repeated_tools,
                 ]
-            }
+            },
+            context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
         self.assertEqual(fake_model.calls, 0)
-        self.assertFalse(result["messages"][0].tool_calls)
-        self.assertIn("有效联系电话", result["messages"][0].text)
+        self.assertFalse(result["messages"][-1].tool_calls)
+        self.assertIn("有效联系电话", result["messages"][-1].text)
 
     async def test_subgraph_executes_save_handoff_draft_and_exits(self):
         class FakeModel:
-            def bind_tools(self, tools):
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
-                yield AIMessageChunk(
+            async def ainvoke(self, messages, **kwargs):
+                self.calls += 1
+                return AIMessage(
                     content="",
-                    tool_call_chunks=[
+                    tool_calls=[
                         {
                             "name": "save_handoff_draft",
-                            "args": (
-                                '{"ticket": {"category": "理赔咨询", "reason": "我想查理赔进度", '
-                                '"contact_name": "张三", "contact_phone": "13800138000"}}'
-                            ),
+                            "args": {
+                                "ticket": {
+                                    "category": "理赔咨询",
+                                    "reason": "我想查理赔进度",
+                                    "contact_name": "张三",
+                                    "contact_phone": "13800138000",
+                                }
+                            },
                             "id": "tc-save-1",
-                            "index": 0,
                         }
                     ],
                 )
 
-        with patch.object(human_handoff, "build_chat_model", return_value=FakeModel()):
-            builder = human_handoff.HumanHandoffAgent()
+        fake_model = FakeModel()
+        with patch.object(human_handoff, "build_chat_model", return_value=fake_model):
             # 用内存 checkpointer 模拟父图编译
             from langgraph.graph import START, StateGraph
             from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 
-            subgraph = builder.build()
+            subgraph = human_handoff.init_human_handoff_agent()
             parent = StateGraph(InsuranceAgentState, context_schema=InsuranceAgentContext)
             parent.add_node("human_handoff", subgraph)
             parent.add_edge(START, "human_handoff")
@@ -513,34 +523,48 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
             {"configurable": {"thread_id": str(uuid4())}},
             context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
         )
+        self.assertEqual(fake_model.calls, 1)
         self.assertEqual(output["pending_draft"]["kind"], "handoff")
         self.assertEqual(output["pending_draft"]["payload"]["contact_name"], "张三")
         self.assertEqual(output["pending_draft"]["payload"]["contact_phone"], "13800138000")
 
     async def test_collect_handoff_strips_preamble_from_tool_call_message(self):
+        from app.agents.schemas import InsuranceAgentContext
+
         class PreambleModel:
-            def bind_tools(self, tools):
+            def __init__(self):
+                self.calls = 0
+
+            def bind_tools(self, tools, **kwargs):
                 return self
 
-            async def astream(self, messages):
-                yield AIMessageChunk(content="Let me check your profile")
-                yield AIMessageChunk(
-                    content="",
-                    tool_call_chunks=[
-                        {
-                            "name": "find_personal_profile",
-                            "args": "{}",
-                            "id": "tc-profile",
-                            "index": 0,
-                        }
-                    ],
-                )
+            async def ainvoke(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return AIMessage(
+                        content="Let me check your profile",
+                        tool_calls=[
+                            {
+                                "name": "find_personal_profile",
+                                "args": {},
+                                "id": "tc-profile",
+                            }
+                        ],
+                    )
+                return AIMessage(content="请提供您的姓名和联系电话。")
 
-        with patch.object(human_handoff, "build_chat_model", return_value=PreambleModel()):
-            agent = human_handoff.HumanHandoffAgent()
-
-        result = await agent.collect_handoff({"messages": [HumanMessage(content="转人工")]})
-        msg = result["messages"][0]
+        profile_svc = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
+        with (
+            patch.object(human_handoff, "build_chat_model", return_value=PreambleModel()),
+            patch("app.agents.tools.AsyncSessionFactory"),
+            patch("app.agents.tools.build_insurance_plan_service", return_value=profile_svc),
+        ):
+            graph = human_handoff.init_human_handoff_agent()
+            result = await graph.ainvoke(
+                {"messages": [HumanMessage(content="转人工")]},
+                context=InsuranceAgentContext(user_id=7, thread_id=uuid4()),
+            )
+        msg = next(m for m in result["messages"] if isinstance(m, AIMessage) and m.tool_calls)
         self.assertTrue(msg.tool_calls)
         self.assertEqual(msg.content, "")
 

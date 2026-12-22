@@ -46,15 +46,25 @@ def _normalize_dt(value: datetime) -> datetime:
 class OrderCheckoutUseCase:
     """投保建单、模拟支付签发保单与取消释放方案的跨领域编排用例。"""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        order_service: OrderService | None = None,
+        pricing_service: PricingService | None = None,
+        plan_service: InsurancePlanService | None = None,
+        policy_service: PolicyService | None = None,
+    ) -> None:
         self.session = session
-        self.order_service = OrderService(session)
+        self.order_service = order_service or OrderService(session)
         self.repository: OrderRepository = self.order_service.repository
-        self.pricing_service = PricingService(session)
-        self.plan_service = InsurancePlanService(
-            session, pending_order_lookup=self.repository
+        self.pricing_service = pricing_service or PricingService(session)
+        self.plan_service = plan_service or InsurancePlanService(
+            session,
+            pending_order_lookup=self.repository,
+            pricing_service=self.pricing_service,
         )
-        self.policy_service = PolicyService(
+        self.policy_service = policy_service or PolicyService(
             session, legacy_profile_lookup=self.plan_service
         )
 

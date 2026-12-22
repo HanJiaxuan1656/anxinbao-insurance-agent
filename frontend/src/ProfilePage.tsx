@@ -24,6 +24,8 @@ import type { AuthSession } from './types';
 
 interface ProfilePageProps {
   session: AuthSession;
+  initialTab?: ProfileTab;
+  onTabUrlChange?: (tab: ProfileTab) => void;
   onBackHome: () => void;
   onGoAdvisor: () => void;
   onSessionExpired: () => void;
@@ -32,12 +34,17 @@ interface ProfilePageProps {
 
 export function ProfilePage({
   session,
+  initialTab,
+  onTabUrlChange,
   onBackHome,
   onGoAdvisor,
   onSessionExpired,
   onApplyProduct,
 }: ProfilePageProps) {
-  const assets = useProfileAssets(session.accessToken, onSessionExpired);
+  const assets = useProfileAssets(session.accessToken, onSessionExpired, {
+    initialTab,
+    onTabUrlChange,
+  });
   const {
     activeTab,
     summary,

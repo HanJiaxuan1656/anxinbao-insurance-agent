@@ -30,7 +30,7 @@ class AgentAuditRepository:
                 AgentAuditLog.entity_type == entity_type,
                 AgentAuditLog.entity_id == entity_id,
             )
-            .order_by(AgentAuditLog.created_at.desc())
+            .order_by(AgentAuditLog.created_at.desc(), AgentAuditLog.id.desc())
             .limit(limit)
         )
         return list(rows.all())

@@ -12,9 +12,15 @@ from app.modules.product.service import ProductService
 class CandidateRecommendationService:
     """按险种、投保年龄、画像及年缴预算筛选候选推荐产品。"""
 
-    def __init__(self, session: AsyncSession) -> None:
-        self.product_service = ProductService(session)
-        self.pricing_service = PricingService(session)
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        product_service: ProductService | None = None,
+        pricing_service: PricingService | None = None,
+    ) -> None:
+        self.product_service = product_service or ProductService(session)
+        self.pricing_service = pricing_service or PricingService(session)
 
     async def list_candidates(
         self,

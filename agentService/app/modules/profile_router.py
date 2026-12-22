@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
+from app.usecases.factories import build_profile_assets_usecase
 from app.usecases.profile_assets import ProfileAssetsSummary, ProfileAssetsUseCase
 
 
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/api/v1/profile", tags=["个人中心聚合接口"])
 def get_profile_assets_usecase(
     session: AsyncSession = Depends(get_session),
 ) -> ProfileAssetsUseCase:
-    return ProfileAssetsUseCase(session)
+    return build_profile_assets_usecase(session)
 
 
 @router.get("/summary", response_model=ProfileAssetsSummary)

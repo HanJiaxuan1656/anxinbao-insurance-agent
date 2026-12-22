@@ -10,7 +10,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent, format_sse_event
 
 from app.core.capabilities import require_agent
+from app.core.config import settings
+from app.core.rate_limit import enforce_rate_limit
 from app.modules.auth.dependencies import get_current_user_id
+from app.usecases.factories import build_chat_service
 
 from .schemas import ChatRequest
 from .service import ChatService
@@ -20,7 +23,7 @@ _PING_INTERVAL = 15.0
 
 
 async def get_chat_service(request: Request) -> AsyncIterator[ChatService]:
-    service = ChatService(agent=require_agent(request))
+    service = build_chat_service(agent=require_agent(request))
     try:
         yield service
     finally:
@@ -82,10 +85,17 @@ class ChatEventSourceResponse(EventSourceResponse):
     responses={200: {"content": {"text/event-stream": {}}}},
 )
 async def chat(
+    http_request: Request,
     request: ChatRequest,
     user_id: Annotated[int, Depends(get_current_user_id)],
     service: ChatService = Depends(get_chat_service),
 ):
+    await enforce_rate_limit(
+        http_request,
+        f"chat:{user_id}",
+        limit=settings.rate_limit.chat_per_minute,
+        detail="对话请求过于频繁，请稍后再试",
+    )
     events = await service.prepare_chat(user_id, request)
     return ChatEventSourceResponse(
         _encode_stream(events),

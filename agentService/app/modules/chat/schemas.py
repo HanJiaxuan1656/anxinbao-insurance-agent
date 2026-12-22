@@ -4,11 +4,14 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
+MAX_CHAT_MESSAGE_LENGTH = 4000
+
+
 class ChatRequest(BaseModel):
     """基础对话请求：普通消息或对上一次 interrupt 的确认结果"""
 
     thread_id: UUID
-    message: str | None = Field(default=None, min_length=1)
+    message: str | None = Field(default=None, min_length=1, max_length=MAX_CHAT_MESSAGE_LENGTH)
     decision: dict[str, Any] | None = None
 
     @field_validator("message", mode="before")

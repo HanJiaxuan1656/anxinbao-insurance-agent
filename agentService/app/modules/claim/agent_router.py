@@ -11,7 +11,7 @@ from app.infra.database import get_session
 from app.modules.audit.schemas import AgentAuditLogRead, AgentOperator
 from app.modules.audit.service import AgentAuditService
 from app.modules.auth.dependencies import verify_agent_operator
-from app.usecases.factories import build_claim_service
+from app.usecases.factories import build_audit_service, build_claim_service
 
 from .agent_schemas import AgentClaimRead, AgentClaimUpdate, ClaimStatus
 from .service import ClaimService
@@ -29,7 +29,7 @@ def get_agent_claim_service(
 def get_agent_audit_service(
     session: AsyncSession = Depends(get_session),
 ) -> AgentAuditService:
-    return AgentAuditService(session)
+    return build_audit_service(session)
 
 
 @router.get(

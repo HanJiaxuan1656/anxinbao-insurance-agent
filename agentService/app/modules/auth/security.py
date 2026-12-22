@@ -55,6 +55,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 def create_access_token(
     user_id: int,
     *,
+    token_version: int = 1,
     expires_minutes: int | None = None,
 ) -> tuple[str, int]:
     """签发访问令牌，返回 (JWT 字符串, 有效期秒数)。"""
@@ -64,6 +65,7 @@ def create_access_token(
     payload = {
         "sub": str(user_id),
         "type": "access",
+        "ver": int(token_version),
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
@@ -75,8 +77,8 @@ def create_access_token(
     return token, ttl_minutes * 60
 
 
-def decode_access_token(token: str) -> int:
-    """解析并校验访问令牌，返回合法正整数 user_id；失败抛出 InvalidTokenError。"""
+def decode_access_token_claims(token: str) -> tuple[int, int]:
+    """解析并校验访问令牌，返回 (user_id, token_version)；失败抛出 InvalidTokenError。"""
     payload = jwt.decode(
         token,
         get_jwt_secret(),
@@ -94,4 +96,12 @@ def decode_access_token(token: str) -> int:
 
     if user_id <= 0:
         raise InvalidTokenError("令牌主体标识无效")
-    return user_id
+
+    raw_ver = payload.get("ver", 1)
+    try:
+        token_version = int(raw_ver)
+    except (TypeError, ValueError) as exc:
+        raise InvalidTokenError("令牌版本格式无效") from exc
+    if token_version <= 0:
+        raise InvalidTokenError("令牌版本无效")
+    return user_id, token_version

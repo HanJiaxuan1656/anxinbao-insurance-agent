@@ -3,8 +3,13 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
+from app.modules.pricing.catalog_cache import (
+    CachedProductData,
+    is_cacheable_session,
+    product_catalog_cache,
+)
 from app.modules.product.models import Product
 
 
@@ -29,16 +34,28 @@ class ProductRepository:
         self,
         category: str | None = None,
     ) -> list[Product]:
-        conditions = [Product.status == "active"]
-        if category:
-            conditions.append(Product.category == category)
+        async def _load() -> list[Product]:
+            conditions = [Product.status == "active"]
+            if category:
+                conditions.append(Product.category == category)
 
-        products = await self.session.scalars(
-            select(Product)
-            .where(*conditions)
-            .order_by(Product.id.asc())
-        )
-        return list(products.all())
+            products = await self.session.scalars(
+                select(Product)
+                .where(*conditions)
+                .order_by(Product.id.asc())
+                .limit(LEGACY_LIST_LIMIT)
+            )
+            return list(products.all())
+
+        if not is_cacheable_session(self.session):
+            return await _load()
+
+        async def _load_cached() -> tuple[CachedProductData, ...]:
+            rows = await _load()
+            return tuple(CachedProductData.from_orm(row) for row in rows)
+
+        cached = await product_catalog_cache.get_or_load(("category", category), _load_cached)
+        return [item.to_model() for item in cached]
 
     async def find_by_category_paged(
         self, category: str | None, pagination: PaginationParams

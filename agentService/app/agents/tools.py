@@ -33,10 +33,14 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanRead,
 )
 from app.usecases.factories import (
+    build_candidate_recommendation_service,
     build_claim_service,
     build_insurance_plan_service,
     build_policy_service,
+    build_pricing_service,
+    build_product_service,
 )
+from app.modules.pricing.catalog_cache import clear_catalog_cache
 from app.modules.pricing.exceptions import (
     InvalidPricingParamsError,
     ProductNotQuotableError,
@@ -56,6 +60,15 @@ _PRODUCT_NAME_PUNCTUATION = re.compile(
 _PRODUCT_NAME_CACHE_TTL_SECONDS = 60.0
 _DEFAULT_SESSION_FACTORY = AsyncSessionFactory
 _DEFAULT_PRODUCT_SERVICE = ProductService
+_BUILTIN_PRODUCT_SERVICE = ProductService
+_DEFAULT_PRICING_SERVICE = PricingService
+_DEFAULT_RECOMMENDATION_SERVICE = CandidateRecommendationService
+
+
+def _resolve_product_service(session: Any) -> ProductService:
+    if ProductService is _BUILTIN_PRODUCT_SERVICE:
+        return build_product_service(session)
+    return ProductService(session)
 
 
 @dataclass(frozen=True)
@@ -87,6 +100,7 @@ def clear_product_name_cache() -> None:
     """清空产品名称解析的进程内缓存，便于产品变更或测试隔离。"""
     global _product_name_cache
     _product_name_cache = None
+    clear_catalog_cache()
 
 
 async def _load_active_products_for_resolution() -> list[Any]:
@@ -104,7 +118,7 @@ async def _load_active_products_for_resolution() -> list[Any]:
 
     if not use_cache:
         async with AsyncSessionFactory() as session:
-            products = await ProductService(session).list_products()
+            products = await _resolve_product_service(session).list_products()
         return list(products)
 
     # 使用单飞异步锁防缓存击穿，过期瞬间只允许一个协程回源查库。
@@ -116,7 +130,7 @@ async def _load_active_products_for_resolution() -> list[Any]:
                 return list(cached_entries)
 
         async with AsyncSessionFactory() as session:
-            products = await ProductService(session).list_products()
+            products = await _resolve_product_service(session).list_products()
 
         entries = tuple(
             _ProductNameEntry(
@@ -196,7 +210,11 @@ async def query_candidate_products(
     """
 
     async with AsyncSessionFactory() as session:
-        service = CandidateRecommendationService(session)
+        service = (
+            build_candidate_recommendation_service(session)
+            if CandidateRecommendationService is _DEFAULT_RECOMMENDATION_SERVICE
+            else CandidateRecommendationService(session)
+        )
         products = await service.list_candidates(
             categories,
             premium_min,
@@ -275,7 +293,11 @@ async def get_product_pricing_schema(
     在为用户做精确保费试算前调用本工具，确认需要提供的参数键名（如 plan_code、insured.age 等）和合法选项。
     """
     async with AsyncSessionFactory() as session:
-        service = PricingService(session)
+        service = (
+            build_pricing_service(session)
+            if PricingService is _DEFAULT_PRICING_SERVICE
+            else PricingService(session)
+        )
         try:
             schema = await service.get_pricing_schema(product_id)
         except ProductNotQuotableError as exc:
@@ -296,7 +318,11 @@ async def calculate_premium_quote(
         answers: 按 get_product_pricing_schema 返回的 fields[*].key 填写的试算参数字典。
     """
     async with AsyncSessionFactory() as session:
-        service = PricingService(session)
+        service = (
+            build_pricing_service(session)
+            if PricingService is _DEFAULT_PRICING_SERVICE
+            else PricingService(session)
+        )
         try:
             quote = await service.create_quote(
                 user_id=runtime.context.user_id,

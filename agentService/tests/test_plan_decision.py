@@ -17,6 +17,7 @@ from langgraph.types import Command
 from app.agents import chitchat
 from app.agents.schemas import RouteResult
 from app.agents.workflows import plan as plan_workflow
+from app.agents.workflows import plan_guardrails
 from app.agents.workflows import routing
 from app.agents.workflows.common import build_dialogue_context
 from app.agents.workflows.plan_guardrails import sanitize_plan_messages
@@ -365,30 +366,41 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.goto, "validate_plan")
 
     async def test_unissued_plan_draft_detection_and_retry_routing(self):
+        from langchain_core.messages import RemoveMessage
         from langgraph.graph import END
 
         false_claim = (
             "已按您的条件（23岁、有社保、1-4类职业）完成保费试算，并据此生成方案草稿提交确认。\n"
             "合计约 281.67元/年。请在方案卡片确认，确认后保存。"
         )
-        # 误报“已生成方案草稿/请在方案卡片确认”且未产草稿时写入 retry_state 并引导至 retry_recommendation，且不把失败句写进父图 messages
-        first = plan_workflow._finalize_recommendation(
-            None,
-            {"messages": [HumanMessage(content="需要"), AIMessage(content=false_claim)]},
-            input_count=1,
+        # 误报“已生成方案草稿/请在方案卡片确认”且未产草稿时撤回失败句并写入 retry_state，引导至 retry_recommendation
+        first = plan_guardrails.apply_plan_guardrails(
+            {
+                "messages": [
+                    HumanMessage(content="需要"),
+                    AIMessage(id="bad-1", content=false_claim),
+                ]
+            }
         )
-        self.assertEqual(first["messages"], [])
+        self.assertIsNotNone(first)
+        self.assertEqual([type(m) for m in first["messages"]], [RemoveMessage])
+        self.assertEqual(first["messages"][0].id, "bad-1")
         self.assertEqual(first["retry_state"]["kind"], "plan_unissued")
         self.assertEqual(first["retry_state"]["count"], 1)
         self.assertIn("save_insurance_plan", first["retry_state"]["hint"])
         self.assertEqual(plan_workflow.route_after_recommendation(first), "retry_recommendation")
 
         # 超过 MAX_UNISSUED_PLAN_RETRIES 后停止重试并给出如实兜底回复
-        second = plan_workflow._finalize_recommendation(
-            first["retry_state"],
-            {"messages": [HumanMessage(content="需要"), AIMessage(content=false_claim)]},
-            input_count=1,
+        second = plan_guardrails.apply_plan_guardrails(
+            {
+                "messages": [
+                    HumanMessage(content="需要"),
+                    AIMessage(id="bad-2", content=false_claim),
+                ],
+                "retry_state": first["retry_state"],
+            }
         )
+        self.assertIsNotNone(second)
         self.assertIsNone(second["retry_state"])
         self.assertIn("未能生成方案草稿", second["messages"][-1].text)
         self.assertEqual(plan_workflow.route_after_recommendation(second), END)
@@ -400,13 +412,15 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             "已取消本次方案草稿，未保存。",
             "方案草稿核对失败：产品已下架。",
         ):
-            outcome = plan_workflow._finalize_recommendation(
-                None,
-                {"messages": [HumanMessage(content="看看医疗险"), AIMessage(content=normal_text)]},
-                input_count=1,
+            outcome = plan_guardrails.apply_plan_guardrails(
+                {
+                    "messages": [
+                        HumanMessage(content="看看医疗险"),
+                        AIMessage(id="ok-1", content=normal_text),
+                    ]
+                }
             )
-            self.assertIsNone(outcome["retry_state"], msg=f"不应误触发重试: {normal_text}")
-            self.assertEqual(plan_workflow.route_after_recommendation(outcome), END)
+            self.assertIsNone(outcome, msg=f"不应误触发重试: {normal_text}")
 
 
 if __name__ == "__main__":

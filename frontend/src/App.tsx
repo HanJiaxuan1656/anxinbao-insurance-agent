@@ -1,11 +1,13 @@
 import { Spin } from 'antd';
-import { Suspense, lazy, useCallback, useEffect, useState, type ReactElement } from 'react';
-import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Suspense, lazy, useCallback, useEffect, useState, type ComponentProps, type ReactElement } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
-import { ApiError, getCurrentUser } from './api';
+import { ApiError, getCurrentUser, logout as logoutApi } from './api';
 import { clearSession, readSession, saveSession } from './auth';
+import type { AdvisorDrawerType } from './hooks/useAdvisorDrawers';
 import { HomePage } from './HomePage';
 import { NotFoundPage } from './NotFoundPage';
+import { parseProfileTab, type ProfileTab } from './profileState';
 import type { AuthSession } from './types';
 
 const AdvisorPage = lazy(() =>
@@ -56,6 +58,57 @@ function ProtectedRoute({ session, children }: ProtectedRouteProps) {
   return children;
 }
 
+function AdvisorRoute(props: Omit<ComponentProps<typeof AdvisorPage>, 'initialDrawer' | 'onConsumeDrawerQuery'>) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawDrawer = searchParams.get('drawer');
+  const initialDrawer: AdvisorDrawerType | null =
+    rawDrawer === 'plans' || rawDrawer === 'tickets' ? rawDrawer : null;
+  const consumeDrawerQuery = useCallback(() => {
+    setSearchParams(
+      (current) => {
+        if (!current.has('drawer')) return current;
+        const next = new URLSearchParams(current);
+        next.delete('drawer');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
+  return (
+    <AdvisorPage
+      {...props}
+      initialDrawer={initialDrawer}
+      onConsumeDrawerQuery={consumeDrawerQuery}
+    />
+  );
+}
+
+function ProfileRoute(props: Omit<ComponentProps<typeof ProfilePage>, 'initialTab' | 'onTabUrlChange'>) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = parseProfileTab(searchParams.toString());
+  const handleTabUrlChange = useCallback(
+    (nextTab: ProfileTab) => {
+      setSearchParams(
+        (current) => {
+          if (current.get('tab') === nextTab) return current;
+          const next = new URLSearchParams(current);
+          next.set('tab', nextTab);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+  return (
+    <ProfilePage
+      {...props}
+      initialTab={initialTab}
+      onTabUrlChange={handleTabUrlChange}
+    />
+  );
+}
+
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -99,12 +152,16 @@ export default function App() {
   }, []);
 
   const logout = useCallback(() => {
+    const activeToken = session?.accessToken;
     clearSession();
     setSession(null);
+    if (activeToken) {
+      void logoutApi(activeToken).catch(() => undefined);
+    }
     if (isProtectedRoute(location.pathname)) {
       navigate('/', { replace: true });
     }
-  }, [location.pathname, navigate]);
+  }, [location.pathname, navigate, session?.accessToken]);
 
   const sessionExpired = useCallback(() => {
     clearSession();
@@ -154,7 +211,7 @@ export default function App() {
           path="/advisor"
           element={
             <ProtectedRoute session={session}>
-              <AdvisorPage
+              <AdvisorRoute
                 initialInput={advisorPrefill}
                 onPrefillConsumed={clearPrefill}
                 session={session!}
@@ -170,7 +227,7 @@ export default function App() {
           path="/profile"
           element={
             <ProtectedRoute session={session}>
-              <ProfilePage
+              <ProfileRoute
                 session={session!}
                 onBackHome={() => navigate('/')}
                 onGoAdvisor={() => navigate('/advisor')}
@@ -202,6 +259,8 @@ export default function App() {
           element={
             <AgentTicketPage
               initialTab="tickets"
+              session={session}
+              onSessionExpired={sessionExpired}
               onBackHome={() => navigate('/')}
               onTabNavigate={(nextTab) =>
                 navigate(nextTab === 'claims' ? '/agent/claims' : '/agent/tickets', { replace: true })
@@ -214,6 +273,8 @@ export default function App() {
           element={
             <AgentTicketPage
               initialTab="claims"
+              session={session}
+              onSessionExpired={sessionExpired}
               onBackHome={() => navigate('/')}
               onTabNavigate={(nextTab) =>
                 navigate(nextTab === 'claims' ? '/agent/claims' : '/agent/tickets', { replace: true })

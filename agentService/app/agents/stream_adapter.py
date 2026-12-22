@@ -14,8 +14,6 @@ from app.agents.tools import ClauseRefCounter
 from app.agents.workflows.interrupt_specs import should_defer_interrupt_stream
 from app.agents.workflows.plan_guardrails import draft_claim_prefix, pending_plan_clause
 from app.core.logging import get_logger
-from app.core.capabilities import capabilities
-from app.agents.evidence import SENSITIVE
 from app.infra.checkpointer import extract_interrupts
 
 logger = get_logger(__name__)
@@ -28,6 +26,13 @@ _ADVISOR_NODE = "recommendation_plan"
 @dataclass(slots=True, frozen=True)
 class StreamTextDelta:
     """向外输出的纯文本流式片段。"""
+
+    text: str
+
+
+@dataclass(slots=True, frozen=True)
+class StreamTextReplace:
+    """当后置中间件改写或撤回已流出的回复时，覆盖前端当前气泡文本。"""
 
     text: str
 
@@ -46,7 +51,7 @@ class StreamInterrupt:
     value: Any
 
 
-StreamEvent = StreamTextDelta | StreamAdditionalInfo | StreamInterrupt
+StreamEvent = StreamTextDelta | StreamTextReplace | StreamAdditionalInfo | StreamInterrupt
 
 
 class _ToolPreambleFilter:
@@ -358,10 +363,7 @@ class AgentStreamRun:
             subgraphs=True,
         )
 
-        inputs = self._graph_input.get("messages", []) if isinstance(self._graph_input, dict) else []
-        wait_for_plan = self._defer_output or bool(
-            inputs and SENSITIVE.search(getattr(inputs[-1], "text", ""))
-        )
+        wait_for_plan = self._defer_output
         streamed_text = ""
         preamble_filter = _ToolPreambleFilter()
         pending_clause = ""
@@ -382,14 +384,8 @@ class AgentStreamRun:
                     yield StreamAdditionalInfo(data=sse_data)
                     continue
 
-                # Tool workflows can emit model tokens before the middleware validates them.
-                if capabilities.retrieval is not None:
-                    node = (payload[1] or {}).get("langgraph_node")
-                    root = namespace[0].split(":", 1)[0] if namespace else node
-                    if root in {"recommendation_plan", "claim"} or node == "recommendation_plan":
-                        wait_for_plan = True
                 if wait_for_plan:
-                    # 草稿话术可能跨多个 token，必须等父图核验结束后再显示。
+                    # 仅在恢复驳回重跑或已命中写草稿/草稿宣言后暂停增量输出，避免生产全量缓冲阻塞首字。
                     continue
 
                 message, metadata = payload
@@ -431,10 +427,18 @@ class AgentStreamRun:
         final_message = self._final_message(
             snapshot, baseline_count=self._baseline_count
         )
-        if final_message and (wait_for_plan or (not interrupts and not streamed_text)):
-            remaining = final_message.text.removeprefix(streamed_text)
-            if remaining:
-                yield StreamTextDelta(text=remaining)
+        final_text = final_message.text if final_message else ""
+        if streamed_text:
+            if final_text.startswith(streamed_text):
+                remaining = final_text.removeprefix(streamed_text)
+                if remaining:
+                    yield StreamTextDelta(text=remaining)
+            else:
+                # 证据核验或方案护栏在收尾阶段改写/撤回了此前流出的文本，通知前端原子替换气泡。
+                yield StreamTextReplace(text=final_text)
+        elif final_message and (wait_for_plan or not interrupts):
+            if final_text:
+                yield StreamTextDelta(text=final_text)
 
         for item in interrupts:
             yield StreamInterrupt(value=item.value)

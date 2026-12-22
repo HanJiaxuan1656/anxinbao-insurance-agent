@@ -5,6 +5,14 @@ from uuid import UUID
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.pricing.catalog_cache import (
+    CachedPricingSchemaData,
+    CachedProductData,
+    is_cacheable_session,
+    pricing_schemas_cache,
+    product_catalog_cache,
+    underwriting_rules_cache,
+)
 from app.modules.pricing.engine import build_schema_read
 from app.modules.pricing.exceptions import InvalidPricingParamsError
 from app.modules.pricing.terms import ProductTerms, product_age_limits
@@ -25,31 +33,59 @@ class PricingRepository:
         self.session = session
 
     async def get_active_product(self, product_id: int) -> Product | None:
-        return await self.session.scalar(
-            select(Product).where(
-                Product.id == product_id,
-                Product.status == "active",
+        async def _load() -> Product | None:
+            return await self.session.scalar(
+                select(Product).where(
+                    Product.id == product_id,
+                    Product.status == "active",
+                )
             )
+
+        if not is_cacheable_session(self.session):
+            return await _load()
+
+        cached = await product_catalog_cache.get_or_load(
+            ("active_product", int(product_id)),
+            lambda: self._load_cached_active_product(_load),
         )
+        return cached.to_model() if cached is not None else None
+
+    @staticmethod
+    async def _load_cached_active_product(loader) -> CachedProductData | None:
+        row = await loader()
+        return CachedProductData.from_orm(row) if row is not None else None
 
     async def get_active_pricing_schema(
         self,
         product_id: int,
         scenario: str = "premium_by_coverage",
-    ) -> ProductPricingSchema | None:
-        return await self.session.scalar(
-            select(ProductPricingSchema)
-            .where(
-                ProductPricingSchema.product_id == product_id,
-                ProductPricingSchema.scenario == scenario,
-                ProductPricingSchema.status == "active",
+    ) -> ProductPricingSchema | CachedPricingSchemaData | None:
+        async def _load() -> ProductPricingSchema | None:
+            return await self.session.scalar(
+                select(ProductPricingSchema)
+                .where(
+                    ProductPricingSchema.product_id == product_id,
+                    ProductPricingSchema.scenario == scenario,
+                    ProductPricingSchema.status == "active",
+                )
+                .order_by(
+                    ProductPricingSchema.activated_at.desc(),
+                    ProductPricingSchema.created_at.desc(),
+                    ProductPricingSchema.id.desc(),
+                )
+                .limit(1)
             )
-            .order_by(
-                ProductPricingSchema.activated_at.desc(),
-                ProductPricingSchema.created_at.desc(),
-                ProductPricingSchema.id.desc(),
-            )
-            .limit(1)
+
+        if not is_cacheable_session(self.session):
+            return await _load()
+
+        async def _load_cached() -> CachedPricingSchemaData | None:
+            row = await _load()
+            return CachedPricingSchemaData.from_orm(row) if row is not None else None
+
+        return await pricing_schemas_cache.get_or_load(
+            ("schema", int(product_id), scenario),
+            _load_cached,
         )
 
     async def age_eligible_ids(self, products: list[Product], age: int) -> set[int]:
@@ -89,12 +125,23 @@ class PricingRepository:
         ids = {int(pid) for pid in product_ids}
         if not ids:
             return {}
-        rows = await self.session.scalars(
-            select(ProductUnderwritingRule).where(
-                ProductUnderwritingRule.product_id.in_(ids)
+
+        async def _load() -> dict[int, ProductTerms]:
+            rows = await self.session.scalars(
+                select(ProductUnderwritingRule).where(
+                    ProductUnderwritingRule.product_id.in_(ids)
+                )
             )
+            return {row.product_id: ProductTerms.from_record(row) for row in rows}
+
+        if not is_cacheable_session(self.session):
+            return await _load()
+
+        cached = await underwriting_rules_cache.get_or_load(
+            ("rules", tuple(sorted(ids))),
+            _load,
         )
-        return {row.product_id: ProductTerms.from_record(row) for row in rows}
+        return dict(cached)
 
     async def get_underwriting_rule(self, product_id: int) -> ProductTerms:
         rules = await self.load_underwriting_rules((product_id,))
@@ -103,19 +150,42 @@ class PricingRepository:
             raise InvalidPricingParamsError("产品承保规则未配置或已失效，暂无法试算，请联系客服核对")
         return terms
 
-    async def active_schemas(self, ids: set[int]) -> dict[int, ProductPricingSchema]:
-        rows = await self.session.scalars(
-            select(ProductPricingSchema).where(
-                ProductPricingSchema.product_id.in_(ids),
-                ProductPricingSchema.scenario == "premium_by_coverage",
-                ProductPricingSchema.status == "active",
-            ).order_by(ProductPricingSchema.activated_at.desc(), ProductPricingSchema.created_at.desc(),
-                       ProductPricingSchema.id.desc())
+    async def active_schemas(
+        self, ids: set[int]
+    ) -> dict[int, ProductPricingSchema | CachedPricingSchemaData]:
+        normalized_ids = {int(pid) for pid in ids}
+        if not normalized_ids:
+            return {}
+
+        async def _load() -> dict[int, ProductPricingSchema]:
+            rows = await self.session.scalars(
+                select(ProductPricingSchema).where(
+                    ProductPricingSchema.product_id.in_(normalized_ids),
+                    ProductPricingSchema.scenario == "premium_by_coverage",
+                    ProductPricingSchema.status == "active",
+                ).order_by(
+                    ProductPricingSchema.activated_at.desc(),
+                    ProductPricingSchema.created_at.desc(),
+                    ProductPricingSchema.id.desc(),
+                )
+            )
+            schemas: dict[int, ProductPricingSchema] = {}
+            for row in rows:
+                schemas.setdefault(row.product_id, row)
+            return schemas
+
+        if not is_cacheable_session(self.session):
+            return await _load()
+
+        async def _load_cached() -> dict[int, CachedPricingSchemaData]:
+            raw = await _load()
+            return {pid: CachedPricingSchemaData.from_orm(row) for pid, row in raw.items()}
+
+        cached = await pricing_schemas_cache.get_or_load(
+            ("active_schemas", tuple(sorted(normalized_ids))),
+            _load_cached,
         )
-        schemas = {}
-        for row in rows:
-            schemas.setdefault(row.product_id, row)
-        return schemas
+        return dict(cached)
 
     async def load_rates(
         self, codes: dict[int, str], schema_ids: set[UUID],

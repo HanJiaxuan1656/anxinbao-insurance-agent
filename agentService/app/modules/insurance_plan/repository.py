@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.pagination import paginate_scalars
+from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
 from app.modules.insurance_plan.models import (
     InsurancePlan,
@@ -285,6 +285,7 @@ class InsurancePlanRepository:
             select(InsurancePlan)
             .where(InsurancePlan.user_id == user_id)
             .order_by(InsurancePlan.created_at.desc())
+            .limit(LEGACY_LIST_LIMIT)
         )
         return list(rows.all())
 

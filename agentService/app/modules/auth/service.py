@@ -17,7 +17,7 @@ from .repository import UserRepository
 from .schemas import AuthTokenResponse, LoginRequest, RegisterRequest, UserRead
 from .security import (
     create_access_token,
-    decode_access_token,
+    decode_access_token_claims,
     hash_password,
     verify_password,
 )
@@ -58,14 +58,23 @@ class AuthService:
 
     async def authenticate_token(self, token: str) -> User:
         try:
-            user_id = decode_access_token(token)
+            user_id, token_version = decode_access_token_claims(token)
         except InvalidTokenError as exc:
             raise AuthenticationError from exc
 
         user = await self.repository.find_by_id(user_id)
-        if user is None or user.status != "active":
+        if (
+            user is None
+            or user.status != "active"
+            or int(getattr(user, "token_version", 1)) != token_version
+        ):
             raise AuthenticationError
         return user
+
+    async def logout(self, user_id: int) -> None:
+        """递增服务端令牌版本号，立即吊销该用户此前签发的所有访问令牌。"""
+        async with db_transaction(self.session):
+            await self.repository.increment_token_version(user_id)
 
     async def find_users_by_ids(self, user_ids: Iterable[int]) -> dict[int, User]:
         """按 ID 集合批量读取用户基础资料，供跨领域只读视图装配使用。"""
@@ -73,7 +82,10 @@ class AuthService:
 
     @staticmethod
     def _build_token_response(user: User) -> AuthTokenResponse:
-        token, expires_in = create_access_token(user.id)
+        token, expires_in = create_access_token(
+            user.id,
+            token_version=int(getattr(user, "token_version", 1)),
+        )
         return AuthTokenResponse(
             access_token=token,
             expires_in=expires_in,

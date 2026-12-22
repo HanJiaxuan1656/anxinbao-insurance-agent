@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { attachInfoToLastAssistantMessage, normalizeAdditionalInfo } from '../additionalInfo';
 import {
@@ -15,18 +15,14 @@ import {
 import {
   ApiError,
   getChatHistory,
-  getInsurancePlan,
   parseInterrupt,
   renameChatThread,
   streamChat,
 } from '../api';
 import {
-  collectPlanIds,
   isAbortError,
   isUnauthorized,
-  mergePlanItemStatuses,
   normalizeHistoryMessages,
-  type ProductPlanStatus,
 } from '../components/advisor/advisorFormatters';
 import type { SelectedSource } from '../components/advisor/CitationDrawer';
 import type {
@@ -36,6 +32,7 @@ import type {
   HandoffTicketDraft,
   PendingInterrupt,
 } from '../types';
+import { usePlanItemStatuses } from './usePlanItemStatuses';
 
 export function useAdvisorStream(options: {
   accessToken: string;
@@ -84,7 +81,6 @@ export function useAdvisorStream(options: {
   const [rejectReasonOpen, setRejectReasonOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(null);
-  const [planItemStatuses, setPlanItemStatuses] = useState<Record<string, ProductPlanStatus>>({});
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const instantScrollRef = useRef(false);
@@ -95,10 +91,12 @@ export function useAdvisorStream(options: {
 
   const visiblePendingInterrupt = getVisiblePendingInterrupt(pendingInterrupt, activeThreadId);
   const visibleInterrupt = visiblePendingInterrupt?.interrupt ?? null;
-  const planIdsKey = useMemo(
-    () => collectPlanIds(messages, visibleInterrupt).join('|'),
-    [messages, visibleInterrupt],
-  );
+  const planItemStatuses = usePlanItemStatuses({
+    accessToken,
+    messages,
+    visibleInterrupt,
+    onSessionExpired,
+  });
 
   const stopGeneration = useCallback(() => {
     chatAbortRef.current?.abort();
@@ -191,40 +189,23 @@ export function useAdvisorStream(options: {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, sending, visiblePendingInterrupt]);
 
-  useEffect(() => {
-    const planIds = planIdsKey ? planIdsKey.split('|') : [];
-    if (planIds.length === 0) {
-      setPlanItemStatuses({});
-      return;
-    }
-
-    const controller = new AbortController();
-    async function refreshPlanItemStatuses() {
-      try {
-        const plans = await Promise.all(
-          planIds.map((planId) => getInsurancePlan(accessToken, planId, controller.signal)),
-        );
-        if (!controller.signal.aborted) setPlanItemStatuses(mergePlanItemStatuses(plans));
-      } catch (reason) {
-        if (isAbortError(reason) || controller.signal.aborted) return;
-        if (isUnauthorized(reason)) {
-          onSessionExpired();
-        }
-      }
-    }
-
-    void refreshPlanItemStatuses();
-    return () => {
-      controller.abort();
-    };
-  }, [accessToken, onSessionExpired, planIdsKey]);
-
   const appendAssistantChunk = useCallback((chunk: string) => {
     setMessages((current) => {
       const next = [...current];
       const last = next[next.length - 1];
       if (last?.role === 'assistant') {
         next[next.length - 1] = { ...last, content: last.content + chunk };
+      }
+      return next;
+    });
+  }, []);
+
+  const replaceAssistantContent = useCallback((text: string) => {
+    setMessages((current) => {
+      const next = [...current];
+      const last = next[next.length - 1];
+      if (last?.role === 'assistant') {
+        next[next.length - 1] = { ...last, content: text };
       }
       return next;
     });
@@ -294,6 +275,11 @@ export function useAdvisorStream(options: {
             onMessage: (chunk) => {
               if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
                 appendAssistantChunk(chunk);
+              }
+            },
+            onReplace: (text) => {
+              if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+                replaceAssistantContent(text);
               }
             },
             onAdditionalInfo: (info) => {
@@ -369,6 +355,7 @@ export function useAdvisorStream(options: {
       loadingThreads,
       onSessionExpired,
       removeEmptyAssistantMessage,
+      replaceAssistantContent,
       sending,
       setThreads,
       threads,
@@ -426,6 +413,12 @@ export function useAdvisorStream(options: {
               if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
                 if (chunk) receivedResponse = true;
                 appendAssistantChunk(chunk);
+              }
+            },
+            onReplace: (text) => {
+              if (!controller.signal.aborted && activeThreadIdRef.current === threadId) {
+                if (text) receivedResponse = true;
+                replaceAssistantContent(text);
               }
             },
             onAdditionalInfo: (info) => {
@@ -503,6 +496,7 @@ export function useAdvisorStream(options: {
       pendingInterrupt,
       plansDrawerOpen,
       removeEmptyAssistantMessage,
+      replaceAssistantContent,
       sending,
       ticketsDrawerOpen,
     ],

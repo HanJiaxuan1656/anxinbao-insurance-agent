@@ -74,14 +74,38 @@ def build_dialogue_context(
     allowed_tool_names: Iterable[str] = (),
     strip_refs: bool = False,
     retry_state: RetryState | None = None,
+    retry_anchor: int | None = None,
+    hint_id: str | None = None,
 ) -> list[BaseMessage]:
-    """统一消息投影：隔离历史子图工具链与旧引用角标，并将当前重试提示临时注入末尾而不入库。"""
+    """统一消息投影：隔离历史子图工具链与旧引用角标，并将当前重试提示临时注入锚点而不入库。"""
     allowed = frozenset(allowed_tool_names)
     last_user_idx = last_real_user_index(messages)
+    anchor = (
+        max(0, min(retry_anchor, len(messages)))
+        if retry_anchor is not None and retry_state
+        else len(messages)
+    )
     cleaned: list[BaseMessage] = []
     allowed_call_ids: set[str] = set()
+    retry_injected = False
+
+    def inject_retry_prompt() -> None:
+        nonlocal retry_injected
+        if retry_injected or not retry_state:
+            return
+        retry_injected = True
+        failed_reply = retry_state.get("failed_reply")
+        if failed_reply:
+            cleaned.append(AIMessage(content=failed_reply))
+        hint = retry_state.get("hint")
+        if hint:
+            cleaned.append(
+                HumanMessage(id=hint_id or f"retry-{uuid4().hex}", content=hint)
+            )
 
     for index, message in enumerate(messages):
+        if index == anchor:
+            inject_retry_prompt()
         in_current_turn = last_user_idx >= 0 and index >= last_user_idx
         if not in_current_turn or not allowed:
             if (
@@ -127,14 +151,7 @@ def build_dialogue_context(
             if message.tool_call_id and str(message.tool_call_id) in allowed_call_ids:
                 cleaned.append(message)
 
-    if retry_state:
-        failed_reply = retry_state.get("failed_reply")
-        if failed_reply:
-            cleaned.append(AIMessage(content=failed_reply))
-        hint = retry_state.get("hint")
-        if hint:
-            cleaned.append(HumanMessage(id=f"retry-{uuid4().hex}", content=hint))
-
+    inject_retry_prompt()
     return cleaned
 
 

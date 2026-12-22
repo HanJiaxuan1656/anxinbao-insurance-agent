@@ -125,10 +125,32 @@ class AuthSettings(EnvSettings):
     jwt_algorithm: str = Field(alias="JWT_ALGORITHM", default="HS256")
     jwt_expire_minutes: int = Field(
         alias="JWT_EXPIRE_MINUTES",
-        default=60 * 24 * 7,
+        default=60 * 24,
         ge=5,
         le=60 * 24 * 90,
     )
+
+
+class RateLimitSettings(EnvSettings):
+    """高频认证与对话接口的滑动窗口限流配置。"""
+
+    enabled: bool = Field(alias="RATE_LIMIT_ENABLED", default=True)
+    login_per_minute: int = Field(alias="RATE_LIMIT_LOGIN_PER_MINUTE", default=30, ge=1)
+    register_per_minute: int = Field(alias="RATE_LIMIT_REGISTER_PER_MINUTE", default=20, ge=1)
+    chat_per_minute: int = Field(alias="RATE_LIMIT_CHAT_PER_MINUTE", default=30, ge=1)
+    trusted_proxies: list[str] = Field(
+        alias="RATE_LIMIT_TRUSTED_PROXIES",
+        default_factory=list,
+    )
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, value: object) -> object:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
 
 
 class AgentSettings(EnvSettings):
@@ -183,6 +205,7 @@ class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     dashscope: DashScopeSettings = Field(default_factory=DashScopeSettings)  
     llm: LLMSettings = Field(default_factory=LLMSettings)

@@ -342,6 +342,72 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first, [parent])
             self.assertEqual(second, [parent])
 
+    async def test_unpublished_product_skips_milvus_and_large_manifest_batches_queries(self):
+        published_batch = [f"p-{idx}" for idx in range(105)]
+        state = {"ids": []}
+        parents = [types.SimpleNamespace(id="p-0", product_id=1), types.SimpleNamespace(id="p-100", product_id=1)]
+
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        repository = types.SimpleNamespace(
+            published_ids=AsyncMock(side_effect=lambda _: state["ids"]),
+            list_by_ids=AsyncMock(return_value=parents),
+        )
+        dependencies = {
+            "langchain_milvus": fake_module("langchain_milvus", Milvus=object),
+            "pymilvus": fake_module(
+                "pymilvus",
+                Function=lambda **kwargs: types.SimpleNamespace(**kwargs),
+                FunctionType=types.SimpleNamespace(RERANK="rerank"),
+            ),
+            "app.core.config": fake_module(
+                "app.core.config", settings=types.SimpleNamespace(
+                    rag=types.SimpleNamespace(reranker_model="fake")
+                ),
+            ),
+            "app.infra.database": fake_module(
+                "app.infra.database", AsyncSessionFactory=Session
+            ),
+            "app.rag.models": fake_module("app.rag.models", ParentChunk=object),
+            "app.rag.repository": fake_module(
+                "app.rag.repository", ParentChunkRepository=lambda _: repository
+            ),
+            "app.core.logging": logging_dependency(),
+        }
+
+        calls = []
+
+        class Store:
+            vector_fields = ["dense", "sparse"]
+            collection_name = "insurance_collection"
+            fields = ["text", "dense", "sparse", "parent_id", "product_id"]
+            search_params = [{}, {}]
+
+            async def asimilarity_search(self, **kwargs):
+                calls.append(kwargs)
+                if "p-0" in kwargs["expr"]:
+                    return [types.SimpleNamespace(metadata={"parent_id": "p-0"})]
+                return [types.SimpleNamespace(metadata={"parent_id": "p-100"})]
+
+        with load_source(
+            "offline_retriever_batch", "app/rag/retriever.py", dependencies
+        ) as module:
+            retriever = module.ParentChunkRetriever(Store())
+            self.assertEqual(await retriever.retrieve("question", 5, 1), [])
+            self.assertEqual(len(calls), 0)
+
+            state["ids"] = published_batch
+            found = await retriever.retrieve("question", 5, 1)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["fetch_k"], 15)
+        self.assertEqual(found, parents)
+
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
     def dependencies(self, engine, open_store):

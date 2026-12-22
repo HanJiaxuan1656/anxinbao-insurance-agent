@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from uuid import UUID
 
+from langchain.agents.middleware import AgentState
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
 
@@ -81,3 +82,15 @@ class InsuranceAgentState(MessagesState):
     ]
     pending_draft: NotRequired[PendingDraft | None]
     retry_state: NotRequired[RetryState | None]
+
+
+class WorkflowAgentState(AgentState):
+    """工具型智能体子图共享状态契约：画像标记、草稿、重试与消息引用映射。"""
+
+    personal_profile_checked: NotRequired[bool]
+    pending_draft: NotRequired[PendingDraft | None]
+    retry_state: NotRequired[RetryState | None]
+    retry_anchor: NotRequired[int | None]
+    additional_info: NotRequired[
+        Annotated[dict[str, AdditionalInfo], merge_additional_info]
+    ]

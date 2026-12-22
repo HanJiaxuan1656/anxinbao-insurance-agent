@@ -8,6 +8,8 @@ from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
 from app.modules.auth.dependencies import get_current_user_id
 
+from app.usecases.factories import build_human_ticket_service
+
 from .schemas import HandoffTicketCreate, HandoffTicketRead
 from .service import HumanTicketService
 
@@ -17,7 +19,7 @@ router = APIRouter(prefix="/api/v1/human-tickets", tags=["人工服务工单"])
 def get_human_ticket_service(
     session: AsyncSession = Depends(get_session),
 ) -> HumanTicketService:
-    return HumanTicketService(session)
+    return build_human_ticket_service(session)
 
 
 @router.post("", response_model=HandoffTicketRead)

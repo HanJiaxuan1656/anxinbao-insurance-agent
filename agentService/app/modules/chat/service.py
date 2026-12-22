@@ -16,6 +16,7 @@ from app.agents.stream_adapter import (
     StreamAdditionalInfo,
     StreamInterrupt,
     StreamTextDelta,
+    StreamTextReplace,
 )
 from app.agents.workflows.interrupt_specs import (
     InvalidClaimPayloadError,
@@ -33,7 +34,7 @@ from app.infra.checkpointer import extract_interrupts, resolve_pending_interrupt
 from app.infra.database import AsyncSessionFactory
 from app.infra.thread_coordination import thread_operation
 from app.modules.chat.schemas import ChatRequest
-from app.modules.chat_thread.service import ChatThreadService
+from app.usecases.factories import build_chat_thread_service
 
 logger = get_logger(__name__)
 
@@ -76,7 +77,9 @@ class ChatService:
                 thread_operation(request.thread_id)
             )
             async with self.session_factory() as session:
-                await ChatThreadService(session).ensure_owned(request.thread_id, user_id)
+                await build_chat_thread_service(session).ensure_owned(
+                    request.thread_id, user_id
+                )
             pre_snapshot = None
             pre_interrupts: tuple[Any, ...] = ()
             if request.decision is not None:
@@ -206,12 +209,16 @@ class ChatService:
                         yield ServerSentEvent(data=event.data, event="additional_info")
                     elif isinstance(event, StreamTextDelta):
                         yield ServerSentEvent(data=event.text, event="message")
+                    elif isinstance(event, StreamTextReplace):
+                        yield ServerSentEvent(data=event.text, event="replace")
                     elif isinstance(event, StreamInterrupt):
                         yield ServerSentEvent(data=event.value, event="interrupt")
 
             # 短事务在模型流释放后再开启，避免长流式响应占用数据库连接。
             async with self.session_factory() as session:
-                await ChatThreadService(session).touch(request.thread_id, user_id)
+                await build_chat_thread_service(session).touch(
+                    request.thread_id, user_id
+                )
             yield ServerSentEvent(data="[DONE]", event="done")
         except Exception as exc:
             logger.error("聊天流处理失败", kind=type(exc).__name__)

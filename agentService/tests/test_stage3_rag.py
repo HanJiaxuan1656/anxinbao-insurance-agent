@@ -27,6 +27,9 @@ class _SqliteAsyncSession:
     async def scalars(self, statement):
         return self.session.scalars(statement)
 
+    async def scalar(self, statement, params=None):
+        return self.session.scalar(statement, params)
+
 
 class Stage3RagTests(unittest.IsolatedAsyncioTestCase):
     async def test_prune_orphan_parents_keeps_manifest_refs_and_recent_chunks(self):
@@ -89,6 +92,7 @@ class Stage3RagTests(unittest.IsolatedAsyncioTestCase):
 
         with Session(engine) as sync_sess:
             repo = ParentChunkRepository(_SqliteAsyncSession(sync_sess))
+            self.assertEqual(await repo.published_ids(999), [])
             with self.assertRaises(ValueError):
                 await repo.prune_orphan_parents(older_than_hours=0)
             with self.assertRaises(ValueError):

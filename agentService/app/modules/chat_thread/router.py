@@ -6,19 +6,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import PageResult, Pagination
 from app.infra.database import get_session
-from app.core.capabilities import require_agent
 from app.modules.auth.dependencies import get_current_user_id
-from app.modules.chat_thread.schemas import ChatHistoryResponse
-from .schemas import *
+from app.usecases.factories import build_chat_thread_service
+
+from .schemas import ChatHistoryResponse, ChatThreadCreate, ChatThreadResponse
 from .service import ChatThreadService
 
 router = APIRouter(prefix="/api/v1/chat-threads", tags=["会话管理的接口"])
 
 
-def get_service(request:Request,session: AsyncSession = Depends(get_session)):
-    return ChatThreadService(
-        session=session,
-        agent=require_agent(request),
+def get_service(request: Request, session: AsyncSession = Depends(get_session)):
+    """会话管理服务不绑定模型可用性，避免 AI 熔断或离线影响会话读写与历史查看。"""
+    agent = getattr(request.app.state, "agent", None)
+    checkpointer = getattr(request.app.state, "checkpointer", None) or getattr(
+        agent, "checkpointer", None
+    )
+    return build_chat_thread_service(
+        session,
+        agent=agent,
+        checkpointer=checkpointer,
     )
 
 

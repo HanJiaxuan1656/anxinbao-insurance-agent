@@ -1,11 +1,40 @@
-"""检测推荐回复中缺失的草稿和误导性的投保、支付表述。"""
+"""检测推荐回复中缺失的草稿和误导性的投保、支付表述，并提供顾问专属后置护栏。"""
 
 import re
 from collections.abc import Sequence
+from typing import Any
+from uuid import uuid4
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain.agents.middleware import AgentMiddleware, after_agent
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage
+from langgraph.runtime import Runtime
 
-from app.agents.schemas import InsuranceAgentState
+from app.agents.schemas import (
+    InsuranceAgentContext,
+    InsuranceAgentState,
+    WorkflowAgentState,
+)
+from app.agents.workflows.common import (
+    get_pending_draft,
+    get_retry_state,
+    last_real_user_index,
+)
+
+MAX_PLAN_RETRIES = 2
+MAX_UNISSUED_PLAN_RETRIES = 1
+_REWORK_RETRY_HINT = (
+    "请实际调用 query_candidate_products 查询候选产品，"
+    "再调用 save_insurance_plan 生成新的方案草稿供我确认。"
+    "不要只用文字说明你准备怎么做。"
+)
+_UNISSUED_DRAFT_RETRY_HINT = (
+    "你刚才在回复中声称已生成方案草稿或请用户在方案卡片确认，"
+    "但尚未实际调用 save_insurance_plan，前端没有收到确认卡片。"
+    "请立即使用本轮已查询并试算的真实 product_id、product_name、category 和试算保费，"
+    "调用 save_insurance_plan 提交方案草稿（若尚缺候选产品信息则先调用 query_candidate_products）；"
+    "若用户尚在咨询而非确认生成方案，请直接向用户追问确认，不要再写“已生成方案草稿”或“请在方案卡片确认”。"
+)
+_PLAN_EXHAUSTED_REPLY = "抱歉，本次未能生成方案草稿，未保存新方案。您可以补充保障需求或稍后重试。"
 
 _PLAN_CLAUSE = re.compile(r"[^。\n！？?!；;]+")
 # 这些开场词可以单独占一个流式片段，但不构成可单独保留的说明。
@@ -141,3 +170,156 @@ def sanitize_plan_messages(
         combined = f"{prefix}\n\n{reply.text}" if reply.text else prefix
         return replace_latest_reply(messages, combined)
     return messages
+
+
+def _replace_reply_updates(
+    reply: AIMessage | None,
+    new_content: str,
+) -> list[BaseMessage]:
+    """构造撤回旧回复并写入新回复的增量消息列表，保证历史不残余误导文本。"""
+    updates: list[BaseMessage] = []
+    if reply is not None and reply.id:
+        updates.append(RemoveMessage(id=reply.id))
+    updates.append(AIMessage(id=f"lc_run--{uuid4()}", content=new_content))
+    return updates
+
+
+def apply_plan_guardrails(
+    state: WorkflowAgentState | dict[str, Any],
+    *,
+    max_plan_retries: int = MAX_PLAN_RETRIES,
+    max_unissued_retries: int = MAX_UNISSUED_PLAN_RETRIES,
+) -> dict[str, Any] | None:
+    """顾问子图专属收尾护栏：校验草稿文案规范，并在漏调工具或重做未果时撤回失败回复并排队重试。"""
+    messages = list(state.get("messages", []))
+    idx = last_real_user_index(messages)
+    turn_messages = messages[idx:] if idx >= 0 else messages
+    reply = latest_attempt_reply(turn_messages)
+
+    incoming_retry = get_retry_state(state, "plan_rework", "plan_unissued")
+    previous_prefix = (incoming_retry or {}).get("reply_prefix") or ""
+    retry_kind = incoming_retry.get("kind") if incoming_retry else None
+    retry_count = int((incoming_retry or {}).get("count") or 0)
+    new_draft = get_pending_draft(state, "plan", "plan_change")
+
+    if new_draft is not None:
+        next_retry = (
+            {"kind": "plan_rework", "count": retry_count}
+            if retry_kind == "plan_rework"
+            else None
+        )
+        update: dict[str, Any] = {"retry_state": next_retry}
+        if new_draft["kind"] == "plan_change":
+            target_text = "请核对变更内容，确认前原方案保持不变。"
+            if reply is None or reply.text != target_text:
+                update["messages"] = _replace_reply_updates(reply, target_text)
+        else:
+            sanitized = sanitize_plan_messages(turn_messages, prefix=previous_prefix)
+            sanitized_reply = latest_attempt_reply(sanitized)
+            if sanitized_reply is not None and (
+                reply is None or sanitized_reply.text != reply.text
+            ):
+                update["messages"] = _replace_reply_updates(reply, sanitized_reply.text)
+        return update
+
+    reply_text = reply.text if reply else ""
+
+    def build_exhausted_update(prefix: str) -> dict[str, Any]:
+        final_text = f"{prefix}\n\n{_PLAN_EXHAUSTED_REPLY}" if prefix else _PLAN_EXHAUSTED_REPLY
+        return {
+            "messages": _replace_reply_updates(reply, final_text),
+            "pending_draft": None,
+            "retry_state": None,
+        }
+
+    def build_retry_update(
+        kind: str,
+        next_count: int,
+        hint: str,
+        prefix: str,
+    ) -> dict[str, Any]:
+        updates: list[BaseMessage] = (
+            [RemoveMessage(id=reply.id)]
+            if reply is not None and reply.id
+            else []
+        )
+        return {
+            **({"messages": updates} if updates else {}),
+            "pending_draft": None,
+            "retry_state": {
+                "kind": kind,
+                "count": next_count,
+                "hint": hint,
+                "failed_reply": reply_text or None,
+                "reply_prefix": prefix or None,
+            },
+        }
+
+    if retry_kind == "plan_rework":
+        if retry_count < max_plan_retries:
+            return build_retry_update(
+                "plan_rework", retry_count + 1, _REWORK_RETRY_HINT, previous_prefix
+            )
+        return build_exhausted_update(previous_prefix)
+
+    claimed_prefix = draft_claim_prefix(reply_text)
+    if claimed_prefix is not None:
+        effective_prefix = previous_prefix or claimed_prefix
+        unissued_count = retry_count if retry_kind == "plan_unissued" else 0
+        if unissued_count < max_unissued_retries:
+            return build_retry_update(
+                "plan_unissued",
+                unissued_count + 1,
+                _UNISSUED_DRAFT_RETRY_HINT,
+                effective_prefix,
+            )
+        return build_exhausted_update(effective_prefix)
+
+    if previous_prefix:
+        if reply_text:
+            final_text = (
+                reply_text
+                if reply_text.startswith(previous_prefix)
+                else f"{previous_prefix}\n\n{reply_text}"
+            )
+            msg_updates = (
+                _replace_reply_updates(reply, final_text)
+                if final_text != reply_text
+                else []
+            )
+        else:
+            msg_updates = [AIMessage(id=f"lc_run--{uuid4()}", content=previous_prefix)]
+        return {
+            **({"messages": msg_updates} if msg_updates else {}),
+            "pending_draft": None,
+            "retry_state": None,
+        }
+
+    if incoming_retry is not None:
+        return {"pending_draft": None, "retry_state": None}
+    return None
+
+
+def build_plan_guardrail_middleware(
+    *,
+    max_plan_retries: int = MAX_PLAN_RETRIES,
+    max_unissued_retries: int = MAX_UNISSUED_PLAN_RETRIES,
+    name: str = "PlanGuardrailMiddleware",
+) -> AgentMiddleware[WorkflowAgentState, InsuranceAgentContext]:
+    """生成绑定在顾问子图收尾阶段的护栏中间件。"""
+
+    @after_agent(state_schema=WorkflowAgentState, name=name)
+    async def _guard_plan_turn(
+        state: WorkflowAgentState,
+        runtime: Runtime[InsuranceAgentContext],
+    ) -> dict[str, Any] | None:
+        return apply_plan_guardrails(
+            state,
+            max_plan_retries=max_plan_retries,
+            max_unissued_retries=max_unissued_retries,
+        )
+
+    return _guard_plan_turn
+
+
+plan_guardrail_middleware = build_plan_guardrail_middleware()
