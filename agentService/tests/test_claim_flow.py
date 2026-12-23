@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 import unittest
@@ -56,6 +56,7 @@ from app.modules.claim.agent_router import (
 from app.usecases.factories import build_claim_service
 from app.modules.claim.agent_schemas import CLAIM_STATUSES, AgentClaimUpdate
 from app.modules.claim.schemas import DirectClaimCreate
+from app.modules.claim.service import ClaimRequestConflictError
 from app.modules.claim.router import get_claim_service, router as user_claim_router
 from app.modules.policy.service import PolicyNotFoundError
 
@@ -326,6 +327,26 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
                 claim_state(), runtime(thread_id=uuid4())
             )
         self.assertIn("关联其他会话记录", result["messages"][0].text)
+
+    async def test_replay_receipt_uses_persisted_status_and_distinguishes_content_conflict(self):
+        record = fake_claim_read(uuid4()).model_copy(update={"status": "paid"})
+        submit = AsyncMock(side_effect=[record, ClaimRequestConflictError()])
+        with (
+            patch.object(claim_workflow, "interrupt", return_value={"action": "approve"}),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                claim_service_builder=lambda _: SimpleNamespace(create_or_get_claim_from_draft=submit),
+            ),
+        ):
+            state = claim_state(record.policy_id)
+            ctx = runtime(thread_id=uuid4())
+            replay = await claim_workflow.confirm_claim_node(state, ctx)
+            conflict = await claim_workflow.confirm_claim_node(state, ctx)
+        self.assertIn("当前状态：已赔付", replay["messages"][0].text)
+        self.assertNotIn("等待审核", replay["messages"][0].text)
+        self.assertIn("内容与原申请不同", conflict["messages"][0].text)
+        self.assertNotIn("案件号", conflict["messages"][0].text)
+        self.assertIsNone(conflict["pending_draft"])
 
     async def test_route_node_clears_stale_claim_draft(self):
         router = SimpleNamespace(
@@ -784,6 +805,36 @@ class AgentClaimApiTests(unittest.TestCase):
                     data=data,
                 )
             )
+
+    def test_draft_replay_compares_original_request_including_legacy_and_race(self):
+        key = dict(user_id=self.owner, thread_id=uuid4(), draft_id=uuid4())
+        instant = datetime.now(timezone.utc).replace(microsecond=0)
+
+        def submit(**changes):
+            payload = dict(policy_id=self.owner_policy_id, description="意外摔伤", amount="100", incident_at=instant)
+            data = ClaimCreate(**(payload | changes))
+            return asyncio.run(self.service.create_or_get_claim_from_draft(**key, data=data))
+
+        first = submit()
+        session = self.session.session
+        self.assertTrue(session.scalar(text("SELECT request_fingerprint FROM claims")))
+        for legacy in (False, True):
+            if legacy:
+                session.execute(text("UPDATE claims SET request_fingerprint=NULL, approved_amount=80, status='paid'"))
+                session.commit()
+            same = submit(amount="100.00", incident_at=instant.astimezone(timezone(timedelta(hours=8))),
+                          description=" 意外摔伤 ")
+            self.assertEqual(same.id, first.id)
+            for field in (dict(amount="200"), dict(amount=None), dict(incident_at=None),
+                          dict(description="不同的出险说明"), dict(policy_id=self.other_policy_id)):
+                with self.subTest(legacy=legacy, field=field), self.assertRaises(ClaimRequestConflictError):
+                    submit(**field)
+        # 模拟两次查询之间另一个请求已提交，触发唯一索引后仍需校验内容。
+        repo = self.service.repository
+        existing = asyncio.run(repo.find_by_idempotency(key["thread_id"], key["draft_id"]))
+        with patch.object(repo, "find_by_idempotency", side_effect=[None, existing]), self.assertRaises(ClaimRequestConflictError):
+            submit(amount="200")
+        self.assertEqual(len(asyncio.run(self.service.list_claims(self.owner))), 1)
 
     def test_missing_wrong_or_unconfigured_key_is_rejected(self):
         app = self.make_app()

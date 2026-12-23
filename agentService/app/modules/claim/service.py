@@ -90,6 +90,16 @@ class ClaimAmountMismatchError(ApplicationError):
     message = "赔付金额必须与已核定金额一致，请先重新审核"
 
 
+def _request_fingerprint(data: ClaimCreate) -> str:
+    """对话和个人中心共用报案内容口径，保持原客户端请求指纹格式。"""
+    fields = [
+        str(data.policy_id), data.description,
+        format(data.amount, ".2f") if data.amount is not None else None,
+        as_utc(data.incident_at).isoformat() if data.incident_at else None,
+    ]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
 class ClaimService:
     def __init__(
         self,
@@ -224,15 +234,7 @@ class ClaimService:
         )
 
     async def create_claim(self, user_id: int, data: DirectClaimCreate) -> ClaimRead:
-        fields = [
-            str(data.policy_id),
-            data.description,
-            format(data.amount, ".2f") if data.amount is not None else None,
-            data.incident_at.astimezone(timezone.utc).isoformat()
-            if data.incident_at
-            else None,
-        ]
-        fingerprint = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        fingerprint = _request_fingerprint(data)
 
         async def replay() -> ClaimRead | None:
             existing = await self.repository.find_by_request(
@@ -282,11 +284,30 @@ class ClaimService:
         data: ClaimCreate,
     ) -> ClaimRead:
         """按 (thread_id, draft_id) 幂等创建对话报案理赔单。"""
-        existing = await self.repository.find_by_idempotency(thread_id, draft_id)
-        if existing is not None:
+        fingerprint = _request_fingerprint(data)
+
+        async def replay() -> ClaimRead | None:
+            existing = await self.repository.find_by_idempotency(thread_id, draft_id)
+            if existing is None:
+                return None
             if existing.user_id != user_id:
                 raise ClaimConflictError
+            if existing.request_fingerprint is None:
+                # 历史草稿未存指纹。审核会改变核定金额，不能比较兼容展示字段 amount。
+                matches = (
+                    existing.policy_id == data.policy_id
+                    and existing.requested_amount == data.amount
+                    and existing.description == data.description
+                    and (as_utc(existing.incident_at) if existing.incident_at else None) == data.incident_at
+                )
+            else:
+                matches = existing.request_fingerprint == fingerprint
+            if not matches:
+                raise ClaimRequestConflictError
             return (await self._hydrate_claims([existing]))[0]
+
+        if existing := await replay():
+            return existing
 
         owned = await self.policy_service.get_owned_policy_with_product(
             user_id, data.policy_id
@@ -309,15 +330,13 @@ class ClaimService:
                     incident_at=data.incident_at,
                     thread_id=thread_id,
                     draft_id=draft_id,
+                    request_fingerprint=fingerprint,
                 )
                 return self._to_read(claim, policy, product)
         except IntegrityError:
-            existing = await self.repository.find_by_idempotency(thread_id, draft_id)
-            if existing is None:
-                raise
-            if existing.user_id != user_id:
-                raise ClaimConflictError
-            return (await self._hydrate_claims([existing]))[0]
+            if existing := await replay():
+                return existing
+            raise
 
     async def list_all_claims(
         self, status: str | None = None

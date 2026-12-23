@@ -22,8 +22,10 @@ from app.agents.workflows.common import (
     resolve_thread_uuid,
 )
 from app.modules.claim import (
+    CLAIM_STATUS_LABELS,
     ClaimConflictError,
     ClaimCreate,
+    ClaimRequestConflictError,
     PolicyNotClaimableError,
     format_claim_validation_error,
     merge_claim_payload,
@@ -197,6 +199,8 @@ async def confirm_claim_node(
                 draft_id=draft_uuid,
                 data=claim_data,
             )
+    except ClaimRequestConflictError as error:
+        return {**cleared, "messages": [AIMessage(error.message)]}
     except ClaimConflictError:
         return {
             **cleared,
@@ -234,7 +238,8 @@ async def confirm_claim_node(
         f"- 关联保单：{created.product_name or '保险产品'}（{created.policy_number or created.policy_id}）",
         f"- 申请理赔金额：{amount_text}",
         f"- 出险说明：{created.description}",
-        "当前状态：已提交（等待审核）。审核结果可在「个人中心 → 理赔记录」中查看，或继续在对话中向我查询进度。",
+        f"当前状态：{CLAIM_STATUS_LABELS.get(created.status, '请查看理赔记录')}。"
+        "审核结果可在「个人中心 → 理赔记录」中查看，或继续在对话中向我查询进度。",
     ]
     return {
         **cleared,
