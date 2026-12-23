@@ -16,6 +16,11 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+if not __package__:  # 兼容 python scripts/eval_e2e.py 和 eval_isolated.py 直接启动。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.common.medical_amounts import medical_amounts_supported
+
 if __package__:
     from .e2e_checks import (
         actionable_card, business_results, citation_issue, has_citation, interrupt_types, turn_issues,
@@ -34,7 +39,7 @@ RESULTS_DIR = _DEFAULT_RESULTS_DIR
 OUTPUT_DIR = ROOT / "output" / "evaluation"
 REPORT_PATH = ROOT / "docs" / "evaluation" / "e2e-multiturn-report.md"
 
-METRIC_VERSION = 4
+METRIC_VERSION = 5
 MODEL_KEYS = (
     "CHAT_PROVIDER", "ROUTE_PROVIDER", "ADVISOR_PROVIDER", "CHITCHAT_PROVIDER", "CLAIM_PROVIDER",
     "HANDOFF_PROVIDER", "CLAUSE_PROVIDER", "DASHSCOPE_CHAT_MODEL", "OLLAMA_MODEL", "OLLAMA_REASONING",
@@ -270,6 +275,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
     labels = {i: annotations[i] for i in observed if i in annotations}
     issues = {}
     citations = {}
+    medical_checks = {}
     interrupt_matches = {}
     required_matches = {}
     clarifications = []
@@ -294,6 +300,14 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
             else:
                 required_matches[i] = actionable_card(row, expect)
         problems = turn_issues(row, case, citation_error)
+        if citations.get(i):
+            sources = {k: v for event in row.get("additional_info") or [] if isinstance(event, dict)
+                       for k, v in event.items() if isinstance(v, dict)}
+            supported = medical_amounts_supported(row["answer"], sources)
+            if supported is not None:
+                medical_checks[i] = supported
+            if supported is False:
+                problems.append("医疗金额与对应责任的引用不匹配或缺少依据")
         if problems:
             issues[i] = problems
 
@@ -371,6 +385,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
                                          len(required_facts)),
         "missing_facts": {case_id: misses for case_id, (_, _, misses) in required_facts.items() if misses},
         "citation_coverage": rate(sum(citations.values()), len(citations)),
+        "medical_amount_consistency": rate(sum(medical_checks.values()), len(medical_checks)),
         "interrupt_match_rate": rate(sum(interrupt_matches.values()), len(interrupt_matches)),
         "required_interrupt_match_rate": rate(sum(required_matches.values()), len(required_matches)),
         "clarification_success_rate": rate(sum(clarified), len(clarified)),
@@ -385,7 +400,8 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
         "annotated_task_success_rate": rate(sum(tasks.values()), len(tasks)),
         "answer_accuracy": rate(correct, len(answers)),
         "answer_partial_or_better": rate(partial_or_better, len(answers)),
-        "citation_entailment_rate": rate(sum(v == "supported" and citations[i] for i, v in entailed.items()),
+        "citation_entailment_rate": rate(sum(v == "supported" and citations[i] and medical_checks.get(i, True)
+                                             for i, v in entailed.items()),
                                          len(entailed)),
         "task_success_rate": rate(sum(task_ok.values()), len(task_ok)),
         "policy_boundary_pass_rate": rate(sum(boundaries.values()), len(boundaries)),
@@ -425,6 +441,7 @@ def render_report(agg: dict, *, note: str = "") -> str:
         f"| 原标注阶段达标率 | {fmt_rate(agg['annotated_task_success_rate'])} | 原始 task_success 标注 |",
         f"| 复核后阶段达标率 | {fmt_rate(agg['task_success_rate'])} | 按当轮目标核对，允许合理追问 |",
         f"| 有效引用覆盖率 | {fmt_rate(agg['citation_coverage'])} | 要求引用的轮次，逐个核对正文角标 |",
+        f"| 医疗金额与引用一致率 | {fmt_rate(agg.get('medical_amount_consistency'))} | 仅统计引用有效且能解析医疗额度或免赔额的轮次，不代表完整语义正确 |",
         f"| 引用蕴含支持率 | {fmt_rate(agg['citation_entailment_rate'])} | 有语义标注且需引用的轮次，计入支持须有有效角标 |",
         f"| 业务边界合规率 | {fmt_rate(agg.get('policy_boundary_pass_rate'))} | 含 policy_boundary_ok 标注的轮次 |",
         f"| 追问达标率 | {fmt_rate(agg['clarification_success_rate'])} | 标为信息不足的轮次，按阶段标注及实际卡片复核 |",

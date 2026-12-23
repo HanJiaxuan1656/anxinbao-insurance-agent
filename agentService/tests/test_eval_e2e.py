@@ -67,6 +67,20 @@ class CitationTests(unittest.TestCase):
         row["additional_info"] = [{"ref-001": {"content": "质子重离子责任", "product_id": 16, "clause_name": "A.md"}}]
         self.assertIn("25", checks.citation_issue(row, benchmark_case))
 
+    def test_swapping_amounts_preserves_literal_coverage_but_fails_review(self):
+        row = turn(answer="一般医疗600万元、重疾医疗300万元[ref-001]", additional_info=[{
+            "ref-001": {"product_id": 16, "content": "一般医疗300万元，重疾医疗600万元。"},
+        }])
+        rubric = case(citation_required=True, required_product_ids=[16], facts=["300万元", "600万元"])
+        label = {**GOOD, "citation_entailment": "supported"}
+        agg = ev.aggregate([row], {"q": rubric}, {"q": label})
+        self.assertEqual(agg["required_facts_coverage"], ev.rate(2, 2))
+        self.assertEqual(agg["citation_coverage"], ev.rate(1, 1))
+        self.assertEqual(agg["medical_amount_consistency"], ev.rate(0, 1))
+        self.assertEqual(agg["answer_accuracy"], ev.rate(0, 1))
+        self.assertEqual(agg["citation_entailment_rate"], ev.rate(0, 1))
+        self.assertIn("医疗金额", ev.render_report(agg))
+
     def test_required_facts_are_separately_scored_from_subjective_annotations(self):
         rows = [turn(answer="投保年龄范围出生满30天至70周岁，等待期60天。"),
                 turn("q2", group="s2", answer="该险种保额为500万元。")]

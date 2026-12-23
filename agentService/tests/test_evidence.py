@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -6,6 +7,38 @@ from app.agents.tools import query_product_clause, list_my_policies
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_medical_amounts_are_bound_to_their_benefit_and_local_references(self):
+        sources = {
+            "ref-001": {"product_id": 16, "content": "年度一般医疗保险金额为 300 万元。"},
+            "ref-002": {"product_id": 16, "content": "年度重大疾病医疗保险金额为 600 万元。"},
+            "ref-003": {"product_id": 16, "content": "扣除免赔额1万元，年度给付限额为300万元。",
+                        "section_path": ["第三条 一般医疗保险金"]},
+        }
+        turn = [HumanMessage("一般住院和重疾医疗保障额度分别是多少？"),
+                AIMessage("", tool_calls=[dict(name="query_product_clause", id="a", args={"product_id": 16})]),
+                ToolMessage(json.dumps(sources), name="query_product_clause", tool_call_id="a")]
+        good = (
+            "**一般住院医疗额度**：年度最高 300 万元[ref-001]。重大疾病医疗额度600万元[ref-002]。",
+            "一般医疗3,000,000元，重疾医疗600万[ref-001][ref-002]。",
+            "一般医疗年度给付限额为300万元，免赔额10,000元。[ref-003]",
+            "**一般医疗保险金**：年度保额300万[ref-001]。重疾医疗保险金：年度保额600万[ref-002]。",
+        )
+        bad = (
+            good[0].replace("300", "600").replace("额度600", "额度300"),
+            "一般医疗600万元、重疾医疗300万元[ref-001][ref-002]",
+            "一般医疗300万元[ref-002]。重大疾病医疗600万元[ref-001]",
+            "一般医疗200万[ref-001]。",
+            "**一般医疗保险金**：年度保额600万[ref-001]。重疾医疗保险金：年度保额300万[ref-002]。",
+            "免赔额300万元[ref-003]。",
+            "一般医疗300万[ref-001]，重大疾病医疗300万。",
+        )
+        for text in good:
+            with self.subTest(text=text):
+                self.assertEqual(guarded(turn, AIMessage(text)).text, text)
+        for text in bad:
+            with self.subTest(text=text):
+                self.assertIn("无法核实", guarded(turn, AIMessage(text)).text)
+
     def test_degraded_mixed_query(self):
         messages = [HumanMessage("查保单，牙科能报销吗"), ToolMessage(
             name="list_my_policies", tool_call_id="p", content='[{"policy_number":"P12","status":"active"}]')]

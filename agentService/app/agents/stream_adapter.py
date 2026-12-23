@@ -221,6 +221,7 @@ class AgentStreamRun:
         )
 
         wait_for_plan = self._defer_output
+        wait_for_evidence = False
         streamed_text = ""
         preamble_filter = _ToolPreambleFilter()
         pending_clause = ""
@@ -238,11 +239,13 @@ class AgentStreamRun:
                     )
                     if isinstance(sse_data, dict):
                         merge_additional_info(self._collected_info, sse_data)
+                        # 先发原文，正文等证据校验完成再发，避免先展示错误金额再替换。
+                        if any(key.startswith("ref-") for key in sse_data):
+                            wait_for_evidence = True
                     yield StreamAdditionalInfo(data=sse_data)
                     continue
 
-                if wait_for_plan:
-                    # 仅在恢复驳回重跑或已命中写草稿/草稿宣言后暂停增量输出，避免生产全量缓冲阻塞首字。
+                if wait_for_plan or wait_for_evidence:
                     continue
 
                 message, metadata = payload
@@ -271,7 +274,7 @@ class AgentStreamRun:
                     streamed_text += text
                     yield StreamTextDelta(text=text)
 
-        if not wait_for_plan:
+        if not wait_for_plan and not wait_for_evidence:
             if pending_clause:
                 streamed_text += pending_clause
                 yield StreamTextDelta(text=pending_clause)

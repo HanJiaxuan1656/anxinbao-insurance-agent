@@ -366,6 +366,21 @@ class ChatServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("未能生成", next(e.data for e in rest if e.event == "replace"))
 
+    async def test_cited_amount_is_not_streamed_before_evidence_check(self):
+        async def chunks(*args, **kwargs):
+            self.model.calls += 1
+            yield (), "custom", {"type": "additional_info", "data": {
+                "ref-001": {"content": "一般医疗300万元", "product_id": 16},
+            }}
+            yield (), "messages", (AIMessageChunk(content="一般医疗600万元[ref-001]"), {"langgraph_node": "model"})
+
+        self.model.astream = chunks
+        self.model.final_message = AIMessage(content="当前条款无法核实该金额。")
+        events = await self.service.prepare_chat(7, self.request)
+        result = [event async for event in events]
+        self.assertEqual([e.event for e in result], ["additional_info", "message", "done"])
+        self.assertEqual(result[1].data, self.model.final_message.text)
+
     async def test_draft_tokens_wait_for_the_validated_message_before_the_card(self):
         async def stream_draft(*args, **kwargs):
             self.model.calls += 1

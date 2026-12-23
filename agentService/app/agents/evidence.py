@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware import wrap_model_call
 
 from app.agents.workflows.common import last_real_user_index
+from app.common.medical_amounts import medical_amounts_supported
 from app.core.capabilities import capabilities
 
 UNAVAILABLE = "条款检索暂不可用，暂时无法核实保障范围，请稍后重试。"
@@ -80,10 +81,11 @@ def guarded(messages, response, *, turn_start: int | None = None, ignore_questio
                 if key in seen_refs:
                     failed = True
                 seen_refs.add(key)
-                if (isinstance(row, dict) and row.get("content") and row.get("product_id")
+                if (isinstance(row, dict) and isinstance(row.get("content"), str)
+                        and row["content"].strip() and row.get("product_id")
                         and row["product_id"] == requested.get(msg.tool_call_id)):
                     pid = row["product_id"]
-                    evidence[key] = pid
+                    evidence[key] = row
                     if isinstance(row.get("clause_name"), str) and row["clause_name"].strip():
                         product_labels.setdefault(pid, row["clause_name"].strip())
 
@@ -107,8 +109,12 @@ def guarded(messages, response, *, turn_start: int | None = None, ignore_questio
     if (capabilities.retrieval is not False and not failed and not empty and refs
             and response.text.lower().count("[ref-") == len(REF.findall(response.text))
             and refs <= evidence.keys()):
+        if medical_amounts_supported(response.text, evidence) is False:
+            return response.model_copy(update={
+                "content": "根据本轮引用的条款，无法核实回答中的医疗额度或免赔额。请核对条款原文，或指定一项保障重新查询。"
+            })
         requested_products = {pid for pid in requested.values() if pid is not None}
-        cited_products = {evidence[r] for r in refs}
+        cited_products = {evidence[r]["product_id"] for r in refs}
         missing_products = sorted(requested_products - cited_products)
         if not missing_products:
             return response
