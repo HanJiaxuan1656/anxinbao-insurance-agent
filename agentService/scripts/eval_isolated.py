@@ -26,7 +26,7 @@ else:
 SERVICE = ev.ROOT / "agentService"
 BASELINE = ev.RESULTS_DIR / "e2e-multiturn-20261214-150518-pooled"
 POLICY = "one_active_policy_product_4"
-EMPTY_TABLES = ("users chat_threads claims human_handoff_tickets insurance_plans "
+EMPTY_TABLES = ("users chat_threads claims human_handoff_tickets agent_audit_logs insurance_plans "
                 "insurance_plan_items insurance_plan_confirmations policies orders premium_quotes").split()
 CATALOG = ("products product_underwriting_rules rag_ingestion_manifest parent_chunks product_pricing_bindings product_pricing_schemas "
            "insurer_api_adapters rate_plans rate_table_files rate_table_items").split()
@@ -196,7 +196,7 @@ def observe(db, uid, rows):
         "SELECT product_id,total_premium,pricing_mode FROM premium_quotes WHERE user_id=%s ORDER BY created_at", (uid,))]
     for kind, query in {
         "plan_confirm": "SELECT id::text,status,NULL FROM insurance_plans WHERE user_id=%s",
-        "claim_confirm": ("SELECT COALESCE(claim_number,id::text),status,draft_id::text,amount,product_id "
+        "claim_confirm": ("SELECT COALESCE(claim_number,id::text),status,draft_id::text,requested_amount,product_id "
                           "FROM claims WHERE user_id=%s AND thread_id=%s"),
         "handoff_confirm": ("SELECT id::text,status,draft_id::text,contact_name,contact_phone "
                             "FROM human_handoff_tickets WHERE user_id=%s AND thread_id=%s"),
@@ -221,34 +221,131 @@ def observe(db, uid, rows):
 
 
 def install_meter():
+    from time import perf_counter
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.tracers.context import register_configure_hook
 
     usage, tools = Counter(), Counter()
 
+    def _empty_turn() -> dict:
+        return {
+            "llm_calls": 0,
+            "llm_elapsed_ms": 0.0,
+            "first_llm_ttft_ms": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "tool_calls": 0,
+            "tool_elapsed_ms": 0.0,
+            "tool_breakdown": {},
+        }
+
     class Meter(BaseCallbackHandler):
         run_inline = True
 
-        def on_chat_model_start(self, serialized, messages, **kwargs):
-            usage["started"] += 1
+        def __init__(self):
+            self._turn = _empty_turn()
+            self._turn_started: float | None = None
+            self._llm_starts: dict[object, list] = {}
+            self._tool_starts: dict[object, tuple[float, str]] = {}
 
-        def on_llm_end(self, response, **kwargs):
+        def begin_turn(self) -> None:
+            self._turn = _empty_turn()
+            self._turn_started = perf_counter()
+            self._llm_starts.clear()
+            self._tool_starts.clear()
+
+        def end_turn(self) -> dict:
+            data = {
+                **self._turn,
+                "llm_elapsed_ms": round(self._turn["llm_elapsed_ms"], 2),
+                "tool_elapsed_ms": round(self._turn["tool_elapsed_ms"], 2),
+                "tool_breakdown": {
+                    name: {
+                        "calls": item["calls"],
+                        "errors": item["errors"],
+                        "elapsed_ms": round(item["elapsed_ms"], 2),
+                    }
+                    for name, item in self._turn["tool_breakdown"].items()
+                },
+            }
+            self._turn_started = None
+            return data
+
+        def on_chat_model_start(self, serialized, messages, *, run_id=None, **kwargs):
+            usage["started"] += 1
+            self._turn["llm_calls"] += 1
+            if run_id is not None:
+                self._llm_starts[run_id] = [perf_counter(), None]
+
+        def on_llm_new_token(self, token, *, run_id=None, **kwargs):
+            if run_id is None or not token:
+                return
+            entry = self._llm_starts.get(run_id)
+            if entry is not None and entry[1] is None:
+                now = perf_counter()
+                entry[1] = round((now - entry[0]) * 1000, 2)
+                if self._turn["first_llm_ttft_ms"] is None and self._turn_started is not None:
+                    self._turn["first_llm_ttft_ms"] = round((now - self._turn_started) * 1000, 2)
+
+        def on_llm_end(self, response, *, run_id=None, **kwargs):
             usage["finished"] += 1
+            if run_id is not None:
+                entry = self._llm_starts.pop(run_id, None)
+                if entry is not None:
+                    self._turn["llm_elapsed_ms"] += (perf_counter() - entry[0]) * 1000
             if not response.generations or not response.generations[0]:
                 return
             msg = getattr(response.generations[0][0], "message", None)
             if getattr(msg, "usage_metadata", None):
                 usage["reported_usage"] += 1
                 for key in ("input_tokens", "output_tokens", "total_tokens"):
-                    usage[key] += msg.usage_metadata.get(key, 0)
+                    value = msg.usage_metadata.get(key, 0)
+                    usage[key] += value
+                    self._turn[key] += value
 
-        def on_tool_start(self, serialized, input_str, **kwargs):
-            tools[(serialized or {}).get("name", "unknown")] += 1
+        def on_llm_error(self, error, *, run_id=None, **kwargs):
+            if run_id is not None:
+                entry = self._llm_starts.pop(run_id, None)
+                if entry is not None:
+                    self._turn["llm_elapsed_ms"] += (perf_counter() - entry[0]) * 1000
 
+        def on_tool_start(self, serialized, input_str, *, run_id=None, **kwargs):
+            name = (serialized or {}).get("name", "unknown")
+            tools[name] += 1
+            self._turn["tool_calls"] += 1
+            if run_id is not None:
+                self._tool_starts[run_id] = (perf_counter(), name)
+
+        def _finish_tool(self, run_id, *, failed: bool = False):
+            if run_id is None:
+                return
+            entry = self._tool_starts.pop(run_id, None)
+            if entry is None:
+                return
+            started, name = entry
+            elapsed_ms = (perf_counter() - started) * 1000
+            self._turn["tool_elapsed_ms"] += elapsed_ms
+            bucket = self._turn["tool_breakdown"].setdefault(
+                name, {"calls": 0, "errors": 0, "elapsed_ms": 0.0}
+            )
+            bucket["calls"] += 1
+            bucket["elapsed_ms"] += elapsed_ms
+            if failed:
+                bucket["errors"] += 1
+
+        def on_tool_end(self, output, *, run_id=None, **kwargs):
+            self._finish_tool(run_id)
+
+        def on_tool_error(self, error, *, run_id=None, **kwargs):
+            self._finish_tool(run_id, failed=True)
+
+    meter_obj = Meter()
     meter = ContextVar("eval_meter", default=None)
-    meter.set(Meter())
+    meter.set(meter_obj)
     register_configure_hook(meter, inheritable=True)
-    return usage, tools
+    return usage, tools, meter_obj
 
 
 def save_json(path, obj):
@@ -262,21 +359,28 @@ async def collect(groups):
     cases = [c for rows in groups.values() for c in rows]
     if not 1 <= len(cases) <= 45:
         raise ValueError("请选择一个批次或一组完整会话，单次实测上限为 45 轮")
-    usage, tools = install_meter()
+    usage, tools, turn_meter = install_meter()
     out = ev.ROOT / "output" / "evaluation" / datetime.now().strftime("isolated-%Y%m%d-%H%M%S-%f")
     out.mkdir(parents=True, exist_ok=False)
     bench = out / "benchmark.jsonl"
     bench.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases), encoding="utf8")
-    meta = ev.capture_manifest(bench, {**dotenv_values(SERVICE / ".env"), **os.environ})
-    meta.update(metric_version=ev.METRIC_VERSION, collected_at=datetime.now().astimezone().isoformat(),
-                case_ids=[c["id"] for c in cases], schema_removed=False, transport="ASGITransport")
+    env_map = {**dotenv_values(SERVICE / ".env"), **os.environ}
+    meta = ev.capture_manifest(bench, env_map)
+    meta.update(
+        metric_version=ev.METRIC_VERSION,
+        collected_at=datetime.now().astimezone().isoformat(),
+        case_ids=[c["id"] for c in cases],
+        rag_enable_rerank=bool(getattr(settings.rag, "enable_rerank", True)),
+        schema_removed=False,
+        transport="ASGITransport",
+    )
     save_json(out / "run.json", meta)
     audit, errors, count = {}, 0, 0
     async with isolated_app(settings) as (client, db):
         for name, questions in groups.items():
             uid, headers = await new_user(client, db, name, questions)
             prev_usage, prev_tools = usage.copy(), tools.copy()
-            rows = await ev.collect_session(client, headers, name, questions)
+            rows = await ev.collect_session(client, headers, name, questions, turn_meter=turn_meter)
             with (out / "records.jsonl").open("a", encoding="utf8") as stream:
                 for row in rows:
                     stream.write(json.dumps(row, ensure_ascii=False) + "\n")

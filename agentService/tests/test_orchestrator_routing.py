@@ -59,9 +59,15 @@ class ValidationRoutingTests(unittest.IsolatedAsyncioTestCase):
         return await self.generate(graph, config)
 
     async def generate(self, graph, config):
+        from contextlib import asynccontextmanager
+        from app.agents.dependencies import agent_deps_scope
+
+        @asynccontextmanager
+        async def dummy_session():
+            yield object()
+
         with (
-            patch.object(plan, "AsyncSessionFactory"),
-            patch.object(claim, "AsyncSessionFactory"),
+            agent_deps_scope(session_factory=dummy_session),
             patch.object(
                 InsurancePlanService, "validate_plan_products", side_effect=lambda data: data
             ),

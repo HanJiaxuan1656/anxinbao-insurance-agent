@@ -5,11 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.pagination import LEGACY_LIST_LIMIT, paginate_scalars
 from app.common.schemas import PaginationParams
-from app.modules.pricing.catalog_cache import (
-    CachedProductData,
-    is_cacheable_session,
-    product_catalog_cache,
-)
+from app.infra.cache import is_cacheable_session
+from app.modules.product.cache import CachedProductData, product_catalog_cache
 from app.modules.product.models import Product
 
 

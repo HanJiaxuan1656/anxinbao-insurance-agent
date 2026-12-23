@@ -18,7 +18,7 @@ _TABLE_DDL: dict[str, tuple[str, ...]] = {
         CREATE TABLE users (
             id INTEGER PRIMARY KEY,
             username VARCHAR(80) NOT NULL UNIQUE,
-            email VARCHAR(160),
+            email VARCHAR(160) NOT NULL UNIQUE,
             password_hash VARCHAR(255) NOT NULL DEFAULT '',
             display_name VARCHAR(100),
             role VARCHAR(30) NOT NULL DEFAULT 'user',
@@ -192,9 +192,9 @@ _TABLE_DDL: dict[str, tuple[str, ...]] = {
             pricing_mode VARCHAR(30) NOT NULL,
             expires_at DATETIME NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-            pricing_schema_id CHAR(32),
+            pricing_schema_id CHAR(32) REFERENCES product_pricing_schemas(id),
             schema_version VARCHAR(80),
-            adapter_id CHAR(32),
+            adapter_id CHAR(32) REFERENCES insurer_api_adapters(id),
             answers JSON,
             external_request JSON,
             external_response JSON

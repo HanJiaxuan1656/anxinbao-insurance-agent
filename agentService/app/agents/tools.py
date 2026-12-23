@@ -6,21 +6,18 @@ from dataclasses import dataclass
 from uuid import UUID
 import json
 import re
-import time
 import unicodedata
 from typing import Annotated, Any, Literal
-from weakref import WeakKeyDictionary
 from langgraph.config import get_config, get_stream_writer
 from langgraph.types import Command
 from langchain_core.messages import ToolMessage
 from fastapi.encoders import jsonable_encoder
 
 from app.common.schemas import PaginationParams
-from app.infra.database import AsyncSessionFactory
-from app.modules.product.service import ProductService
-from app.usecases.recommendation import CandidateRecommendationService
+from app.infra.cache import AsyncTTLCache
 from langchain.tools import ToolRuntime, tool
 from pydantic import Field, ValidationError
+from app.agents.dependencies import get_agent_deps
 from app.agents.schemas import InsuranceAgentContext
 from app.modules.claim.schemas import ClaimCreate
 from app.modules.human_ticket.schemas import HandoffTicketDraft
@@ -32,21 +29,12 @@ from app.modules.insurance_plan.schemas import (
     InsurancePlanCreate,
     InsurancePlanRead,
 )
-from app.usecases.factories import (
-    build_candidate_recommendation_service,
-    build_claim_service,
-    build_insurance_plan_service,
-    build_policy_service,
-    build_pricing_service,
-    build_product_service,
-)
 from app.modules.pricing.catalog_cache import clear_catalog_cache
 from app.modules.pricing.exceptions import (
     InvalidPricingParamsError,
     ProductNotQuotableError,
 )
 from app.modules.pricing.schemas import QuoteCreate
-from app.modules.pricing.service import PricingService
 from app.modules.product.schemas import CandidateCategories, CandidateLimit, InsuredAge, PremiumThreshold
 
 ClauseTopK = Annotated[int, Field(ge=1, le=10)]
@@ -58,17 +46,6 @@ _PRODUCT_NAME_PUNCTUATION = re.compile(
     r"[\s()\[\]{}<>“”\"'·、,，.。:：;；!！?？\-_/\\|]+"
 )
 _PRODUCT_NAME_CACHE_TTL_SECONDS = 60.0
-_DEFAULT_SESSION_FACTORY = AsyncSessionFactory
-_DEFAULT_PRODUCT_SERVICE = ProductService
-_BUILTIN_PRODUCT_SERVICE = ProductService
-_DEFAULT_PRICING_SERVICE = PricingService
-_DEFAULT_RECOMMENDATION_SERVICE = CandidateRecommendationService
-
-
-def _resolve_product_service(session: Any) -> ProductService:
-    if ProductService is _BUILTIN_PRODUCT_SERVICE:
-        return build_product_service(session)
-    return ProductService(session)
 
 
 @dataclass(frozen=True)
@@ -83,56 +60,23 @@ class _ProductNameEntry:
     status: str
 
 
-_product_name_cache: tuple[float, tuple[_ProductNameEntry, ...]] | None = None
-_product_name_cache_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
-
-
-def _get_product_cache_lock() -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    lock = _product_name_cache_locks.get(loop)
-    if lock is None:
-        lock = asyncio.Lock()
-        _product_name_cache_locks[loop] = lock
-    return lock
+_product_name_cache = AsyncTTLCache(ttl_seconds=_PRODUCT_NAME_CACHE_TTL_SECONDS)
 
 
 def clear_product_name_cache() -> None:
     """清空产品名称解析的进程内缓存，便于产品变更或测试隔离。"""
-    global _product_name_cache
-    _product_name_cache = None
+    _product_name_cache.clear()
     clear_catalog_cache()
 
 
 async def _load_active_products_for_resolution() -> list[Any]:
-    """读取在售产品用于名称解析；未替换依赖时复用短 TTL 并发安全内存缓存。"""
-    global _product_name_cache
-    use_cache = (
-        AsyncSessionFactory is _DEFAULT_SESSION_FACTORY
-        and ProductService is _DEFAULT_PRODUCT_SERVICE
-    )
-    now = time.monotonic()
-    if use_cache and _product_name_cache is not None:
-        cached_at, cached_entries = _product_name_cache
-        if now - cached_at < _PRODUCT_NAME_CACHE_TTL_SECONDS:
-            return list(cached_entries)
+    """读取在售产品用于名称解析；默认复用单飞短 TTL 内存缓存。"""
+    deps = get_agent_deps()
 
-    if not use_cache:
-        async with AsyncSessionFactory() as session:
-            products = await _resolve_product_service(session).list_products()
-        return list(products)
-
-    # 使用单飞异步锁防缓存击穿，过期瞬间只允许一个协程回源查库。
-    async with _get_product_cache_lock():
-        now = time.monotonic()
-        if _product_name_cache is not None:
-            cached_at, cached_entries = _product_name_cache
-            if now - cached_at < _PRODUCT_NAME_CACHE_TTL_SECONDS:
-                return list(cached_entries)
-
-        async with AsyncSessionFactory() as session:
-            products = await _resolve_product_service(session).list_products()
-
-        entries = tuple(
+    async def _fetch() -> tuple[_ProductNameEntry, ...]:
+        async with deps.session_factory() as session:
+            products = await deps.product_service_builder(session).list_products()
+        return tuple(
             _ProductNameEntry(
                 id=int(product.id),
                 name=str(product.name),
@@ -143,8 +87,14 @@ async def _load_active_products_for_resolution() -> list[Any]:
             )
             for product in products
         )
-        _product_name_cache = (time.monotonic(), entries)
-        return list(entries)
+
+    if not deps.use_product_name_cache:
+        async with deps.session_factory() as session:
+            products = await deps.product_service_builder(session).list_products()
+        return list(products)
+
+    entries = await _product_name_cache.get_or_load("active_products", _fetch)
+    return list(entries)
 
 
 def normalize_product_name(value: str) -> str:
@@ -209,12 +159,9 @@ async def query_candidate_products(
         insured_age: 被保人实际周岁（0 到 105），已知时必须传入，先筛选投保年龄再按价格取候选。
     """
 
-    async with AsyncSessionFactory() as session:
-        service = (
-            build_candidate_recommendation_service(session)
-            if CandidateRecommendationService is _DEFAULT_RECOMMENDATION_SERVICE
-            else CandidateRecommendationService(session)
-        )
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.recommendation_service_builder(session)
         products = await service.list_candidates(
             categories,
             premium_min,
@@ -292,12 +239,9 @@ async def get_product_pricing_schema(
 
     在为用户做精确保费试算前调用本工具，确认需要提供的参数键名（如 plan_code、insured.age 等）和合法选项。
     """
-    async with AsyncSessionFactory() as session:
-        service = (
-            build_pricing_service(session)
-            if PricingService is _DEFAULT_PRICING_SERVICE
-            else PricingService(session)
-        )
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.pricing_service_builder(session)
         try:
             schema = await service.get_pricing_schema(product_id)
         except ProductNotQuotableError as exc:
@@ -317,12 +261,9 @@ async def calculate_premium_quote(
         product_id: 保险产品 ID。
         answers: 按 get_product_pricing_schema 返回的 fields[*].key 填写的试算参数字典。
     """
-    async with AsyncSessionFactory() as session:
-        service = (
-            build_pricing_service(session)
-            if PricingService is _DEFAULT_PRICING_SERVICE
-            else PricingService(session)
-        )
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.pricing_service_builder(session)
         try:
             quote = await service.create_quote(
                 user_id=runtime.context.user_id,
@@ -399,8 +340,9 @@ async def list_my_policies(
     policy_id: UUID | None = None,
 ) -> dict[str, Any]:
     """按页查询本人保单，每页 10 条。has_more 为真时可翻页，指定 policy_id 可查单条。"""
-    async with AsyncSessionFactory() as session:
-        service = build_policy_service(session)
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.policy_service_builder(session)
         if policy_id:
             policies = [await service.get_policy(runtime.context.user_id, policy_id)]
             more = False
@@ -436,8 +378,9 @@ async def list_my_claims(
     claim_id: UUID | None = None,
 ) -> dict[str, Any]:
     """每页查询本人 10 条理赔摘要。has_more 表示可翻页，传 claim_id 获取说明和审核备注。"""
-    async with AsyncSessionFactory() as session:
-        service = build_claim_service(session)
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.claim_service_builder(session)
         if claim_id:
             claim = await service.get_claim(runtime.context.user_id, claim_id)
             return jsonable_encoder({"items": [claim], "has_more": False})
@@ -483,8 +426,9 @@ async def find_insurance_plan(
     查询已经保存到数据库的当前用户的保险推荐方案。
     """
 
-    async with AsyncSessionFactory() as session:
-        service = build_insurance_plan_service(session)
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.insurance_plan_service_builder(session)
         plans: list[InsurancePlanRead] = await service.find_plan(
             user_id=runtime.context.user_id
         )
@@ -502,8 +446,9 @@ async def find_personal_profile(
     多个快照分别返回，不能擅自合并为同一个人的最新画像。
     只读取已保存的方案画像，不从聊天记录推断，也不查询其他用户。
     """
-    async with AsyncSessionFactory() as session:
-        service = build_insurance_plan_service(session)
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        service = deps.insurance_plan_service_builder(session)
         result = await service.find_personal_profile(
             user_id=runtime.context.user_id
         )
@@ -519,8 +464,9 @@ async def _prepare_plan_change(
         runtime.stream_writer({"type": "plan_draft_pending"})
     change = None
     try:
-        async with AsyncSessionFactory() as session:
-            change = await build_insurance_plan_service(session).prepare_change(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            change = await deps.insurance_plan_service_builder(session).prepare_change(
                 runtime.context.user_id, request, replacement
             )
         text = "变更草稿已生成，等待用户确认，尚未修改或删除任何方案。"

@@ -18,6 +18,7 @@ from app.agents.schemas import (
     RetryKind,
     RetryState,
 )
+from app.core.config import settings
 
 _REF_MARKER_PATTERN = re.compile(r"\[ref-\d+\]", re.IGNORECASE)
 
@@ -68,6 +69,50 @@ def extract_turn_clause_sources(messages: Sequence[BaseMessage]) -> AdditionalIn
     return sources
 
 
+def _message_char_len(message: BaseMessage) -> int:
+    text = message.text if isinstance(message.text, str) else str(message.content or "")
+    extra = 0
+    if isinstance(message, AIMessage) and message.tool_calls:
+        extra = len(json.dumps(message.tool_calls, ensure_ascii=False, default=str))
+    return len(text) + extra
+
+
+def _trim_history_segments(
+    history: list[BaseMessage],
+    *,
+    max_turns: int,
+    max_chars: int,
+    current_chars: int,
+) -> list[BaseMessage]:
+    """按完整用户轮次从新到旧裁剪历史消息，保证当前轮次与工具链不被截断。"""
+    if not history:
+        return []
+    # 按真实 HumanMessage 切分为历史轮次（开头的无主 AI 消息并入首段）。
+    turns: list[list[BaseMessage]] = []
+    for msg in history:
+        if isinstance(msg, HumanMessage) or not turns:
+            turns.append([msg])
+        else:
+            turns[-1].append(msg)
+
+    kept_turns: list[list[BaseMessage]] = []
+    used_chars = current_chars
+    for turn in reversed(turns):
+        if len(kept_turns) >= max_turns:
+            break
+        turn_chars = sum(_message_char_len(msg) for msg in turn)
+        if kept_turns and used_chars + turn_chars > max_chars:
+            break
+        if not kept_turns and used_chars + turn_chars > max_chars:
+            # 即使单轮历史超预算，仍优先裁剪而非挤爆上下文（当前轮次始终保留）。
+            break
+        kept_turns.append(turn)
+        used_chars += turn_chars
+
+    kept_turns.reverse()
+    return [msg for turn in kept_turns for msg in turn]
+
+
 def build_dialogue_context(
     messages: list[BaseMessage],
     *,
@@ -76,8 +121,10 @@ def build_dialogue_context(
     retry_state: RetryState | None = None,
     retry_anchor: int | None = None,
     hint_id: str | None = None,
+    max_history_turns: int | None = None,
+    max_history_chars: int | None = None,
 ) -> list[BaseMessage]:
-    """统一消息投影：隔离历史子图工具链与旧引用角标，并将当前重试提示临时注入锚点而不入库。"""
+    """统一消息投影：隔离历史子图工具链与旧引用角标，按窗口/预算裁剪历史，并临时注入重试提示。"""
     allowed = frozenset(allowed_tool_names)
     last_user_idx = last_real_user_index(messages)
     anchor = (
@@ -85,34 +132,36 @@ def build_dialogue_context(
         if retry_anchor is not None and retry_state
         else len(messages)
     )
-    cleaned: list[BaseMessage] = []
+    history_cleaned: list[BaseMessage] = []
+    current_cleaned: list[BaseMessage] = []
     allowed_call_ids: set[str] = set()
     retry_injected = False
 
-    def inject_retry_prompt() -> None:
+    def inject_retry_prompt(target: list[BaseMessage]) -> None:
         nonlocal retry_injected
         if retry_injected or not retry_state:
             return
         retry_injected = True
         failed_reply = retry_state.get("failed_reply")
         if failed_reply:
-            cleaned.append(AIMessage(content=failed_reply))
+            target.append(AIMessage(content=failed_reply))
         hint = retry_state.get("hint")
         if hint:
-            cleaned.append(
+            target.append(
                 HumanMessage(id=hint_id or f"retry-{uuid4().hex}", content=hint)
             )
 
     for index, message in enumerate(messages):
-        if index == anchor:
-            inject_retry_prompt()
         in_current_turn = last_user_idx >= 0 and index >= last_user_idx
+        target = current_cleaned if in_current_turn else history_cleaned
+        if index == anchor:
+            inject_retry_prompt(current_cleaned if last_user_idx >= 0 and index >= last_user_idx else history_cleaned)
         if not in_current_turn or not allowed:
             if (
                 isinstance(message, HumanMessage)
                 and not message.additional_kwargs.get("internal_instruction")
             ):
-                cleaned.append(message)
+                target.append(message)
             elif (
                 isinstance(message, AIMessage)
                 and not message.tool_calls
@@ -121,14 +170,14 @@ def build_dialogue_context(
             ):
                 text = strip_ref_markers(message.text) if strip_refs else message.text
                 if text:
-                    cleaned.append(
+                    target.append(
                         AIMessage(content=text) if strip_refs else message
                     )
             continue
 
         if isinstance(message, HumanMessage):
             if not message.additional_kwargs.get("internal_instruction"):
-                cleaned.append(message)
+                target.append(message)
         elif isinstance(message, AIMessage):
             if message.tool_calls:
                 valid_calls = [
@@ -142,17 +191,42 @@ def build_dialogue_context(
                     call_id = call.get("id")
                     if call_id:
                         allowed_call_ids.add(str(call_id))
-                cleaned.append(AIMessage(content="", tool_calls=valid_calls))
+                target.append(AIMessage(content="", tool_calls=valid_calls))
             elif message.text and not message.additional_kwargs.get(
                 "internal_instruction"
             ):
-                cleaned.append(message)
+                target.append(message)
         elif isinstance(message, ToolMessage):
             if message.tool_call_id and str(message.tool_call_id) in allowed_call_ids:
-                cleaned.append(message)
+                target.append(message)
 
-    inject_retry_prompt()
-    return cleaned
+    inject_retry_prompt(current_cleaned)
+
+    turns_limit = (
+        settings.llm.max_history_turns if max_history_turns is None else max_history_turns
+    )
+    chars_limit = (
+        settings.llm.max_history_chars if max_history_chars is None else max_history_chars
+    )
+    if last_user_idx < 0:
+        # 没有真实用户消息时按整体序列裁剪（保留最新非空片段）
+        current_chars = 0
+        kept_history = _trim_history_segments(
+            history_cleaned,
+            max_turns=max(1, turns_limit),
+            max_chars=max(1, chars_limit),
+            current_chars=current_chars,
+        )
+        return kept_history + current_cleaned
+
+    current_chars = sum(_message_char_len(msg) for msg in current_cleaned)
+    kept_history = _trim_history_segments(
+        history_cleaned,
+        max_turns=max(0, turns_limit),
+        max_chars=max(0, chars_limit),
+        current_chars=current_chars,
+    )
+    return kept_history + current_cleaned
 
 
 def clear_draft_and_retry_state() -> dict[str, None]:

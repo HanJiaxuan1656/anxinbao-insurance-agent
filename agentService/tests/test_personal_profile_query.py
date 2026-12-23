@@ -94,7 +94,7 @@ class ProfileQueryTests(unittest.IsolatedAsyncioTestCase):
         with self.engine.begin() as connection:
             create_sqlite_tables(connection, tables=("users", "insurance_plans"))
             connection.execute(text(
-                "INSERT INTO users (id, username) VALUES (:u1, 'owner'), (:u2, 'other'), (:u3, 'empty')"
+                "INSERT INTO users (id, username, email) VALUES (:u1, 'owner', 'owner@example.com'), (:u2, 'other', 'other@example.com'), (:u3, 'empty', 'empty@example.com')"
             ), {"u1": self.owner, "u2": self.other_user, "u3": self.empty_user})
             fixtures = [
                 (1, self.owner, self.expected_profiles[1], "2026-11-19 08:00:00", "2026-11-19 09:00:00"),
@@ -176,7 +176,11 @@ class ProfileQueryTests(unittest.IsolatedAsyncioTestCase):
             state={}, context=InsuranceAgentContext(user_id=self.owner), config={},
             stream_writer=lambda _: None, tool_call_id="profile-query", store=None,
         )
-        with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session) as factory:
+        from unittest.mock import Mock
+        from app.agents.dependencies import agent_deps_scope
+
+        factory = Mock(return_value=self.session)
+        with agent_deps_scope(session_factory=factory):
             message = await find_personal_profile.ainvoke({
                 "type": "tool_call", "name": find_personal_profile.name, "id": "profile-query",
                 "args": {"runtime": runtime, "user_id": self.other_user},
@@ -194,7 +198,9 @@ class ProfileQueryTests(unittest.IsolatedAsyncioTestCase):
             state={}, context=InsuranceAgentContext(user_id=404), config={},
             stream_writer=lambda _: None, tool_call_id="empty-profile", store=None,
         )
-        with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session):
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(session_factory=lambda: self.session):
             payload = await find_personal_profile.ainvoke({"runtime": runtime})
         self.assertEqual(payload, {"profiles": [], "has_profile": False})
         schema = find_personal_profile.tool_call_schema.model_json_schema()

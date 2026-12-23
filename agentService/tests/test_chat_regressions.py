@@ -6,6 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+
+@asynccontextmanager
+async def _dummy_session():
+    yield None
+
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -1052,12 +1057,15 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         raise AssertionError("SSE stream did not emit interrupt event")
 
     def test_degraded_advisor_does_not_stream_or_store_unsupported_claim(self):
+        from app.agents.dependencies import agent_deps_scope
         from app.agents.evidence import UNAVAILABLE, capabilities
         client = self._build_client([[AIMessage("牙科可报销90%[ref-123]")]], model_cls=_StreamingPlanModel)
         service = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
         with (patch.object(capabilities, "retrieval", False),
-              patch("app.agents.middleware.AsyncSessionFactory"),
-              patch("app.agents.middleware.InsurancePlanService", return_value=service)):
+              agent_deps_scope(
+                  session_factory=lambda: _dummy_session(),
+                  insurance_plan_service_builder=lambda _session: service,
+              )):
             response = client.post("/api/v1/chat", json={"thread_id": str(self.thread_id), "message": "牙科报销吗"})
         self.assertIn(UNAVAILABLE, response.text)
         self.assertNotIn("90", response.text)
@@ -1100,13 +1108,11 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             AIMessage(content="已经删除全部方案"),
         ]], model_cls=_StreamingPlanModel)
         thread = str(self.thread_id)
-        with (
-            patch("app.agents.tools.AsyncSessionFactory"),
-            patch("app.agents.tools.build_insurance_plan_service", return_value=service),
-            patch("app.agents.middleware.AsyncSessionFactory"),
-            patch("app.agents.middleware.InsurancePlanService", return_value=service),
-            patch.object(plan_workflow, "AsyncSessionFactory"),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=lambda: _dummy_session(),
+            insurance_plan_service_builder=lambda _session: service,
         ):
             res = client.post("/api/v1/chat", json={"thread_id": thread, "message": "请删除全部未投保方案"})
             self.assertIn("event: done", res.text)
@@ -1141,13 +1147,12 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         async def fake_session_factory():
             yield SimpleNamespace()
 
-        with (
-            patch("app.agents.tools.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.tools.CandidateRecommendationService", return_value=product_service),
-            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            recommendation_service_builder=lambda _session: product_service,
+            insurance_plan_service_builder=lambda _session: plan_service,
         ):
             rec_res = self.client.post(
                 "/api/v1/chat",
@@ -1268,12 +1273,14 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         async def fake_session_factory():
             yield SimpleNamespace()
 
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch("app.rag.retriever", SimpleNamespace(retrieve=fake_retrieve)),
-            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                insurance_plan_service_builder=lambda _session: plan_service,
+            ),
         ):
             rec_res = client.post(
                 "/api/v1/chat",
@@ -1357,11 +1364,11 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             create_or_get_plan_from_draft=AsyncMock(),
         )
         thread = {"thread_id": str(self.thread_id)}
-        with (
-            patch("app.agents.middleware.AsyncSessionFactory"),
-            patch("app.agents.middleware.InsurancePlanService", return_value=service),
-            patch.object(plan_workflow, "AsyncSessionFactory"),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=lambda: _dummy_session(),
+            insurance_plan_service_builder=lambda _session: service,
         ):
             response = client.post("/api/v1/chat", json={**thread, "message": "请生成方案"})
             if reject:
@@ -1423,8 +1430,12 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         self.assertTrue(history.messages[-1].content.startswith(prefix))
         self.assertIn("未能生成", history.messages[-1].content)
         self.assertNotIn("卡片确认", history.messages[-1].content)
+        from app.agents.dependencies import agent_deps_scope
+
         with (
-            patch.object(plan_workflow, "AsyncSessionFactory"),
+            agent_deps_scope(
+                session_factory=lambda: _dummy_session(),
+            ),
             patch("app.modules.insurance_plan.service.InsurancePlanService.validate_plan_products", side_effect=lambda data: data),
         ):
             follow_up = self.retry_client.post(
@@ -1502,11 +1513,11 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
         async def fake_session_factory():
             yield SimpleNamespace()
 
-        with (
-            patch("app.agents.middleware.AsyncSessionFactory", fake_session_factory),
-            patch("app.agents.middleware.InsurancePlanService", return_value=plan_service),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=plan_service),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            insurance_plan_service_builder=lambda _session: plan_service,
         ):
             rec_res = client.post(
                 "/api/v1/chat",

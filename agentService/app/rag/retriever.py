@@ -1,7 +1,6 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from itertools import zip_longest
 
 from langchain_milvus import Milvus
 from pymilvus import Function, FunctionType
@@ -30,6 +29,52 @@ def create_reranker(query: str) -> Function:
             "max_client_batch_size": 5,
         },
     )
+
+
+def create_rrf_ranker(k: int = 60) -> Function:
+    """Milvus 内置 RRF 融合函数，关闭远程语义重排时使用。
+
+    注意：RRF 得分仅由批内排名计算（1/(k+rank)）；当单产品父块超过单批上限
+    （100）触发多批查询时，跨批分数不严格可比。长期方案是以单字段版本标识消除分批。
+    """
+    return Function(
+        name="rrf_ranker",
+        input_field_names=[],
+        function_type=FunctionType.RERANK,
+        params={
+            "reranker": "rrf",
+            "k": k,
+        },
+    )
+
+
+def _merge_ranked_parent_ids(
+    batch_results: list[list[tuple[object, float | None]]],
+    *,
+    allowed: set[str],
+    limit: int,
+) -> list[str]:
+    """跨批次按相关性得分降序归并（同一 parent_id 取最高分），避免轮询拼接破坏排序。"""
+    best_by_parent: dict[str, tuple[float, int]] = {}
+    order = 0
+    for batch in batch_results:
+        for child, raw_score in batch:
+            parent_id = child.metadata["parent_id"]
+            if parent_id not in allowed:
+                continue
+            score = float(raw_score) if raw_score is not None else float("-inf")
+            existing = best_by_parent.get(parent_id)
+            if existing is None or score > existing[0]:
+                best_by_parent[parent_id] = (
+                    score,
+                    order if existing is None else existing[1],
+                )
+            order += 1
+    ranked = sorted(
+        best_by_parent.items(),
+        key=lambda item: (-item[1][0], item[1][1]),
+    )
+    return [parent_id for parent_id, _ in ranked[:limit]]
 
 
 def _collection_indexes_ready(vector_store: Milvus) -> bool:
@@ -96,48 +141,42 @@ class ParentChunkRetriever:
             return []
         allowed = set(published)
         fetch_k = max(k * 3, 10)
-        reranker = create_reranker(query)
+        enable_rerank = bool(getattr(settings.rag, "enable_rerank", True))
+        ranker = create_reranker(query) if enable_rerank else create_rrf_ranker()
 
-        # 1.在指定产品内按批次混合检索并重排，避免超长 parent_id IN 表达式触碰 Milvus 上限。
+        # 1.在指定产品内按批次混合检索（可按配置切换远程重排或内置 RRF），避免超长 parent_id IN 表达式触碰 Milvus 上限。
         batches = [
             published[index : index + _PARENT_EXPR_BATCH_SIZE]
             for index in range(0, len(published), _PARENT_EXPR_BATCH_SIZE)
         ]
         if len(batches) == 1:
-            child_chunks = await self.vector_store.asimilarity_search(
-                query=query,
-                k=k,
-                fetch_k=fetch_k,
-                expr=f"product_id == {product_id} and parent_id in {json.dumps(batches[0])}",
-                reranker=reranker,
-            )
+            batch_results = [
+                await self.vector_store.asimilarity_search_with_score(
+                    query=query,
+                    k=k,
+                    fetch_k=fetch_k,
+                    expr=f"product_id == {product_id} and parent_id in {json.dumps(batches[0])}",
+                    reranker=ranker,
+                )
+            ]
         else:
-            batch_results = await asyncio.gather(
-                *(
-                    self.vector_store.asimilarity_search(
-                        query=query,
-                        k=k,
-                        fetch_k=fetch_k,
-                        expr=f"product_id == {product_id} and parent_id in {json.dumps(batch)}",
-                        reranker=reranker,
+            batch_results = list(
+                await asyncio.gather(
+                    *(
+                        self.vector_store.asimilarity_search_with_score(
+                            query=query,
+                            k=k,
+                            fetch_k=fetch_k,
+                            expr=f"product_id == {product_id} and parent_id in {json.dumps(batch)}",
+                            reranker=ranker,
+                        )
+                        for batch in batches
                     )
-                    for batch in batches
                 )
             )
-            child_chunks = [
-                item
-                for group in zip_longest(*batch_results)
-                for item in group
-                if item is not None
-            ]
 
-        # 2.提取parent_id，并按照召回顺序去重截断至 k
-        parent_ids = list(
-            dict.fromkeys(  # 用dict.fromkeys对parent_id滤重
-                child.metadata["parent_id"] for child in child_chunks
-                if child.metadata["parent_id"] in allowed
-            )
-        )[:k]
+        # 2.跨批次按相关性得分降序归并并去重截断至 k
+        parent_ids = _merge_ranked_parent_ids(batch_results, allowed=allowed, limit=k)
         if not parent_ids:
             return []
 

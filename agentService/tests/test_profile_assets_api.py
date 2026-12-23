@@ -117,7 +117,7 @@ class ProfileAssetsApiTests(unittest.TestCase):
                 ),
             )
             connection.execute(text("""
-                INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')
+                INSERT INTO users (id, username, email) VALUES (:owner, 'owner', 'owner@example.com'), (:other, 'other', 'other@example.com')
             """), {"owner": self.owner, "other": self.other_user})
 
             connection.execute(text("""

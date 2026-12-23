@@ -6,6 +6,8 @@ from langchain.agents.middleware import AgentState
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
+
 
 @dataclass(frozen=True)
 class InsuranceAgentContext:
@@ -64,9 +66,14 @@ def merge_additional_info(
     left: dict[str, AdditionalInfo] | None,
     right: dict[str, AdditionalInfo] | None,
 ) -> dict[str, AdditionalInfo]:
-    """按 AI 消息 id 合并引用信息，保留此前消息的引用。"""
+    """按 AI 消息 id 合并引用信息，并在超出上限时按插入顺序淘汰最旧条目。"""
     merged = dict(left or {})
     merged.update(right or {})
+    max_entries = settings.llm.max_additional_info_entries
+    if max_entries > 0 and len(merged) > max_entries:
+        overflow = len(merged) - max_entries
+        for stale_key in list(merged.keys())[:overflow]:
+            merged.pop(stale_key, None)
     return merged
 
 

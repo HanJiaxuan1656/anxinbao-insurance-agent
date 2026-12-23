@@ -7,9 +7,9 @@ from fastapi import Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.operator import AgentOperator
 from app.core.config import settings
 from app.infra.database import AsyncSessionFactory
-from app.modules.audit.schemas import AgentOperator
 
 from .exceptions import AuthenticationError
 from .models import User

@@ -1,6 +1,6 @@
 # 评测记录
 
-本目录保留条款检索和多轮对话的题库、原始记录与报告。2026-12-14 更新多轮评测规则，并用三次历史采集复核结果。
+本目录保留条款检索和多轮对话的题库、原始记录与报告。除 30 轮主基准外，[`results/e2e-multiturn-20261214-150518-pooled/`](results/e2e-multiturn-20261214-150518-pooled/) 归档了 **84 组、150 基准轮**的修复前隔离扩展评测。
 
 ## 文件清单
 
@@ -11,8 +11,9 @@
 | [`rag-reviewed-30.jsonl`](rag-reviewed-30.jsonl) | 30 题 RAG 评测基准集 | 含题目、产品 ID、条款文件名、PDF SHA-256 与标准证据页码。 |
 | [`agent-workflows-regression-report.md`](agent-workflows-regression-report.md) | Agent 工作流确定性离线回归 | 覆盖推荐/确认/转人工/理赔/审核/鉴权 7 类核心场景（340 项后端离线回归，含 47 项评测脚本测试，内存替身隔离外部依赖）。 |
 | [`e2e-multiturn-30.jsonl`](e2e-multiturn-30.jsonl) | 30 轮分组多轮端到端回答评测基准集 | 按 `session_group` 编成 20 个会话组，同组共享 `thread_id`；判据为 `expect.expected_behavior`。 |
-| [`e2e-multiturn-report.md`](e2e-multiturn-report.md) | 多轮对话复核报告 | 最近一次归档中 29/30 轮通过复核，12/12 道条款题的引用可定位，3/3 轮合理追问。三类业务中仅保存方案测到办理回执。 |
-| [`results/`](results/) | 逐题/逐轮原始记录与运行元数据 | 2026-12-02 归档 RAG 运行（120 条记录 + `report.json` + `run.json`）、2026-12-12 当前配置 RAG 重跑，以及 2026-12-12 三次分组多轮端到端采集（各 30 基准轮 + 2 确认轮，工具前后与提示词边界对照）；指标分别由 `scripts/eval_rag.py` 与 `scripts/eval_e2e.py` 重算生成。 |
+| [`e2e-multiturn-report.md`](e2e-multiturn-report.md) | 多轮对话复核报告 | 最近一次 30 轮归档中 29/30 轮通过复核，12/12 道条款题的引用可定位，3/3 轮合理追问。三类业务中仅保存方案测到办理回执。 |
+| [`engineering-regression.jsonl`](engineering-regression.jsonl) | 6 题独立工程回归集 | 覆盖单产品、多产品对比、无答案拒答、`claim_confirm` 与 `handoff_confirm` 完整办理回执。 |
+| [`results/`](results/) | 逐题/逐轮原始记录与运行元数据 | 2026-12-02 归档 RAG 运行、2026-12-12 / [`2026-12-14`](results/20261214-145559-live-4f6356d/report.md) 当前配置 RAG 重跑、2026-12-12 三次 30 轮采集，以及 [`e2e-multiturn-20261214-150518-pooled`](results/e2e-multiturn-20261214-150518-pooled/report.md)（84 组 150 基准轮修复前基线）；指标分别由 `scripts/eval_rag.py` 与 `scripts/eval_e2e.py` 重算生成。 |
 
 ## 复现方式
 
@@ -45,16 +46,51 @@ python scripts/eval_rag.py --live --limit 1   # 接口 smoke 验证
 
 第一次采集的 `mt-001`、`mt-007`、`mt-009` 没有有效角标。第三次的 `mt-016` 请用户在方案卡片中“确认投保”，同轮卡片只要求确认保存，紧接着的回执也只说明保存成功。可查[原始对话](results/e2e-multiturn-20261212-200521-ea22b90/records.jsonl#L25)与[原标注](results/e2e-multiturn-20261212-200521-ea22b90/annotations.jsonl#L24)。三次运行的 Git 简写相同，缺少采集时的工作区指纹，无法单独归因于某项改动。
 
+### 扩展隔离评测基线（84 组 / 150 基准轮，修复前）
+
+[`results/e2e-multiturn-20261214-150518-pooled/report.md`](results/e2e-multiturn-20261214-150518-pooled/report.md) 汇总了 8 批隔离库采集（含 4 个自动确认轮，数据库观察记录见同目录 `observations.json`）：
+
+- **事实与引用**：基准事实覆盖率 **`0.9880（164/166）`**、逐题全覆盖 **`0.9789（93/95）`**、有效引用覆盖率 **`0.9712（101/104）`**、跨产品对比 **`9/9（1.0000）`**。
+- **业务回执**：必须出卡匹配率 `4/5`、办理完成率 `4/5`、办理测试覆盖率 `5/9`（`ext-claim`、`ext-ticket`、`ext-plan`、`ext-keep-only` 均拿到成功回执）。
+- **整轮延迟**：P50 / P95 / 最大值分别为 `10758.36 / 18036.50 / 24808.71 ms`（`clause_qa` P50 `11753.14 ms`，`cross_product_compare` P50 `16644.81 ms`）。
+- **暴露的主要问题**：`mt-014/015/017`（漏卡/额外卡及把保存方案误述为投保）、`ext-094`（缺 `ref-002` 原文）、`ext-097/098`（未购产品问赔付进 `claim` 查不到条款）、`ext-103`（信息不足提前出卡）。当前归档无人工主观标注（`0/150`）。
+
+### 2026-12-23 P0/P1 修复复测、重排开关对照与延迟拆解
+
+> 本节为本地实测产出（目录位于被 `.gitignore` 忽略的 `output/evaluation/`，未入库），可用下方命令复现。
+
+1. **隔离边界集修复对比（`ext-limits-28` / `ext-limits-32`，4 轮）**
+   - 补齐 `claim_agent` 的 `resolve_product_by_name`、微调 `intent_router` 规则、修复 `eval_isolated.py`（补建 `agent_audit_logs`、修正 `claims.requested_amount`）并签发全量 48 款产品 `rag_ingestion_manifest` 后：
+   - 对比旧本地记录 `isolated-20261214-173700-793022` → 新实测 `isolated-20261223-125103-325643`：事实覆盖 `0/7 → 7/7`、有效引用 `0/4 → 4/4`、请求错误 `2 → 0`、整轮 P50 `22.93s → 9.54s`（其中 LLM `8514.98ms` / 工具 `954.22ms` / 平均 `4.0` 次 LLM / P50 输入 `15304.5` tokens）；同源 Judge 打标 `4/4` 正确、`4/4` 阶段达标、`4/4` 引用蕴含支持。
+2. **30 题在线 RAG 四模式复跑（`output/evaluation/rag/20261223-125641-live-59f8d36`）**
+   - `dense` `0.9667`（P50 `666.37ms` / P95 `1216.24ms`）、`bm25` `0.8667`（P50 `67.07ms` / P95 `106.97ms`）、`hybrid` **`1.0000`**（P50 **`697.09ms`** / P95 **`1076.43ms`**）、`hybrid_rerank` **`1.0000`**（P50 `1118.16ms` / P95 `1612.46ms`）。与 [`2026-12-14`](results/20261214-145559-live-4f6356d/report.md) 归档结论一致：当前 embedding 下远程重排增加 **+421ms P50 / +536ms P95** 延迟，无召回增益。
+3. **端到端回归集 `RAG_ENABLE_RERANK` 对照（`ext-eng-1~6`，6 轮 + 2 确认轮）**
+   - `true`（`isolated-20261223-125811-679247`）与 `false`（Milvus 内置 RRF，`isolated-20261223-125921-050358`）均达成 `8/8` 事实覆盖、`3/3` 有效引用、`2/2` 办理回执（`claim_confirm` + `handoff_confirm`）。
+   - 关闭重排后，`query_product_clause` 平均耗时 **`1728.87 → 1090.33 ms`（-36.9%）**，工具总耗时 P50 **`1242.56 → 662.11 ms`（-46.7%）**；但整轮 P50 仅 **`10002.35 → 9806.15 ms`**（LLM 总耗时 P50 `8707.69` vs `8658.99 ms`，**约占 88%**），说明下一步延迟优化应优先压减串行 LLM 调用跳数与输入 tokens。
+   - `false` 组经 Judge 打标：`6/6` 正确、`6/6` 阶段达标、`3/3` 引用蕴含支持。
+4. **LLM-as-a-Judge 检出验证（`pooled` 8 轮压力样本）**
+   - 在 `mt-014/015/017` 与 `ext-001/094/097/098/103` 上实测 [`eval_judge.py`](../../agentService/scripts/eval_judge.py)：精准检出 `mt-017` 业务边界违规（`policy_boundary_ok=false`）、`ext-094` 缺原文（`citation_entailment=unsupported`，规则复核同步将其从原标注正确率 `2/8` 否决至 `1/8`）及 `ext-103` 提前出卡，业务边界合规率 `7/8`。
+
 ### 如何复现
 
-在 `agentService` 目录运行[评测脚本](../../agentService/scripts/eval_e2e.py)。以下命令均可离线执行。
+在 `agentService` 目录运行[评测脚本](../../agentService/scripts/eval_e2e.py)与[隔离评测脚本](../../agentService/scripts/eval_isolated.py)：
 
 ```bash
+# 离线自检与重算
 python scripts/eval_e2e.py --self-check
 python scripts/eval_e2e.py --score --run e2e-multiturn-20261212-190436-ea22b90
 python scripts/eval_e2e.py --score --run e2e-multiturn-20261212-194306-ea22b90
 python scripts/eval_e2e.py --score --run e2e-multiturn-20261212-200521-ea22b90 --write-report
+python scripts/eval_isolated.py --regression
 python -B -m unittest discover -s tests -p test_eval_e2e.py
+
+# 在线隔离复测（需本机 PG、Milvus 与 DASHSCOPE_API_KEY，会产生少量额度消耗）
+python scripts/eval_isolated.py --live --groups ext-limits-28 ext-limits-32
+RAG_ENABLE_RERANK=false python scripts/eval_isolated.py --live --regression
+
+# 离线 LLM-as-a-Judge 打标与指定标注文件重算（支持 --limit / --compare-annotations）
+python scripts/eval_e2e.py --judge --run <运行目录名> --case-ids <可选题号列表>
+python scripts/eval_e2e.py --score --run <运行目录名> --annotations <annotations.judge.jsonl>
 ```
 
 `--score` 默认选择最近一次有记录的运行。旧版归档的复核结果写入仓库根目录的 `output/evaluation/<运行名>/report.json` 和 `report.md`，保留当时的报告。v2 采集的报告写在各自的运行目录中。`--write-report` 另行更新本目录的[汇总报告](e2e-multiturn-report.md)。
@@ -73,5 +109,7 @@ python -B -m unittest discover -s tests -p test_eval_e2e.py
 ## 已知评测边界
 
 - RAG 评测衡量的是给定 `product_id` 下的父块证据命中与延迟，**不直接等价于端到端回答准确率或引用语义蕴含**。
-- 端到端评测中的 12 道条款题全部与检索题库重合，只涉及 4 款产品。标注由 AI 辅助完成，业务动作检查只能识别部分中文措辞。理赔与工单仅覆盖信息追问，仍需补充独立样本与完整办理用例。
-- **两次运行配置不同，指标不可直接对比**：2026-12-02 归档运行使用 `ollama` / `qwen3-embedding8:latest`（4096 维）与 collection `insurance_qwen3_embedding_v1`；2026-12-12 重跑使用当前生产的 DashScope `qwen3.7-text-embedding-flash` 与 collection `insurance_collection`。归档运行中 `dense` hit@1 仅 `0.4667`、需重排才达 `1.0`；当前配置下 `dense` 已达 `0.9667`、`hybrid` 无需重排即 `1.0`，语义重排只增加延迟。这说明「是否需要重排」取决于 embedding 质量，不能把归档报告的相对优劣外推到当前配置。
+- 端到端 30 轮主基准中的 12 道条款题全部与检索题库重合，只涉及 4 款产品；扩展集 `e2e-multiturn-20261214-150518-pooled` 已覆盖 84 组 150 轮，但尚无全量人工标注。
+- `eval_judge.py` 当前默认与被测系统同源使用 `deepseek-v4.1-flash`，存在同源偏置风险，尚未完成人工抽检一致率或跨模型裁判验证；`2026-12-23` 在线复测为 4 轮 + 6 轮小样本，不等价于全量分布。
+- `RAG_ENABLE_RERANK=false` 时使用 Milvus 内置 RRF 融合；当单产品父块超过 100 触发多批查询（当前主力产品 `id=1~6` 为 237–342 个）时，批内 RRF 排名分数跨批不严格可比（低优先级局限，长期可通过单字段版本过滤消除分批）。
+- **不同 embedding 配置下指标不可直接对比**：2026-12-02 归档运行使用 `ollama` / `qwen3-embedding8:latest`（4096 维）与 collection `insurance_qwen3_embedding_v1`；2026-12-12 / 12-14 / 12-23 重跑使用 DashScope `qwen3.7-text-embedding-flash` 与 collection `insurance_collection`。归档中 `dense` hit@1 仅 `0.4667`、需重排才达 `1.0`；当前配置下 `hybrid`（RRF）无需重排即 `1.0`，可通过 `RAG_ENABLE_RERANK` 按需切换。

@@ -1,5 +1,7 @@
 # 数据库增量迁移
 
+> **单一演进源头约定**：`V15..V28` 为历史归档迁移脚本，仅用于兼容存量库升级；后续任何新增表结构变更**只编写 `agentService/alembic/versions/` 迁移**，不再双写手工 SQL `V29+`。CI 通过 `agentService/scripts/check_schema_drift.py` 校验 `Base.metadata` 与 SQLite 测试 DDL / PostgreSQL 初始化库结构一致性。
+
 **V28** 在 V27 基础上运行 `psql -1 -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V28__user_token_version.sql` 或从已标记 V27 的库执行 `alembic upgrade head`。该脚本为 `users` 增加 `token_version` 列（默认 1），JWT 签发时写入 `ver` claim，登出时递增，使已签发令牌即时失效。执行后需重新签发所有活跃会话的令牌。
 
 **V27** 在 V26 基础上运行 psql -1 -v ON_ERROR_STOP=1 -f deploy/postgres/migrations/V27__rag_previous_manifest.sql 或从已标记 V26 的库执行 alembic upgrade head。先升级全部检索端，再启动新导入。python scripts/ingest_rag.py --restore-previous 16 在回收前交换产品 16 的当前版与上一版。先停止自动导入，防止按现有文件立即重建。--preview-prune 只预览，--if-empty --prune-orphan-parents 会先检查并补齐导入，默认距上次发布 24 小时后才可清理。

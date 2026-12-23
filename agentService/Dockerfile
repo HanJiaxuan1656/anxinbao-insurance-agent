@@ -19,5 +19,5 @@ EXPOSE 8001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=6 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)"]
 
-# 默认单 Worker 运行（进程内共享 capabilities / 目录缓存，并与 PostgreSQL 连接预算匹配）
+# 默认单 Worker 运行（限流器、冷却开关与短 TTL 目录缓存当前为进程内状态，连接上限由 DB_POOL_SIZE/DB_MAX_OVERFLOW/DB_COORDINATION_POOL_SIZE/DB_CHECKPOINT_POOL_MAX_SIZE 控制）
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]

@@ -123,7 +123,7 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
             connection.execute(text(
-                "INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')"
+                "INSERT INTO users (id, username, email) VALUES (:owner, 'owner', 'owner@example.com'), (:other, 'other', 'other@example.com')"
             ), {"owner": self.owner, "other": self.other_user})
             connection.execute(text("""
                 INSERT INTO products (id, name, clause_name, category, insurer, status)
@@ -194,7 +194,9 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())
         config = {"configurable": {"thread_id": str(context.thread_id)}}
         draft = self.draft.model_dump(mode="json")
-        with patch.object(plan_workflow, "AsyncSessionFactory", self.plan_session):
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(session_factory=self.plan_session):
             await graph.ainvoke(
                 {"pending_draft": {"kind": "plan", "payload": draft, "draft_id": None}},
                 config,
@@ -230,7 +232,9 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
         context = InsuranceAgentContext(user_id=self.owner, thread_id=uuid4())
         runtime = ToolRuntime(state={}, context=context, config={}, stream_writer=lambda _: None,
                               tool_call_id="update", store=None)
-        with patch("app.agents.tools.AsyncSessionFactory", self.plan_session):
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(session_factory=self.plan_session):
             command = await update_insurance_plan.ainvoke({
                 "type": "tool_call", "name": update_insurance_plan.name, "id": "update",
                 "args": {"plan_id": str(self.plan_id), "replacement": self.draft.model_dump(), "runtime": runtime},
@@ -246,7 +250,7 @@ class InsurancePlanRouterTests(unittest.IsolatedAsyncioTestCase):
             saver = InMemorySaver()
             graph = builder.compile(checkpointer=saver)
             config = {"configurable": {"thread_id": str(context.thread_id)}}
-            with patch.object(plan_workflow, "AsyncSessionFactory", self.plan_session):
+            with agent_deps_scope(session_factory=self.plan_session):
                 await graph.ainvoke(command.update, config, context=context)
                 card = (await graph.aget_state(config)).interrupts[0].value
                 self.assertEqual(card["change"]["original"]["plan_name"], "家庭基础保障")

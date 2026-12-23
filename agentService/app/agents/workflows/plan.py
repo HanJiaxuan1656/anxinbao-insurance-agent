@@ -10,6 +10,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
+from app.agents.dependencies import get_agent_deps
 from app.agents.insurance_advisor import init_insurance_advisor
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows.common import (
@@ -24,7 +25,6 @@ from app.agents.workflows.plan_guardrails import (
     MAX_PLAN_RETRIES,
     MAX_UNISSUED_PLAN_RETRIES,
 )
-from app.infra.database import AsyncSessionFactory
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanDraftConflictError,
     InsurancePlanNotFoundError,
@@ -32,7 +32,6 @@ from app.modules.insurance_plan.exceptions import (
     InvalidPlanProductsError,
 )
 from app.modules.insurance_plan.schemas import InsurancePlanCreate, PlanChange
-from app.usecases.factories import build_insurance_plan_service
 
 __all__ = [
     "MAX_PLAN_RETRIES",
@@ -74,8 +73,9 @@ async def validate_plan_node(
 
     try:
         plan = InsurancePlanCreate.model_validate(draft["payload"])
-        async with AsyncSessionFactory() as session:
-            validated_plan = await build_insurance_plan_service(session).validate_plan_products(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            validated_plan = await deps.insurance_plan_service_builder(session).validate_plan_products(
                 plan
             )
     except (InvalidPlanProductsError, ValueError) as error:
@@ -146,8 +146,9 @@ async def _confirm_change(
             or decision.get("draft_id") != str(key)):
         return finish("确认信息与当前操作不匹配，未执行变更，请刷新后重试。")
     try:
-        async with AsyncSessionFactory() as session:
-            applied = await build_insurance_plan_service(session).confirm_change(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            applied = await deps.insurance_plan_service_builder(session).confirm_change(
                 runtime.context.user_id, thread_id, key, change
             )
     except (InsurancePlanNotDeletableError, InsurancePlanDraftConflictError, InvalidPlanProductsError):
@@ -222,8 +223,9 @@ async def confirm_plan_node(
 
     try:
         plan = InsurancePlanCreate.model_validate(pending_plan)
-        async with AsyncSessionFactory() as session:
-            plan_id = await build_insurance_plan_service(session).create_or_get_plan_from_draft(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            plan_id = await deps.insurance_plan_service_builder(session).create_or_get_plan_from_draft(
                 user_id=user_id,
                 thread_id=thread_id,
                 draft_id=draft_uuid,

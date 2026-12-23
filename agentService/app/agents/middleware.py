@@ -21,6 +21,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
 
+from app.agents.dependencies import get_agent_deps
 from app.agents.evidence import enforce_evidence
 from app.agents.schemas import (
     DraftKind,
@@ -39,11 +40,6 @@ from app.agents.workflows.common import (
 )
 from app.core.llm import register_client_cleanup
 from app.core.logging import get_logger
-from app.infra.database import AsyncSessionFactory
-from app.modules.insurance_plan.service import InsurancePlanService
-from app.usecases.factories import build_insurance_plan_service
-
-_DEFAULT_PLAN_SERVICE = InsurancePlanService
 
 logger = get_logger(__name__)
 
@@ -66,12 +62,9 @@ async def load_profile_on_first_turn(
     if state.get("personal_profile_checked", False):
         return None
 
-    async with AsyncSessionFactory() as session:
-        plan_service = (
-            build_insurance_plan_service(session)
-            if InsurancePlanService is _DEFAULT_PLAN_SERVICE
-            else InsurancePlanService(session)
-        )
+    deps = get_agent_deps()
+    async with deps.session_factory() as session:
+        plan_service = deps.insurance_plan_service_builder(session)
         result = await plan_service.find_personal_profile(
             user_id=runtime.context.user_id
         )
@@ -300,7 +293,6 @@ def build_turn_finalize_middleware(
             return None
 
         update: dict[str, Any] = {"retry_anchor": None}
-        has_draft = bool(draft_kinds and get_pending_draft(state, *draft_kinds))
         if retry is not None and not has_draft:
             update["retry_state"] = None
         elif has_draft and retry is not None and retry.get("hint"):

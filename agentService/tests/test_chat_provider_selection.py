@@ -25,6 +25,9 @@ def fake_settings(provider: str) -> SimpleNamespace:
             ollama_base_url="http://127.0.0.1:11435",
             ollama_reasoning=False,
             dashscope_chat_model="deepseek-v4.1-flash",
+            request_timeout_seconds=45.0,
+            stream_chunk_timeout_seconds=25.0,
+            max_retries=2,
         ),
         dashscope=SimpleNamespace(
             api_key="sk-test",
@@ -39,12 +42,21 @@ class BuildChatModelProviderTests(unittest.TestCase):
         provider: str | None,
         global_provider: str = "dashscope",
         max_tokens: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        stream_chunk_timeout: float | None = None,
     ) -> dict:
         with (
             patch.object(llm_module, "settings", fake_settings(global_provider)),
             patch.object(llm_module, "init_chat_model", return_value="MODEL") as init,
         ):
-            result = llm_module.build_chat_model(provider, max_tokens=max_tokens)
+            result = llm_module.build_chat_model(
+                provider,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                max_retries=max_retries,
+                stream_chunk_timeout=stream_chunk_timeout,
+            )
         self.assertEqual(result, "MODEL")
         return init.call_args.kwargs
 
@@ -86,6 +98,40 @@ class BuildChatModelProviderTests(unittest.TestCase):
         dashscope = self.build_kwargs("dashscope", max_tokens=65536)
         self.assertEqual(dashscope["max_tokens"], 65536)
         self.assertNotIn("num_predict", dashscope)
+
+    def test_timeout_and_retry_kwargs_match_each_provider(self):
+        dashscope = self.build_kwargs("dashscope")
+        self.assertEqual(dashscope["request_timeout"], 45.0)
+        self.assertEqual(dashscope["stream_chunk_timeout"], 25.0)
+        self.assertEqual(dashscope["max_retries"], 2)
+
+        # 长超时（如离线条款整理）不再套用短 stream_chunk_timeout。
+        long_job = self.build_kwargs("dashscope", timeout=900.0, max_retries=1)
+        self.assertEqual(long_job["request_timeout"], 900.0)
+        self.assertEqual(long_job["max_retries"], 1)
+        self.assertNotIn("stream_chunk_timeout", long_job)
+
+        ollama = self.build_kwargs("ollama", timeout=50.0)
+        self.assertEqual(ollama["client_kwargs"], {"timeout": 50.0})
+        self.assertEqual(ollama["async_client_kwargs"], {"timeout": 50.0})
+        for ignored_key in ("timeout", "request_timeout", "max_retries"):
+            self.assertNotIn(ignored_key, ollama)
+
+    def test_real_client_instances_apply_timeout_and_retry(self):
+        with patch.object(llm_module, "settings", fake_settings("dashscope")):
+            ds_model = llm_module.build_chat_model("dashscope")
+            ol_model = llm_module.build_chat_model("ollama", timeout=33.0)
+        try:
+            self.assertEqual(ds_model.request_timeout, 45.0)
+            self.assertEqual(ds_model.stream_chunk_timeout, 25.0)
+            self.assertEqual(ds_model.max_retries, 2)
+            self.assertEqual(ol_model._client._client.timeout.read, 33.0)
+            self.assertEqual(ol_model._async_client._client.timeout.read, 33.0)
+        finally:
+            for model in (ds_model, ol_model):
+                sync_client = getattr(model, "root_client", None) or getattr(model, "_client", None)
+                if sync_client is not None and hasattr(sync_client, "close"):
+                    sync_client.close()
 
 
 class NodeProviderWiringTests(unittest.TestCase):

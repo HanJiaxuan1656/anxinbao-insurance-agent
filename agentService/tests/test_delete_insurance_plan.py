@@ -5,7 +5,8 @@ import json
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from app.agents.dependencies import agent_deps_scope
 from uuid import uuid4
 
 from langchain.tools import ToolRuntime
@@ -138,7 +139,7 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
             connection.execute(text(
-                "INSERT INTO users (id, username) VALUES (:owner, 'owner'), (:other, 'other')"
+                "INSERT INTO users (id, username, email) VALUES (:owner, 'owner', 'owner@example.com'), (:other, 'other', 'other@example.com')"
             ), {"owner": self.owner, "other": self.other_user})
             for product_id in range(1, 5):
                 connection.execute(text("""
@@ -286,7 +287,7 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
             stream_writer=lambda _: None, tool_call_id="delete-plan", store=None,
         )
         before = self.snapshot()
-        with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session):
+        with agent_deps_scope(session_factory=lambda: self.session):
             blocked = await delete_insurance_plan.ainvoke({
                 "type": "tool_call", "name": delete_insurance_plan.name,
                 "id": "delete-insured", "args": {
@@ -298,7 +299,8 @@ class DeletePersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("没有可操作", blocked.update["messages"][0].content)
         self.assertEqual(self.snapshot(), before)
 
-        with patch("app.agents.tools.AsyncSessionFactory", return_value=self.session) as factory:
+        factory = Mock(return_value=self.session)
+        with agent_deps_scope(session_factory=factory):
             message = await delete_insurance_plan.ainvoke({
                 "type": "tool_call", "name": delete_insurance_plan.name,
                 "id": "delete-plan", "args": {
@@ -322,7 +324,8 @@ class DeleteToolWiringTests(unittest.IsolatedAsyncioTestCase):
             {"plan_id": str(uuid4()), "all_plans": True},
         ):
             with self.subTest(request=request):
-                with patch("app.agents.tools.AsyncSessionFactory") as factory:
+                factory = Mock()
+                with agent_deps_scope(session_factory=factory):
                     result = await delete_insurance_plan.ainvoke({
                         "type": "tool_call", "name": delete_insurance_plan.name,
                         "id": "invalid-delete", "args": {"request": request},
@@ -341,7 +344,8 @@ class DeleteToolWiringTests(unittest.IsolatedAsyncioTestCase):
             {"target": "profile", "plan_id": str(uuid4())},
         ):
             with self.subTest(request=request):
-                with patch("app.agents.tools.AsyncSessionFactory") as factory:
+                factory = Mock()
+                with agent_deps_scope(session_factory=factory):
                     result = await delete_insurance_plan.ainvoke({
                         "type": "tool_call", "name": delete_insurance_plan.name,
                         "id": "legacy-profile", "args": {

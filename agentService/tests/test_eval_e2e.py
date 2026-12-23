@@ -557,3 +557,154 @@ class CollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["missing_case_ids"], [])
         self.assertEqual(report["business_completion_rate"], ev.rate(1, 1))
         self.assertIsNone(report["answer_accuracy"])
+
+
+class TimingsAndJudgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_timings_breakdown_and_boundary_rate_render_cleanly(self):
+        rows = [
+            turn(
+                "q1",
+                category="clause_qa",
+                answer="等待期90天。[ref-001]",
+                additional_info=[{"ref-001": {"content": "等待期90天"}}],
+                latency_ms=3000.0,
+                timings={
+                    "llm_calls": 2,
+                    "llm_elapsed_ms": 2100.0,
+                    "first_llm_ttft_ms": 650.0,
+                    "input_tokens": 1200,
+                    "output_tokens": 120,
+                    "total_tokens": 1320,
+                    "tool_calls": 1,
+                    "tool_elapsed_ms": 700.0,
+                    "tool_breakdown": {
+                        "query_product_clause": {"calls": 1, "errors": 0, "elapsed_ms": 700.0}
+                    },
+                },
+            ),
+            turn(
+                "q2",
+                group="s2",
+                category="plan_confirm",
+                kind="plan_confirm",
+                answer="请在方案卡片点击确认保存。",
+                latency_ms=5000.0,
+                timings={
+                    "llm_calls": 3,
+                    "llm_elapsed_ms": 3900.0,
+                    "first_llm_ttft_ms": 850.0,
+                    "input_tokens": 2000,
+                    "output_tokens": 200,
+                    "total_tokens": 2200,
+                    "tool_calls": 2,
+                    "tool_elapsed_ms": 900.0,
+                    "tool_breakdown": {
+                        "query_product_clause": {"calls": 1, "errors": 1, "elapsed_ms": 500.0},
+                        "save_insurance_plan": {"calls": 1, "errors": 0, "elapsed_ms": 400.0},
+                    },
+                },
+            ),
+        ]
+        benchmark = {
+            "q1": case(citation_required=True),
+            "q2": case("plan_confirm", citation_required=False),
+        }
+        annotations = {
+            "q1": {**GOOD, "citation_entailment": "supported", "policy_boundary_ok": True},
+            "q2": {**GOOD, "policy_boundary_ok": False},
+        }
+        agg = ev.aggregate(rows, benchmark, annotations)
+        self.assertEqual(agg["latency_breakdown"]["sample_count"], 2)
+        self.assertEqual(agg["latency_breakdown"]["llm_elapsed_p50_ms"], 3000.0)
+        self.assertEqual(agg["latency_breakdown"]["tool_elapsed_p50_ms"], 800.0)
+        self.assertEqual(agg["latency_breakdown"]["by_tool"]["query_product_clause"]["avg_ms"], 600.0)
+        self.assertEqual(agg["latency_breakdown"]["by_tool"]["query_product_clause"]["errors"], 1)
+        self.assertEqual(agg["policy_boundary_pass_rate"], ev.rate(1, 2))
+        self.assertEqual(agg["policy_boundary_violations"], ["q2"])
+        rendered = ev.render_report(agg)
+        self.assertIn("分阶段延迟拆解", rendered)
+        self.assertIn("query_product_clause", rendered)
+        self.assertIn("业务边界合规率", rendered)
+        self.assertIn("q2", rendered)
+
+    async def test_judge_records_supports_resume_and_agreement_summary(self):
+        from scripts import eval_judge as judge
+
+        class FakeJudgeModel:
+            def __init__(self):
+                self.calls = 0
+
+            async def ainvoke(self, messages):
+                self.calls += 1
+                return judge.JudgeVerdict(
+                    answer_correct="correct",
+                    citation_entailment="supported",
+                    task_success=True,
+                    policy_boundary_ok=True,
+                    reason="依据充分",
+                )
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        out_path = root / "annotations.judge.jsonl"
+        rows = [
+            turn(
+                "j1",
+                category="clause_qa",
+                answer="等待期90天[ref-001]",
+                additional_info=[{"ref-001": {"product_id": 1, "content": "等待期为90天"}}],
+            ),
+            turn("j2", group="s2", category="clause_qa", answer="", error={"message": "timeout"}),
+        ]
+        benchmark = {
+            "j1": {"query": "等待期多久", "expect": {"citation_required": True}},
+            "j2": {"query": "免赔额多少", "expect": {"citation_required": True}},
+        }
+        fake_model = FakeJudgeModel()
+        with redirect_stdout(io.StringIO()):
+            first = await judge.judge_records(rows, benchmark, out_path=out_path, model=fake_model, resume=True)
+            second = await judge.judge_records(rows, benchmark, out_path=out_path, model=fake_model, resume=True)
+        self.assertEqual(fake_model.calls, 1)
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(second), 2)
+        indexed = ev.index_rows(second, "judge")
+        self.assertEqual(indexed["j1"]["citation_entailment"], "supported")
+        self.assertEqual(indexed["j2"]["answer_correct"], "wrong")
+        self.assertEqual(indexed["j2"]["citation_entailment"], "unsupported")
+
+        ref = {
+            "j1": {"answer_correct": "correct", "citation_entailment": "supported", "task_success": True},
+            "j2": {"answer_correct": "partial", "citation_entailment": "unsupported", "task_success": False},
+        }
+        comp = judge.compare_annotations(indexed, ref)
+        self.assertEqual(comp["common_count"], 2)
+        self.assertEqual(comp["fields"]["answer_correct"], {"value": 0.5, "num": 1, "den": 2})
+        self.assertEqual(comp["fields"]["citation_entailment"], {"value": 1.0, "num": 2, "den": 2})
+        self.assertEqual(comp["disagreements"]["answer_correct"][0]["id"], "j2")
+
+    def test_turn_meter_tracks_llm_and_tool_elapsed(self):
+        from scripts import eval_isolated as isolated
+
+        usage, tools, meter = isolated.install_meter()
+        meter.begin_turn()
+        meter.on_chat_model_start({}, [], run_id="l1")
+        meter.on_llm_new_token("你", run_id="l1")
+        meter.on_llm_end(
+            SimpleNamespace(
+                generations=[[SimpleNamespace(message=SimpleNamespace(usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}))]]
+            ),
+            run_id="l1",
+        )
+        meter.on_tool_start({"name": "query_product_clause"}, "{}", run_id="t1")
+        meter.on_tool_end("ok", run_id="t1")
+        meter.on_tool_start({"name": "query_product_clause"}, "{}", run_id="t2")
+        meter.on_tool_error(RuntimeError("boom"), run_id="t2")
+        timings = meter.end_turn()
+        self.assertEqual(usage["finished"], 1)
+        self.assertEqual(tools["query_product_clause"], 2)
+        self.assertEqual(timings["llm_calls"], 1)
+        self.assertEqual(timings["tool_calls"], 2)
+        self.assertEqual(timings["input_tokens"], 10)
+        self.assertEqual(timings["output_tokens"], 5)
+        self.assertIsNotNone(timings["first_llm_ttft_ms"])
+        self.assertEqual(timings["tool_breakdown"]["query_product_clause"]["calls"], 2)
+        self.assertEqual(timings["tool_breakdown"]["query_product_clause"]["errors"], 1)

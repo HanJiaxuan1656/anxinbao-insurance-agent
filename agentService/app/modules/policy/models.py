@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, JSON, Numeric, String, Uuid
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, JSON, Numeric, String, Uuid, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,6 +18,15 @@ class Policy(Base, CreateAtMixin, UpdateAtMixin):
     """用户保单"""
 
     __tablename__ = "policies"
+    __table_args__ = (
+        Index(
+            "uk_policies_application_no",
+            "application_no",
+            unique=True,
+            postgresql_where=text("application_no IS NOT NULL"),
+            sqlite_where=text("application_no IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
@@ -30,7 +39,7 @@ class Policy(Base, CreateAtMixin, UpdateAtMixin):
     )
     effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    application_no: Mapped[str | None] = mapped_column(String(60), unique=True)
+    application_no: Mapped[str | None] = mapped_column(String(60))
     holder_name: Mapped[str | None] = mapped_column(String(80))
     insured_name: Mapped[str | None] = mapped_column(String(80))
     insured_id_no_masked: Mapped[str | None] = mapped_column(String(40))

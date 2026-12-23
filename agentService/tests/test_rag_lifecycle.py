@@ -202,7 +202,7 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             ),
             "app.core.config": fake_module(
                 "app.core.config", settings=types.SimpleNamespace(
-                    rag=types.SimpleNamespace(reranker_model="fake")
+                    rag=types.SimpleNamespace(reranker_model="fake", enable_rerank=True)
                 ),
             ),
             "app.infra.database": fake_module(
@@ -233,9 +233,9 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
                 self.fields = ["text", "dense", "sparse", "parent_id", "product_id"] if ready else []
                 self.search_params = [{}, {}] if ready else None
                 self.client = make_client()
-                self.asimilarity_search = AsyncMock(return_value=[
-                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
-                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+                self.asimilarity_search_with_score = AsyncMock(return_value=[
+                    (types.SimpleNamespace(metadata={"parent_id": "parent-1"}), 0.9),
+                    (types.SimpleNamespace(metadata={"parent_id": "parent-1"}), 0.8),
                 ])
 
             def _extract_fields(self):
@@ -256,15 +256,15 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             state["exists"] = True
             self.assertEqual(await retriever.retrieve("question", 3, 1), [])
             factory.assert_not_awaited()
-            refreshed_store.asimilarity_search.assert_not_awaited()
+            refreshed_store.asimilarity_search_with_score.assert_not_awaited()
             state["indexes_ready"] = True
             self.assertEqual(await retriever.retrieve("question", 3, 1), [parent])
             factory.assert_awaited_once()
             repository.list_by_ids.assert_awaited_once_with(["parent-1"])
-            self.assertIn('parent_id in ["parent-1"]', refreshed_store.asimilarity_search.await_args.kwargs["expr"])
+            self.assertIn('parent_id in ["parent-1"]', refreshed_store.asimilarity_search_with_score.await_args.kwargs["expr"])
             self.assertEqual(len(retriever.vector_store.search_params), 2)
             self.assertEqual(
-                refreshed_store.asimilarity_search.await_args.kwargs["fetch_k"], 10
+                refreshed_store.asimilarity_search_with_score.await_args.kwargs["fetch_k"], 10
             )
 
     async def test_missing_parent_chunk_is_skipped_and_schema_refresh_is_serialized(self):
@@ -289,7 +289,7 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             ),
             "app.core.config": fake_module(
                 "app.core.config", settings=types.SimpleNamespace(
-                    rag=types.SimpleNamespace(reranker_model="fake")
+                    rag=types.SimpleNamespace(reranker_model="fake", enable_rerank=True)
                 ),
             ),
             "app.infra.database": fake_module(
@@ -315,9 +315,9 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, ready: bool) -> None:
                 self.fields = ["text", "dense", "sparse", "parent_id", "product_id"] if ready else []
                 self.search_params = [{}, {}] if ready else None
-                self.asimilarity_search = AsyncMock(return_value=[
-                    types.SimpleNamespace(metadata={"parent_id": "parent-missing"}),
-                    types.SimpleNamespace(metadata={"parent_id": "parent-1"}),
+                self.asimilarity_search_with_score = AsyncMock(return_value=[
+                    (types.SimpleNamespace(metadata={"parent_id": "parent-missing"}), 0.95),
+                    (types.SimpleNamespace(metadata={"parent_id": "parent-1"}), 0.80),
                 ])
 
         initial_store = Store(ready=False)
@@ -367,7 +367,7 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             ),
             "app.core.config": fake_module(
                 "app.core.config", settings=types.SimpleNamespace(
-                    rag=types.SimpleNamespace(reranker_model="fake")
+                    rag=types.SimpleNamespace(reranker_model="fake", enable_rerank=True)
                 ),
             ),
             "app.infra.database": fake_module(
@@ -388,11 +388,11 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             fields = ["text", "dense", "sparse", "parent_id", "product_id"]
             search_params = [{}, {}]
 
-            async def asimilarity_search(self, **kwargs):
+            async def asimilarity_search_with_score(self, **kwargs):
                 calls.append(kwargs)
                 if "p-0" in kwargs["expr"]:
-                    return [types.SimpleNamespace(metadata={"parent_id": "p-0"})]
-                return [types.SimpleNamespace(metadata={"parent_id": "p-100"})]
+                    return [(types.SimpleNamespace(metadata={"parent_id": "p-0"}), 0.40)]
+                return [(types.SimpleNamespace(metadata={"parent_id": "p-100"}), 0.95)]
 
         with load_source(
             "offline_retriever_batch", "app/rag/retriever.py", dependencies
@@ -404,9 +404,33 @@ class RetrieverTests(unittest.IsolatedAsyncioTestCase):
             state["ids"] = published_batch
             found = await retriever.retrieve("question", 5, 1)
 
-        self.assertEqual(len(calls), 2)
+            dependencies["app.core.config"].settings.rag.enable_rerank = False
+            await retriever.retrieve("question", 5, 1)
+
+        self.assertEqual(len(calls), 4)
         self.assertEqual(calls[0]["fetch_k"], 15)
-        self.assertEqual(found, parents)
+        self.assertEqual(calls[0]["reranker"].params["reranker"], "model")
+        self.assertEqual(calls[2]["reranker"].params, {"reranker": "rrf", "k": 60})
+        # 第二批 p-100 得分更高（0.95 > 0.40），跨批归并后应排在 p-0 之前
+        self.assertEqual(found, [parents[1], parents[0]])
+
+    def test_atomic_write_skips_unchanged_content(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from app.rag.pipeline import _atomic_write
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "clause.md"
+            _atomic_write(target, "第一条 保险责任\n")
+            past = 1_700_000_000
+            os.utime(target, (past, past))
+            _atomic_write(target, "第一条 保险责任\n")
+            self.assertEqual(int(target.stat().st_mtime), past)
+            _atomic_write(target, "第一条 保险责任（修订）\n")
+            self.assertGreater(target.stat().st_mtime, past)
+            self.assertEqual(target.read_text(encoding="utf-8"), "第一条 保险责任（修订）\n")
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):

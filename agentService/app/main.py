@@ -20,8 +20,20 @@ from app.infra.checkpointer import (
     close_checkpointer,
     init_checkpointer,
 )
+from app.modules.auth.router import router as auth_router
+from app.modules.auth.security import get_jwt_secret
 from app.modules.chat.router import router as chat_router
 from app.modules.chat_thread.router import router as chat_thread_router
+from app.modules.claim.agent_router import router as agent_claim_router
+from app.modules.claim.router import router as claim_router
+from app.modules.human_ticket.agent_router import router as agent_ticket_router
+from app.modules.human_ticket.router import router as human_ticket_router
+from app.modules.insurance_plan.router import router as insurance_plan_router
+from app.modules.order.router import router as order_router
+from app.modules.policy.router import router as policy_router
+from app.modules.pricing.router import router as pricing_router
+from app.modules.product.router import router as product_router
+from app.modules.profile_router import router as profile_assets_router
 
 # 初始化日志系统
 configure_logging(settings.logging.level)
@@ -121,19 +133,6 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(RequestTracing)
-
-from app.modules.product.router import router as product_router
-from app.modules.pricing.router import router as pricing_router
-from app.modules.insurance_plan.router import router as insurance_plan_router
-from app.modules.policy.router import router as policy_router
-from app.modules.order.router import router as order_router
-from app.modules.claim.agent_router import router as agent_claim_router
-from app.modules.claim.router import router as claim_router
-from app.modules.human_ticket.router import router as human_ticket_router
-from app.modules.human_ticket.agent_router import router as agent_ticket_router
-from app.modules.auth.router import router as auth_router
-from app.modules.auth.security import get_jwt_secret
-from app.modules.profile_router import router as profile_assets_router
 
 
 # 统一处理异常信息，返回对应的错误状态码和错误信息

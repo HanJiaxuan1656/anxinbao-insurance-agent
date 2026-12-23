@@ -6,7 +6,7 @@ import json
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -17,6 +17,7 @@ from langgraph.types import Command
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
+from app.agents.dependencies import agent_deps_scope
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.tools import (
     clause_ref_scope,
@@ -241,7 +242,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield FakeSession([real_product])
 
         with (
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            agent_deps_scope(session_factory=fake_session_factory),
             patch.object(plan_workflow, "interrupt") as interrupt_mock,
         ):
             pre_result = await plan_workflow.validate_plan_node(
@@ -286,7 +287,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             "product_name": " 达尔文12号重大疾病保险 ",
             "category": "critical_illness",
         })
-        with patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory):
+        with agent_deps_scope(session_factory=fake_session_factory):
             result = await plan_workflow.validate_plan_node(
                 {"pending_draft": {"kind": "plan", "payload": draft, "draft_id": None}}
             )
@@ -300,7 +301,8 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_candidate_tool_returns_a_correctable_validation_error(self):
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        factory = Mock()
+        with agent_deps_scope(session_factory=factory):
             result = await query_candidate_products.ainvoke({
                 "type": "tool_call", "name": query_candidate_products.name, "id": "bad-query",
                 "args": {"categories": ["medical"], "limit_per_category": -1},
@@ -316,7 +318,8 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             stream_writer=lambda _: None, tool_call_id="save-plan", store=None,
         )
         payload = plan_payload({"product_id": 1})
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        factory = Mock()
+        with agent_deps_scope(session_factory=factory):
             command = await save_insurance_plan.ainvoke({
                 "type": "tool_call", "name": save_insurance_plan.name, "id": "save-plan",
                 "args": {"plan": payload, "runtime": runtime},
@@ -333,7 +336,7 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
+            agent_deps_scope(session_factory=fake_session_factory),
         ):
             decision_result = await plan_workflow.confirm_plan_node(
                 {
@@ -385,10 +388,10 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             state={}, context=InsuranceAgentContext(user_id=1), config={},
             stream_writer=lambda _: None, tool_call_id="find-plan", store=None,
         )
-        with (
-            patch("app.agents.tools.AsyncSessionFactory", session_factory),
-            patch("app.agents.tools.CandidateRecommendationService", return_value=product_service),
-            patch("app.agents.tools.build_insurance_plan_service", return_value=plan_service),
+        with agent_deps_scope(
+            session_factory=session_factory,
+            recommendation_service_builder=lambda _session: product_service,
+            insurance_plan_service_builder=lambda _session: plan_service,
         ):
             candidates = await query_candidate_products.ainvoke({
                 "type": "tool_call", "name": query_candidate_products.name, "id": "cand",
@@ -408,7 +411,8 @@ class BusinessAsyncTests(unittest.IsolatedAsyncioTestCase):
             state={}, context=InsuranceAgentContext(user_id=1), config={},
             stream_writer=lambda _: None, tool_call_id="duplicate-plan", store=None,
         )
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        factory = Mock()
+        with agent_deps_scope(session_factory=factory):
             result = await save_insurance_plan.ainvoke({
                 "type": "tool_call", "name": save_insurance_plan.name, "id": "duplicate-plan",
                 "args": {"plan": plan_payload({"product_id": 1}, {"product_id": 1}), "runtime": runtime},
@@ -533,9 +537,10 @@ class ProductNameResolutionTests(unittest.IsolatedAsyncioTestCase):
         async def session_factory():
             yield FakeSession([])
 
-        with (
-            patch("app.agents.tools.AsyncSessionFactory", session_factory),
-            patch("app.agents.tools.ProductService", return_value=product_service),
+        with agent_deps_scope(
+            session_factory=session_factory,
+            product_service_builder=lambda _session: product_service,
+            use_product_name_cache=False,
         ):
             return await resolve_product_by_name.ainvoke({
                 "type": "tool_call", "name": resolve_product_by_name.name,
@@ -599,7 +604,8 @@ class ProductNameResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(payload["products"]), 1)
 
     async def test_invalid_limit_is_a_correctable_validation_error(self):
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        factory = Mock()
+        with agent_deps_scope(session_factory=factory):
             result = await resolve_product_by_name.ainvoke({
                 "type": "tool_call", "name": resolve_product_by_name.name,
                 "id": "bad-limit", "args": {"name": "福满佳", "limit": 0},
@@ -647,11 +653,10 @@ class ProductNameResolutionTests(unittest.IsolatedAsyncioTestCase):
         async def session_factory():
             yield FakeSession([])
 
-        with (
-            patch.object(tools, "AsyncSessionFactory", session_factory),
-            patch.object(tools, "_DEFAULT_SESSION_FACTORY", session_factory),
-            patch.object(tools, "ProductService", fake_service_cls),
-            patch.object(tools, "_DEFAULT_PRODUCT_SERVICE", fake_service_cls),
+        with agent_deps_scope(
+            session_factory=session_factory,
+            product_service_builder=fake_service_cls,
+            use_product_name_cache=True,
         ):
             first = self._payload(await resolve_product_by_name.ainvoke({
                 "type": "tool_call", "name": resolve_product_by_name.name,

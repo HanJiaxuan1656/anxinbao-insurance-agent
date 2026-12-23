@@ -3,7 +3,8 @@
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+from app.agents.dependencies import agent_deps_scope
 from uuid import uuid4
 
 from langchain_core.messages import (
@@ -91,8 +92,10 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value="plan-1"))
         with (
             patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                insurance_plan_service_builder=lambda _session: service,
+            ),
         ):
             result = await plan_workflow.confirm_plan_node(
                 state, SimpleNamespace(context=SimpleNamespace(user_id=7)),
@@ -117,8 +120,8 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(
                         plan_workflow, "interrupt", return_value={"action": "approve", "draft_id": str(uuid4())}
                     ),
-                    patch.object(
-                        plan_workflow, "AsyncSessionFactory", side_effect=AssertionError("标识异常不能写库")
+                    agent_deps_scope(
+                        session_factory=Mock(side_effect=AssertionError("标识异常不能写库"))
                     ),
                 ):
                     result = await plan_workflow.confirm_plan_node(state, ctx)
@@ -137,8 +140,10 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(create_or_get_plan_from_draft=AsyncMock(return_value=plan_id))
         with (
             patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                insurance_plan_service_builder=lambda _session: service,
+            ),
         ):
             result = await plan_workflow.confirm_plan_node(state, runtime())
 
@@ -162,8 +167,10 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(plan_workflow, "interrupt", return_value={"action": "approve"}),
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                insurance_plan_service_builder=lambda _session: service,
+            ),
         ):
             result = await plan_workflow.confirm_plan_node(state, runtime())
 
@@ -266,9 +273,9 @@ class PlanDecisionTests(unittest.IsolatedAsyncioTestCase):
             yield object()
 
         service = SimpleNamespace(validate_plan_products=AsyncMock(side_effect=lambda plan: plan))
-        with (
-            patch.object(plan_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(plan_workflow, "build_insurance_plan_service", return_value=service),
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            insurance_plan_service_builder=lambda _session: service,
         ):
             result = await plan_workflow.validate_plan_node(plan_state())
             self.assertNotIn("messages", result.update)

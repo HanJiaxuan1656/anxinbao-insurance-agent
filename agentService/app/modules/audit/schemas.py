@@ -1,20 +1,14 @@
 """工作台操作员上下文与审计日志契约。"""
 
-from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+from app.common.operator import AgentOperator
 
-@dataclass(frozen=True)
-class AgentOperator:
-    """工作台操作员身份上下文，兼容共享密钥与 RBAC 角色用户。"""
-
-    operator_type: Literal["agent_key", "user_role"] = "agent_key"
-    operator_id: int | None = None
-    operator_name: str = "shared_agent_key"
+__all__ = ["AgentAuditLogRead", "AgentOperator"]
 
 
 class AgentAuditLogRead(BaseModel):

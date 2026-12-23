@@ -1,6 +1,7 @@
 """阶段二多智能体基类、工具熔断、流式/历史一致性与图内引用落盘测试。"""
 
 import ast
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -10,7 +11,13 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+from app.agents.dependencies import agent_deps_scope
 from app.agents import claim_agent, human_handoff, insurance_advisor, middleware
+
+
+@asynccontextmanager
+async def _dummy_session():
+    yield None
 from app.agents.schemas import InsuranceAgentContext
 from app.agents.stream_adapter import AgentStreamAdapter, StreamTextDelta, StreamTextReplace
 from app.agents.tools import query_product_clause
@@ -154,8 +161,10 @@ class Stage2AgentsTests(unittest.IsolatedAsyncioTestCase):
         thread_id = uuid4()
         with (
             patch.object(claim_agent, "build_chat_model", return_value=SplitResponseModel()),
-            patch("app.agents.tools.AsyncSessionFactory"),
-            patch("app.agents.tools.build_policy_service", return_value=fake_policy_svc),
+            agent_deps_scope(
+                session_factory=lambda: _dummy_session(),
+                policy_service_builder=lambda _session: fake_policy_svc,
+            ),
         ):
             graph = claim_agent.init_claim_agent(checkpointer=InMemorySaver())
             result = await graph.ainvoke(
@@ -260,8 +269,10 @@ class Stage2AgentsTests(unittest.IsolatedAsyncioTestCase):
         profile_svc = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
         with (
             patch.object(insurance_advisor, "build_chat_model", return_value=AdvisorClauseModel()),
-            patch("app.agents.middleware.AsyncSessionFactory"),
-            patch("app.agents.middleware.InsurancePlanService", return_value=profile_svc),
+            agent_deps_scope(
+                session_factory=lambda: _dummy_session(),
+                insurance_plan_service_builder=lambda _session: profile_svc,
+            ),
             patch("app.rag.retriever", SimpleNamespace(retrieve=AsyncMock(return_value=[clause]))),
         ):
             graph = insurance_advisor.init_insurance_advisor(checkpointer=InMemorySaver())
@@ -308,8 +319,10 @@ class Stage2AgentsTests(unittest.IsolatedAsyncioTestCase):
         profile_svc = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
         with (
             patch.object(insurance_advisor, "build_chat_model", return_value=RecordingAdvisorModel()),
-            patch("app.agents.middleware.AsyncSessionFactory"),
-            patch("app.agents.middleware.InsurancePlanService", return_value=profile_svc),
+            agent_deps_scope(
+                session_factory=lambda: _dummy_session(),
+                insurance_plan_service_builder=lambda _session: profile_svc,
+            ),
         ):
             graph = insurance_advisor.init_insurance_advisor()
             out = await graph.ainvoke(

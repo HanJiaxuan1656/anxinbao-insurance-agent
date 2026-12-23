@@ -5,8 +5,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.stream_adapter import ToolPreambleFilter
 from app.common.schemas import PageResult, PaginationParams
+from app.common.text_filters import ToolPreambleFilter
 from app.infra.checkpointer import (
     delete_thread_atomically,
     resolve_pending_interrupts,

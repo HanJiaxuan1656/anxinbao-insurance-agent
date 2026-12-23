@@ -12,6 +12,7 @@ from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
 from app.agents.claim_agent import init_claim_agent
+from app.agents.dependencies import get_agent_deps
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows.common import (
     clear_draft_and_retry_state,
@@ -20,7 +21,6 @@ from app.agents.workflows.common import (
     parse_draft_uuid,
     resolve_thread_uuid,
 )
-from app.infra.database import AsyncSessionFactory
 from app.modules.claim import (
     ClaimConflictError,
     ClaimCreate,
@@ -29,7 +29,6 @@ from app.modules.claim import (
     merge_claim_payload,
 )
 from app.modules.policy.service import PolicyNotFoundError
-from app.usecases.factories import build_claim_service
 
 MAX_CLAIM_RETRIES = 2
 
@@ -53,8 +52,9 @@ async def validate_claim_node(
     validated_draft = None
     try:
         claim_data = ClaimCreate.model_validate(pending_claim)
-        async with AsyncSessionFactory() as session:
-            validated_draft = await build_claim_service(session).validate_claim_draft(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            validated_draft = await deps.claim_service_builder(session).validate_claim_draft(
                 user_id=user_id,
                 data=claim_data,
             )
@@ -189,8 +189,9 @@ async def confirm_claim_node(
         }
 
     try:
-        async with AsyncSessionFactory() as session:
-            created = await build_claim_service(session).create_or_get_claim_from_draft(
+        deps = get_agent_deps()
+        async with deps.session_factory() as session:
+            created = await deps.claim_service_builder(session).create_or_get_claim_from_draft(
                 user_id=user_id,
                 thread_id=resolved_thread_id,
                 draft_id=draft_uuid,

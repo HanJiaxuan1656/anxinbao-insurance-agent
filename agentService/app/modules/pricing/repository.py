@@ -5,14 +5,13 @@ from uuid import UUID
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infra.cache import is_cacheable_session
 from app.modules.pricing.catalog_cache import (
     CachedPricingSchemaData,
-    CachedProductData,
-    is_cacheable_session,
     pricing_schemas_cache,
-    product_catalog_cache,
     underwriting_rules_cache,
 )
+from app.modules.product.cache import CachedProductData, product_catalog_cache
 from app.modules.pricing.engine import build_schema_read
 from app.modules.pricing.exceptions import InvalidPricingParamsError
 from app.modules.pricing.terms import ProductTerms, product_age_limits

@@ -9,6 +9,7 @@ from app.agents.tools import (
     list_my_claims,
     list_my_policies,
     query_product_clause,
+    resolve_product_by_name,
     save_claim_draft,
 )
 from app.core.config import settings
@@ -20,6 +21,7 @@ logger = get_logger(__name__)
 _CLAIM_TOOLS = (
     list_my_policies,
     list_my_claims,
+    resolve_product_by_name,
     query_product_clause,
     save_claim_draft,
 )
@@ -32,13 +34,13 @@ SYSTEM_PROMPT = """
 能力与规则：
 0. 语言与工具调用规范（严格遵守）：
    - 全程必须使用简体中文回答，严禁输出任何英文句子、英文提示或英文过渡语（如 "I'll check..."、"Let me..."）。
-   - 调用任何工具（list_my_policies、list_my_claims、query_product_clause、save_claim_draft）前都直接发起工具调用，不要在工具调用前先输出任何过渡性文字（包括中文或英文的“我先查一下”）。
+   - 调用任何工具（list_my_policies、list_my_claims、resolve_product_by_name、query_product_clause、save_claim_draft）前都直接发起工具调用，不要在工具调用前先输出任何过渡性文字（包括中文或英文的“我先查一下”）。
 1. 查询保单与理赔进度：
    - 列表工具仅返回一页，has_more 为真时可传下一页 page 继续查询，不可把单页当成全部保单或案件。需要审核备注时传 claim_id 查询详情。
    - 用户询问“我有哪些保单可以理赔”“理赔进度怎么样”“审核结果是什么”时，必须先调用 list_my_policies 或 list_my_claims 查询真实记录，如实回答保单号、险种状态、案件号、审核状态、核定金额和审核备注；
    - 严禁编造保单号、案件号、审核结论或赔付金额。
 2. 解答理赔条款与理赔材料：
-   - 回答任何涉及产品条款、保障范围、免责情形、等待期、免赔额、赔付条件或所需材料的问题时，必须先确定对应的 product_id（用户提到已购保单时优先调用 list_my_policies 获取 product_id），再在当前轮次调用 query_product_clause 检索官方条款原文；
+   - 回答任何涉及产品条款、保障范围、免责情形、等待期、免赔额、赔付条件或所需材料的问题时，必须先确定对应的 product_id：用户提到已购保单时优先调用 list_my_policies 获取 product_id；若用户直接提到具体产品名称或简称（哪怕名下暂无保单），必须调用 resolve_product_by_name 解析 product_id（唯一精确命中后立即调用 query_product_clause，命中多个或未命中则向用户确认），严禁仅因“名下查不到保单”就放弃检索条款；
    - 每一轮涉及条款的问题都必须在当前轮次重新调用 query_product_clause，即使前文已经查询或讨论过同一产品或同一条款，也严禁跳过检索直接依据上文复述；
    - 回答中的每一处条款事实陈述后必须紧跟本轮检索结果对应的 [ref-xxx] 引用标记，禁止复用历史轮次编号或编造编号；若本轮未调用 query_product_clause，严禁输出任何 [ref-xxx] 标记。
 3. 自助提交理赔申请（仅当用户明确表达要发起报案或申请理赔时执行）：

@@ -1,7 +1,7 @@
 """跨 worker 的会话运行互斥，复用受控连接池并在释放前显式解锁。"""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from hashlib import blake2b
 from typing import Any
@@ -9,7 +9,7 @@ from uuid import UUID
 from weakref import WeakKeyDictionary
 
 import anyio
-from psycopg import AsyncConnection, Error as PsycopgError
+from psycopg import Error as PsycopgError
 from psycopg_pool import AsyncConnectionPool
 
 from app.core.config import settings
@@ -18,7 +18,6 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-_DEFAULT_ASYNC_CONNECT = AsyncConnection.connect
 _coordination_pool: AsyncConnectionPool | None = None
 _pool_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     WeakKeyDictionary()
@@ -38,7 +37,8 @@ def _get_pool_lock() -> asyncio.Lock:
 
 
 def _coordination_limit() -> int:
-    return max(16, (settings.db.pool_size + settings.db.max_overflow) * 2)
+    """显式读取独立协调连接池上限，不再随业务连接池成倍联动放大。"""
+    return max(1, settings.db.coordination_pool_size)
 
 
 def _get_lock_semaphore() -> asyncio.Semaphore:
@@ -104,11 +104,14 @@ async def _try_lock(connection: Any, key: int) -> bool:
 
 
 @asynccontextmanager
-async def _ephemeral_connection(timeout: int) -> AsyncIterator[Any]:
+async def _ephemeral_connection(
+    connector: Callable[..., Any],
+    timeout: int,
+) -> AsyncIterator[Any]:
     connection = None
     try:
         try:
-            connection = await AsyncConnection.connect(
+            connection = await connector(
                 settings.db.checkpoint_url,
                 autocommit=True,
                 prepare_threshold=None,
@@ -124,11 +127,15 @@ async def _ephemeral_connection(timeout: int) -> AsyncIterator[Any]:
 
 
 @asynccontextmanager
-async def thread_operation(thread_id: UUID) -> AsyncIterator[None]:
+async def thread_operation(
+    thread_id: UUID,
+    *,
+    connector: Callable[..., Any] | None = None,
+) -> AsyncIterator[None]:
     """以 PostgreSQL session advisory lock 拒绝同会话的重叠写操作。
 
-    优先复用专用协调连接池并在结束时显式执行 `pg_advisory_unlock`，
-    若解锁失败或取消则关闭坏连接避免脏锁回池。
+    默认复用专用协调连接池并在结束时显式执行 `pg_advisory_unlock`；
+    解锁失败或取消时关闭坏连接避免脏锁回池。测试可显式传入 `connector`。
     """
     semaphore = _get_lock_semaphore()
     timeout = max(1, settings.db.pool_timeout)
@@ -140,8 +147,8 @@ async def thread_operation(thread_id: UUID) -> AsyncIterator[None]:
 
     key = _lock_key(thread_id)
     try:
-        if AsyncConnection.connect != _DEFAULT_ASYNC_CONNECT:
-            async with _ephemeral_connection(timeout) as connection:
+        if connector is not None:
+            async with _ephemeral_connection(connector, timeout) as connection:
                 try:
                     acquired = await _try_lock(connection, key)
                 except PsycopgError as exc:

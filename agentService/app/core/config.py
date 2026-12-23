@@ -19,7 +19,7 @@ class AppSettings(EnvSettings):
     name: str = Field(alias="APP_NAME", default="安心保")
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8001)
-    debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启FastAPI的DEBUG模式")
+    debug: bool = Field(alias="APP_DEBUG", default=False, description="是否开启FastAPI的DEBUG模式（生产默认关闭）")
     cors_origins: list[str] = Field(
         alias="CORS_ORIGINS",
         default=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -44,6 +44,9 @@ class DatabaseSettings(EnvSettings):
     echo: bool = Field(alias="DB_ECHO", default=False)
     pool_size: int = Field(alias="DB_POOL_SIZE", default=5)
     max_overflow: int = Field(alias="DB_MAX_OVERFLOW", default=10)
+    coordination_pool_size: int = Field(alias="DB_COORDINATION_POOL_SIZE", default=16, ge=1)
+    checkpoint_pool_min_size: int = Field(alias="DB_CHECKPOINT_POOL_MIN_SIZE", default=1, ge=0)
+    checkpoint_pool_max_size: int = Field(alias="DB_CHECKPOINT_POOL_MAX_SIZE", default=5, ge=1)
     pool_timeout: int = Field(alias="DB_POOL_TIMEOUT", default=30)
     pool_recycle: int = Field(alias="DB_POOL_RECYCLE", default=1800)
 
@@ -111,6 +114,18 @@ class LLMSettings(EnvSettings):
     )
 
     max_chitchat_count: int = Field(alias="MAX_CHITCHAT_COUNT", default=5)
+    # 生成类模型请求超时与重试（在线对话走短超时，离线条款整理单独传 RAG_PARSE_TIMEOUT）
+    request_timeout_seconds: float = Field(alias="LLM_REQUEST_TIMEOUT_SECONDS", default=60.0, gt=0)
+    stream_chunk_timeout_seconds: float = Field(
+        alias="LLM_STREAM_CHUNK_TIMEOUT_SECONDS", default=30.0, gt=0
+    )
+    max_retries: int = Field(alias="LLM_MAX_RETRIES", default=2, ge=0)
+    # 会话历史送模前裁剪窗口：仅限制传给模型的上下文长度，不删除检查点里的完整展示历史。
+    max_history_turns: int = Field(alias="LLM_MAX_HISTORY_TURNS", default=12, ge=1)
+    max_history_chars: int = Field(alias="LLM_MAX_HISTORY_CHARS", default=24_000, ge=1000)
+    max_additional_info_entries: int = Field(
+        alias="LLM_MAX_ADDITIONAL_INFO_ENTRIES", default=200, ge=10
+    )
 
 
 class LoggingSettings(EnvSettings):
@@ -170,6 +185,7 @@ class RAGSettings(EnvSettings):
     reranker_model: str = Field(
         alias="RERANKER_MODEL", default="qwen3.7-text-rerank"
     )
+    enable_rerank: bool = Field(alias="RAG_ENABLE_RERANK", default=True)
     optimized_dir: Path = Field(
         alias="RAG_OPTIMIZED_DIR", default=APP_ROOT / "data" / "optimized"
     )

@@ -90,12 +90,14 @@ class ProfileBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return SimpleNamespace(find_personal_profile=query)
 
-        for patcher in (
-            patch("app.agents.middleware.AsyncSessionFactory", self.sessions),
-            patch("app.agents.middleware.InsurancePlanService", side_effect=service_for),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        from app.agents.dependencies import agent_deps_scope
+
+        scope = agent_deps_scope(
+            session_factory=self.sessions,
+            insurance_plan_service_builder=service_for,
+        )
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
         self.saver = InMemorySaver()
         self.model = self.new_model()
         self.agent = self.new_agent(self.model)

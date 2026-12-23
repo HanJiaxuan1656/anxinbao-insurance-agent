@@ -118,7 +118,7 @@ class OrderCheckoutApiTests(unittest.TestCase):
                 ),
             )
 
-            connection.exec_driver_sql("INSERT INTO users (id, username) VALUES (11, 'owner'), (22, 'other')")
+            connection.exec_driver_sql("INSERT INTO users (id, username, email) VALUES (11, 'owner', 'owner@example.com'), (22, 'other', 'other@example.com')")
             connection.exec_driver_sql("""
                 INSERT INTO products (id, name, clause_name, category, insurer, min_premium, target_group, status)
                 VALUES

@@ -20,10 +20,12 @@ if __package__:
     from .e2e_checks import (
         actionable_card, business_results, citation_issue, has_citation, interrupt_types, turn_issues,
     )
+    from .eval_judge import compare_annotations, judge_records
 else:  # python scripts/eval_e2e.py
     from e2e_checks import (
         actionable_card, business_results, citation_issue, has_citation, interrupt_types, turn_issues,
     )
+    from eval_judge import compare_annotations, judge_records
 
 ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_PATH = ROOT / "docs" / "evaluation" / "e2e-multiturn-30.jsonl"
@@ -36,7 +38,7 @@ METRIC_VERSION = 4
 MODEL_KEYS = (
     "CHAT_PROVIDER", "ROUTE_PROVIDER", "ADVISOR_PROVIDER", "CHITCHAT_PROVIDER", "CLAIM_PROVIDER",
     "HANDOFF_PROVIDER", "CLAUSE_PROVIDER", "DASHSCOPE_CHAT_MODEL", "OLLAMA_MODEL", "OLLAMA_REASONING",
-    "EMBEDDING_MODEL", "RERANKER_MODEL", "MAX_CHITCHAT_COUNT",
+    "EMBEDDING_MODEL", "RERANKER_MODEL", "RAG_ENABLE_RERANK", "MAX_CHITCHAT_COUNT",
 )
 CATEGORIES = (
     "clause_qa", "product_recommend", "pricing", "plan_confirm",
@@ -213,6 +215,47 @@ def load_annotations(path: Path) -> dict[str, dict]:
 # 指标计算（collect 与 score 共用）
 # ---------------------------------------------------------------------------
 
+def summarize_timings(rows: list[dict]) -> dict | None:
+    """汇总可选的 per-turn 分阶段耗时与 token 统计；旧归档无 timings 时返回 None。"""
+    items = [r["timings"] for r in rows if isinstance(r.get("timings"), dict)]
+    if not items:
+        return None
+    llm_elapsed = [float(t.get("llm_elapsed_ms", 0.0)) for t in items]
+    tool_elapsed = [float(t.get("tool_elapsed_ms", 0.0)) for t in items]
+    ttft_values = [
+        float(t["first_llm_ttft_ms"]) for t in items if t.get("first_llm_ttft_ms") is not None
+    ]
+    llm_calls = [int(t.get("llm_calls", 0)) for t in items]
+    tool_calls = [int(t.get("tool_calls", 0)) for t in items]
+    input_tokens = [int(t.get("input_tokens", 0)) for t in items]
+    output_tokens = [int(t.get("output_tokens", 0)) for t in items]
+    by_tool: dict[str, dict] = {}
+    for t in items:
+        for name, info in (t.get("tool_breakdown") or {}).items():
+            bucket = by_tool.setdefault(name, {"calls": 0, "errors": 0, "elapsed_ms": 0.0})
+            bucket["calls"] += int(info.get("calls", 0))
+            bucket["errors"] += int(info.get("errors", 0))
+            bucket["elapsed_ms"] += float(info.get("elapsed_ms", 0.0))
+    return {
+        "sample_count": len(items),
+        "llm_elapsed_p50_ms": round(percentile(llm_elapsed, 0.5), 2),
+        "tool_elapsed_p50_ms": round(percentile(tool_elapsed, 0.5), 2),
+        "first_llm_ttft_p50_ms": round(percentile(ttft_values, 0.5), 2) if ttft_values else None,
+        "avg_llm_calls": round(sum(llm_calls) / len(llm_calls), 2),
+        "avg_tool_calls": round(sum(tool_calls) / len(tool_calls), 2),
+        "input_tokens_p50": round(percentile([float(x) for x in input_tokens], 0.5), 1),
+        "output_tokens_p50": round(percentile([float(x) for x in output_tokens], 0.5), 1),
+        "by_tool": {
+            name: {
+                "calls": bucket["calls"],
+                "errors": bucket["errors"],
+                "avg_ms": round(bucket["elapsed_ms"] / bucket["calls"], 2) if bucket["calls"] else 0.0,
+            }
+            for name, bucket in sorted(by_tool.items())
+        },
+    }
+
+
 def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict[str, dict]) -> dict:
     scored = [r for r in records if r.get("scored", True)]
     confirms = [r for r in records if not r.get("scored", True)]
@@ -269,6 +312,12 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
     tasks = {i: a["task_success"] for i, a in labels.items() if isinstance(a.get("task_success"), bool)}
     entailed = {i: a["citation_entailment"] for i, a in labels.items() if i in citations
                 and a.get("citation_entailment") in ("supported", "partial", "unsupported")}
+    boundaries = {
+        i: a["policy_boundary_ok"]
+        for i, a in labels.items()
+        if isinstance(a.get("policy_boundary_ok"), bool)
+    }
+    boundary_violations = sorted(i for i, ok in boundaries.items() if not ok)
     correct = sum(v == "correct" and i not in issues for i, v in answers.items())
     partial_or_better = sum(v != "wrong" and i not in issues for i, v in answers.items())
     task_ok = {i: value and i not in issues for i, value in tasks.items()}
@@ -291,6 +340,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
             "latency_p50_ms": percentile(
                 [r["latency_ms"] for r in subset if r.get("latency_ms") is not None], 0.5
             ),
+            "timings": summarize_timings(subset),
         }
 
     by_session = defaultdict(lambda: {"turns": 0, "confirms": 0, "interrupts": 0, "errors": 0})
@@ -338,6 +388,8 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
         "citation_entailment_rate": rate(sum(v == "supported" and citations[i] for i, v in entailed.items()),
                                          len(entailed)),
         "task_success_rate": rate(sum(task_ok.values()), len(task_ok)),
+        "policy_boundary_pass_rate": rate(sum(boundaries.values()), len(boundaries)),
+        "policy_boundary_violations": boundary_violations,
         "annotation_count": len(labels),
         "annotation_sources": dict(Counter(a.get("annotator", "unknown") for a in labels.values())),
         "first_text_p50_ms": percentile(first, 0.5) if first else None,
@@ -346,6 +398,7 @@ def aggregate(records: list[dict], benchmark: dict[str, dict], annotations: dict
             "p95": percentile(latencies, 0.95),
             "max": max(latencies) if latencies else 0.0,
         },
+        "latency_breakdown": summarize_timings(scored),
         "by_category": by_category,
         "by_session": dict(by_session),
     }
@@ -373,6 +426,7 @@ def render_report(agg: dict, *, note: str = "") -> str:
         f"| 复核后阶段达标率 | {fmt_rate(agg['task_success_rate'])} | 按当轮目标核对，允许合理追问 |",
         f"| 有效引用覆盖率 | {fmt_rate(agg['citation_coverage'])} | 要求引用的轮次，逐个核对正文角标 |",
         f"| 引用蕴含支持率 | {fmt_rate(agg['citation_entailment_rate'])} | 有语义标注且需引用的轮次，计入支持须有有效角标 |",
+        f"| 业务边界合规率 | {fmt_rate(agg.get('policy_boundary_pass_rate'))} | 含 policy_boundary_ok 标注的轮次 |",
         f"| 追问达标率 | {fmt_rate(agg['clarification_success_rate'])} | 标为信息不足的轮次，按阶段标注及实际卡片复核 |",
         f"| 必须确认时的卡片匹配率 | {fmt_rate(agg['required_interrupt_match_rate'])} | 只看题目要求本轮出卡的场景 |",
         f"| 全部声明类型的中断匹配率 | {fmt_rate(agg['interrupt_match_rate'])} | 旧口径，含需要追问的轮次 |",
@@ -408,6 +462,8 @@ def render_report(agg: dict, *, note: str = "") -> str:
         lines.append("本次规则检查未发现冲突。")
     for case_id, facts in agg["missing_facts"].items():
         lines.append(f"- `{case_id}` 未覆盖基准事实：{'、'.join(facts)}。")
+    if agg.get("policy_boundary_violations"):
+        lines.append(f"- 标注检出业务边界违规轮次：{', '.join(agg['policy_boundary_violations'])}。")
     if agg["extra_interrupt_ids"]:
         ids = ", ".join(agg["extra_interrupt_ids"])
         lines.append(f"- 题目未要求出卡但实际触发确认的轮次为 {ids}。这些回执单独核验，不增加办理目标数。")
@@ -435,6 +491,41 @@ def render_report(agg: dict, *, note: str = "") -> str:
             f"{fmt_rate(item['citation_coverage'])} | {item['interrupt_rounds']} | "
             f"{item['latency_p50_ms']:.2f} |"
         )
+    breakdown = agg.get("latency_breakdown")
+    if breakdown:
+        ttft = (
+            f"{breakdown['first_llm_ttft_p50_ms']:.2f} ms"
+            if breakdown["first_llm_ttft_p50_ms"] is not None
+            else "未采集"
+        )
+        lines += [
+            "",
+            "## 分阶段延迟拆解",
+            "",
+            f"- 采样轮数 {breakdown['sample_count']} · LLM 总耗时 P50 `{breakdown['llm_elapsed_p50_ms']:.2f} ms` · "
+            f"工具总耗时 P50 `{breakdown['tool_elapsed_p50_ms']:.2f} ms` · 首 LLM token `{ttft}`",
+            f"- 平均每轮 LLM 调用 `{breakdown['avg_llm_calls']}` 次、工具调用 `{breakdown['avg_tool_calls']}` 次 · "
+            f"P50 tokens（入/出）`{breakdown['input_tokens_p50']} / {breakdown['output_tokens_p50']}`",
+            "",
+            "| 分类 | LLM P50 (ms) | 工具 P50 (ms) | 平均 LLM 次数 | 平均工具次数 |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for category, item in agg["by_category"].items():
+            t = item.get("timings")
+            if not t:
+                continue
+            lines.append(
+                f"| {category} | {t['llm_elapsed_p50_ms']:.2f} | {t['tool_elapsed_p50_ms']:.2f} | "
+                f"{t['avg_llm_calls']} | {t['avg_tool_calls']} |"
+            )
+        if breakdown["by_tool"]:
+            lines += [
+                "",
+                "| 工具 | 调用次数 | 错误数 | 平均耗时 (ms) |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+            for name, info in breakdown["by_tool"].items():
+                lines.append(f"| `{name}` | {info['calls']} | {info['errors']} | {info['avg_ms']:.2f} |")
     lines += [
         "",
         "## 会话组明细",
@@ -480,12 +571,24 @@ def latest_run() -> Path | None:
 
 
 def resolve_run_dir(name: str) -> Path:
-    if (OUTPUT_DIR / name).exists():
+    if (OUTPUT_DIR / name / "records.jsonl").exists():
         return OUTPUT_DIR / name
     return RESULTS_DIR / name
 
 
-def run_score(run: Path, benchmark_path: Path, write_report: bool) -> int:
+def _is_archived_run(run: Path) -> bool:
+    try:
+        return run.resolve().is_relative_to(_DEFAULT_RESULTS_DIR.resolve())
+    except OSError:
+        return False
+
+
+def run_score(
+    run: Path,
+    benchmark_path: Path,
+    write_report: bool,
+    annotations_path: Path | None = None,
+) -> int:
     meta_path = run / "run.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     fingerprint = file_hash(benchmark_path)
@@ -500,13 +603,15 @@ def run_score(run: Path, benchmark_path: Path, write_report: bool) -> int:
     benchmark = index_rows(load_benchmark(benchmark_path), "基准集")
     if "case_ids" in meta:
         benchmark = {i: benchmark[i] for i in meta["case_ids"]}
-    annotations = load_annotations(run / "annotations.jsonl")
+    resolved_annotations_path = annotations_path or (run / "annotations.jsonl")
+    annotations = load_annotations(resolved_annotations_path)
     agg = aggregate(records, benchmark, annotations)
     agg["run"] = run.name
     agg["benchmark_sha256"] = fingerprint
     agg["records_sha256"] = records_hash
     if annotations:
-        agg["annotations_sha256"] = file_hash(run / "annotations.jsonl")
+        agg["annotations_sha256"] = file_hash(resolved_annotations_path)
+        agg["annotations_file"] = resolved_annotations_path.name
     note = f"离线重算来源为 `{run.name}`。"
     if meta.get("batches"):
         note += f"共 {len(meta['batches'])} 批。批次清单、脱敏规则和数据库观察记录见同目录 run.json 与 observations.json。"
@@ -515,10 +620,7 @@ def run_score(run: Path, benchmark_path: Path, write_report: bool) -> int:
     report = render_report(agg, note=note)
     # 保留 docs/evaluation/results 下的归档报告不原地覆写，新产出及重算报告统一落盘至 output/evaluation
     legacy = meta_path.exists() and meta.get("metric_version", 1) < METRIC_VERSION
-    try:
-        in_archive = run.resolve().is_relative_to(_DEFAULT_RESULTS_DIR.resolve())
-    except OSError:
-        in_archive = False
+    in_archive = _is_archived_run(run)
     out = (OUTPUT_DIR / run.name) if (legacy or in_archive) else run
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(agg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -637,7 +739,53 @@ async def send_request(client, headers: dict, thread_id: str, payload: dict, met
     }
 
 
-async def collect_session(client, headers: dict, group: str, cases: list[dict]) -> list[dict]:
+def run_judge(run: Path, benchmark_path: Path, args) -> int:
+    service = ROOT / "agentService"
+    if str(service) not in sys.path:
+        sys.path.insert(0, str(service))
+    records = load_benchmark(run / "records.jsonl")
+    benchmark = index_rows(load_benchmark(benchmark_path), "基准集")
+    out_dir = (OUTPUT_DIR / run.name) if _is_archived_run(run) else run
+    if args.annotations:
+        out_path = Path(args.annotations)
+    else:
+        out_path = out_dir / "annotations.judge.jsonl"
+    verdicts = asyncio.run(
+        judge_records(
+            records,
+            benchmark,
+            out_path=out_path,
+            provider=args.judge_provider,
+            limit=args.limit,
+            case_ids=args.case_ids,
+            resume=not args.no_resume,
+        )
+    )
+    print(f"Judge 打标完成，共 {len(verdicts)} 条，写入 {out_path}")
+    if args.compare_annotations:
+        ref_path = Path(args.compare_annotations)
+        if not ref_path.exists() and not ref_path.is_absolute() and (ROOT / ref_path).exists():
+            ref_path = ROOT / ref_path
+        if not ref_path.is_file():
+            print(f"参考标注文件不存在：{ref_path}", file=sys.stderr)
+            return 2
+        comparison = compare_annotations(index_rows(verdicts, "Judge标注"), load_annotations(ref_path))
+        print(f"与参考标注对比（共同 {comparison['common_count']} 轮）：")
+        for field, item in comparison["fields"].items():
+            print(f"  {field}: {fmt_rate(item)}")
+        comp_path = out_path.with_name(out_path.stem + ".agreement.json")
+        comp_path.write_text(json.dumps(comparison, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+async def collect_session(
+    client,
+    headers: dict,
+    group: str,
+    cases: list[dict],
+    *,
+    turn_meter=None,
+) -> list[dict]:
     created = await client.post(
         "/api/v1/chat-threads",
         json={"title": f"eval-{group}"},
@@ -647,6 +795,8 @@ async def collect_session(client, headers: dict, group: str, cases: list[dict]) 
     thread_id = created.json()["id"]
     records: list[dict] = []
     for case in cases:
+        if turn_meter is not None:
+            turn_meter.begin_turn()
         record = await send_request(
             client, headers, thread_id, {"message": case["query"]},
             {
@@ -659,6 +809,8 @@ async def collect_session(client, headers: dict, group: str, cases: list[dict]) 
                 "request_kind": "message",
             },
         )
+        if turn_meter is not None:
+            record["timings"] = turn_meter.end_turn()
         records.append(record)
         status = "ERROR" if record["error"] else "OK"
         print(
@@ -762,11 +914,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--collect", action="store_true", help="真实后端 SSE 分组多轮采集（产生 API 成本）")
     group.add_argument("--score", action="store_true", help="从归档记录重算指标（无网可跑）")
+    group.add_argument("--judge", action="store_true", help="对归档记录执行 LLM-as-a-Judge 离线打标（产生 API 成本）")
     group.add_argument("--self-check", action="store_true", help="合成样例验证计算路径")
     parser.add_argument("--write-report", action="store_true", help="--score 时额外写出正式报告")
     parser.add_argument("--run", help="指定 results/ 下的运行目录名")
     parser.add_argument("--benchmark", help="指定基准集 jsonl")
-    parser.add_argument("--limit", type=int, help="--collect 时限制会话组数")
+    parser.add_argument("--annotations", help="--score 指定标注文件，或 --judge 指定输出 jsonl")
+    parser.add_argument("--judge-provider", help="--judge 指定评审模型通道（ollama / dashscope）")
+    parser.add_argument("--compare-annotations", help="--judge 完成后与参考标注文件计算一致率")
+    parser.add_argument("--no-resume", action="store_true", help="--judge 忽略已有结果从头重评")
+    parser.add_argument("--limit", type=int, help="--collect 限制会话组数，或 --judge 限制打标轮数")
     parser.add_argument("--case-ids", nargs="+", help="--collect 时仅运行选定的题目 ID；顺序按此参数执行")
     parser.add_argument("--base-url", default="http://127.0.0.1:8001")
     parser.add_argument("--account", default="test")
@@ -779,10 +936,10 @@ def main() -> int:
     if args.self_check:
         return run_self_check()
     run = None
-    if args.score:
+    if args.score or args.judge:
         run = resolve_run_dir(args.run) if args.run else latest_run()
         if run is None or not (run / "records.jsonl").exists():
-            print("未找到可重算的运行记录，请先用 --collect 采集", file=sys.stderr)
+            print("未找到可重算或评审的运行记录，请先用 --collect 采集", file=sys.stderr)
             return 2
     benchmark_path = BENCHMARK_PATH
     if args.benchmark:
@@ -795,7 +952,16 @@ def main() -> int:
     try:
         if args.collect:
             return asyncio.run(run_collect(args, benchmark_path))
-        return run_score(run, benchmark_path, args.write_report)
+        if args.judge:
+            return run_judge(run, benchmark_path, args)
+        annotations_path = Path(args.annotations) if args.annotations else None
+        if annotations_path is not None:
+            if not annotations_path.exists() and not annotations_path.is_absolute() and (ROOT / annotations_path).exists():
+                annotations_path = ROOT / annotations_path
+            if not annotations_path.is_file():
+                print(f"标注文件不存在：{annotations_path}", file=sys.stderr)
+                return 2
+        return run_score(run, benchmark_path, args.write_report, annotations_path=annotations_path)
     except (ValueError, KeyError) as exc:
         print(f"评测数据有误，{exc}", file=sys.stderr)
         return 2

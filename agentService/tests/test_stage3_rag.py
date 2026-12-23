@@ -139,11 +139,12 @@ class Stage3RagTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args):
                 return False
 
-        with (
-            patch.object(tools, "AsyncSessionFactory", DummySessionCtx),
-            patch.object(tools, "_DEFAULT_SESSION_FACTORY", DummySessionCtx),
-            patch.object(tools, "ProductService", FakeProductService),
-            patch.object(tools, "_DEFAULT_PRODUCT_SERVICE", FakeProductService),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=DummySessionCtx,
+            product_service_builder=FakeProductService,
+            use_product_name_cache=True,
         ):
             results = await asyncio.gather(
                 tools._load_active_products_for_resolution(),

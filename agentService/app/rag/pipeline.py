@@ -65,9 +65,16 @@ def _cache_metadata(source_hash: str, markdown: str) -> dict[str, str]:
 
 
 def _atomic_write(path: Path, content: str) -> None:
+    payload = content.encode("utf-8")
+    # 内容未变化时跳过重写，避免无意义改动 mtime/换行大小导致 Git 误标为已修改。
+    try:
+        if path.is_file() and path.read_bytes() == payload:
+            return
+    except OSError:
+        pass
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     try:
-        temporary.write_bytes(content.encode("utf-8"))
+        temporary.write_bytes(payload)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -159,6 +166,8 @@ class RAGPipeline:
         model = build_chat_model(
             settings.llm.clause_provider,
             max_tokens=settings.rag.optimization_max_tokens,
+            timeout=float(settings.rag.parse_timeout),
+            max_retries=1,
         )
         # 兼容 OpenAI 兼容客户端与原生 Ollama 客户端的字段名
         register_client_cleanup(model, self._resources)

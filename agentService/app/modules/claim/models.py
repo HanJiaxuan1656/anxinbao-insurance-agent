@@ -33,6 +33,13 @@ class Claim(Base):
             sqlite_where=text("client_request_id IS NOT NULL"),
         ),
         Index(
+            "uk_claims_claim_number",
+            "claim_number",
+            unique=True,
+            postgresql_where=text("claim_number IS NOT NULL"),
+            sqlite_where=text("claim_number IS NOT NULL"),
+        ),
+        Index(
             "uk_claims_thread_draft",
             "thread_id",
             "draft_id",
@@ -54,7 +61,7 @@ class Claim(Base):
     product_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("products.id")
     )
-    claim_number: Mapped[str | None] = mapped_column(String(60), unique=True)
+    claim_number: Mapped[str | None] = mapped_column(String(60))
     claim_type: Mapped[str] = mapped_column(String(50), nullable=False)
     requested_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     approved_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))

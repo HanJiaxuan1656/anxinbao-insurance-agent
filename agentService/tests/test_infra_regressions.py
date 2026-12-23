@@ -58,15 +58,15 @@ class CoordinationTests(unittest.IsolatedAsyncioTestCase):
     async def test_same_thread_is_rejected_and_different_threads_can_run(self):
         server = AdvisoryServer()
         first, second = uuid4(), uuid4()
-        with patch.object(thread_coordination.AsyncConnection, "connect", server.connect):
-            async with thread_coordination.thread_operation(first):
+        with patch.object(thread_coordination, "_ensure_coordination_pool", side_effect=AssertionError("不应使用默认连接池")):
+            async with thread_coordination.thread_operation(first, connector=server.connect):
                 with self.assertRaises(thread_coordination.ThreadBusyError):
-                    async with thread_coordination.thread_operation(first):
+                    async with thread_coordination.thread_operation(first, connector=server.connect):
                         self.fail("overlapping request acquired the same lock")
-                async with thread_coordination.thread_operation(second):
+                async with thread_coordination.thread_operation(second, connector=server.connect):
                     self.assertEqual(len(server.keys), 2)
             self.assertFalse(server.keys)
-            async with thread_coordination.thread_operation(first):
+            async with thread_coordination.thread_operation(first, connector=server.connect):
                 self.assertTrue(server.keys)
         self.assertTrue(all(connection.closed for connection in server.connections))
 
@@ -75,27 +75,23 @@ class CoordinationTests(unittest.IsolatedAsyncioTestCase):
         entered = asyncio.Event()
 
         async def run():
-            async with thread_coordination.thread_operation(uuid4()):
+            async with thread_coordination.thread_operation(uuid4(), connector=server.connect):
                 entered.set()
                 await asyncio.Event().wait()
 
-        with patch.object(thread_coordination.AsyncConnection, "connect", server.connect):
-            task = asyncio.create_task(run())
-            await entered.wait()
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
+        task = asyncio.create_task(run())
+        await entered.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
         self.assertFalse(server.keys)
         self.assertTrue(server.connections[0].closed)
 
     async def test_connection_failure_becomes_service_unavailable(self):
         connect = AsyncMock(side_effect=OperationalError("offline connection failure"))
-        with (
-            patch.object(thread_coordination.AsyncConnection, "connect", connect),
-            patch.object(thread_coordination, "logger"),
-        ):
+        with patch.object(thread_coordination, "logger"):
             with self.assertRaises(thread_coordination.ThreadCoordinationUnavailableError) as error:
-                async with thread_coordination.thread_operation(uuid4()):
+                async with thread_coordination.thread_operation(uuid4(), connector=connect):
                     self.fail("unavailable coordination must not start a run")
         self.assertEqual(error.exception.status_code, 503)
 

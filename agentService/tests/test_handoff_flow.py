@@ -165,10 +165,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         state = handoff_state()
         ticket = fake_ticket()
         service = SimpleNamespace(create_or_get_ticket=AsyncMock(return_value=ticket))
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch.object(handoff, "interrupt", return_value={"action": "approve"}),
-            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
-            patch.object(handoff, "HumanTicketService", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                human_ticket_service_builder=lambda _session: service,
+            ),
         ):
             result = await handoff.confirm_handoff_node(state, runtime(thread_id))
 
@@ -186,6 +190,8 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_confirm_handoff_approve_applies_validated_overrides(self):
         ticket = fake_ticket()
         service = SimpleNamespace(create_or_get_ticket=AsyncMock(return_value=ticket))
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch.object(
                 handoff,
@@ -198,8 +204,10 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
                     },
                 },
             ),
-            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
-            patch.object(handoff, "HumanTicketService", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                human_ticket_service_builder=lambda _session: service,
+            ),
         ):
             result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
@@ -212,14 +220,18 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirm_handoff_invalid_override_returns_to_collection(self):
         service = SimpleNamespace(create_or_get_ticket=AsyncMock())
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch.object(
                 handoff,
                 "interrupt",
                 return_value={"action": "approve", "payload": {"contact_phone": "abc"}},
             ),
-            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
-            patch.object(handoff, "HumanTicketService", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                human_ticket_service_builder=lambda _session: service,
+            ),
         ):
             result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
@@ -241,10 +253,14 @@ class HandoffGraphTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(
             create_or_get_ticket=AsyncMock(side_effect=HumanTicketConflictError())
         )
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch.object(handoff, "interrupt", return_value={"action": "approve"}),
-            patch.object(handoff, "AsyncSessionFactory", fake_session_factory),
-            patch.object(handoff, "HumanTicketService", return_value=service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                human_ticket_service_builder=lambda _session: service,
+            ),
         ):
             result = await handoff.confirm_handoff_node(
                 handoff_state(), runtime(uuid4())
@@ -554,10 +570,14 @@ class HumanHandoffAgentTests(unittest.IsolatedAsyncioTestCase):
                 return AIMessage(content="请提供您的姓名和联系电话。")
 
         profile_svc = SimpleNamespace(find_personal_profile=AsyncMock(return_value={"profiles": [], "has_profile": False}))
+        from app.agents.dependencies import agent_deps_scope
+
         with (
             patch.object(human_handoff, "build_chat_model", return_value=PreambleModel()),
-            patch("app.agents.tools.AsyncSessionFactory"),
-            patch("app.agents.tools.build_insurance_plan_service", return_value=profile_svc),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                insurance_plan_service_builder=lambda _session: profile_svc,
+            ),
         ):
             graph = human_handoff.init_human_handoff_agent()
             result = await graph.ainvoke(

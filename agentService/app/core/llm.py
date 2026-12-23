@@ -24,6 +24,9 @@ def build_chat_model(
     provider: str | None = None,
     *,
     max_tokens: int | None = None,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+    stream_chunk_timeout: float | None = None,
 ):
     """构造生成类模型，通道由 provider 或全局 CHAT_PROVIDER 决定。
 
@@ -32,11 +35,14 @@ def build_chat_model(
     传值时只影响本次构造。
 
     max_tokens 仅 RAG 条款整理会传：整篇 PDF 转 Markdown 需要大输出预算。
-    其余节点不传，使用模型默认输出长度。
+    timeout / max_retries 未传时回退到 LLMSettings 的在线对话默认值；
+    离线条款整理等长任务应显式传入更大的 timeout，避免被短超时中断。
     """
     llm = settings.llm
     # .env 里留空写成 "KEY=" 会得到空字符串，与 None 同样视为跟随全局
     chosen = provider.strip() if provider and provider.strip() else llm.provider
+    resolved_timeout = llm.request_timeout_seconds if timeout is None else float(timeout)
+    resolved_retries = llm.max_retries if max_retries is None else int(max_retries)
 
     if chosen == "ollama":
         # 通道 A：原生 Ollama。
@@ -50,6 +56,10 @@ def build_chat_model(
             # qwen3.8 是思考模型，不关会让 <think> 内容混进正文，
             # 破坏意图识别的结构化输出和条款 Markdown。
             "reasoning": llm.ollama_reasoning,
+            # ChatOllama 的 Pydantic 配了 extra="ignore"，不接受顶层 timeout / max_retries，
+            # 必须通过 client_kwargs / async_client_kwargs 透传给底层 httpx 客户端。
+            "client_kwargs": {"timeout": resolved_timeout},
+            "async_client_kwargs": {"timeout": resolved_timeout},
         }
         if max_tokens is not None:
             # ChatOllama 的参数叫 num_predict，不认识 max_tokens；
@@ -64,9 +74,18 @@ def build_chat_model(
             "model_provider": "deepseek",
             "api_key": settings.dashscope.api_key,
             "base_url": settings.dashscope.base_url,
+            "request_timeout": resolved_timeout,
+            "max_retries": resolved_retries,
             # 百炼专用：关闭思考。原生 Ollama 不认识该字段，故只在此分支传。
             "extra_body": {"thinking": {"type": "disabled"}},
         }
+        resolved_chunk_timeout = (
+            llm.stream_chunk_timeout_seconds
+            if stream_chunk_timeout is None and timeout is None
+            else stream_chunk_timeout
+        )
+        if resolved_chunk_timeout is not None:
+            kwargs["stream_chunk_timeout"] = float(resolved_chunk_timeout)
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 

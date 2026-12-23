@@ -169,8 +169,10 @@ class TransactionRaces(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO claims (id, user_id, claim_number, claim_type, description)
                 SELECT gen_random_uuid(), 1, 'TEST-' || i, 'medical', 'test' FROM generate_series(1,100) i
             """))
+        from app.agents.dependencies import agent_deps_scope
+
         runtime = SimpleNamespace(context=SimpleNamespace(user_id=1))
-        with patch.object(tools, "AsyncSessionFactory", self.sessions):
+        with agent_deps_scope(session_factory=self.sessions):
             for tool in (tools.list_my_policies, tools.list_my_claims):
                 seen = set()
                 for page in range(1, 13):

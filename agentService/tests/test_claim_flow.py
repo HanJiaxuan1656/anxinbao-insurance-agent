@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.agents.dependencies import agent_deps_scope
 from app.agents import claim_agent, intent_router
 from app.agents.schemas import InsuranceAgentContext, InsuranceAgentState
 from app.agents.workflows import claim as claim_workflow
@@ -198,9 +199,9 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         mock_service = SimpleNamespace(
             validate_claim_draft=AsyncMock(return_value=enriched)
         )
-        with (
-            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            claim_service_builder=lambda _session: mock_service,
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(policy_id), runtime(user_id=7)
@@ -221,9 +222,9 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         mock_service = SimpleNamespace(
             validate_claim_draft=AsyncMock(side_effect=PolicyNotClaimableError())
         )
-        with (
-            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            claim_service_builder=lambda _session: mock_service,
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(retry_claim_count=0), runtime(user_id=7)
@@ -242,9 +243,9 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         mock_service = SimpleNamespace(
             validate_claim_draft=AsyncMock(side_effect=PolicyNotFoundError())
         )
-        with (
-            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
+        with agent_deps_scope(
+            session_factory=fake_session_factory,
+            claim_service_builder=lambda _session: mock_service,
         ):
             result = await claim_workflow.validate_claim_node(
                 claim_state(retry_claim_count=claim_workflow.MAX_CLAIM_RETRIES),
@@ -257,9 +258,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂未生成理赔申请草稿", result.update["messages"][0].text)
 
     async def test_confirm_claim_discard_skips_persistence(self):
+        service_cls = Mock()
         with (
             patch.object(claim_workflow, "interrupt", return_value={"action": "discard"}),
-            patch.object(claim_workflow, "build_claim_service") as service_cls,
+            agent_deps_scope(claim_service_builder=service_cls),
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
@@ -288,8 +290,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(claim_workflow, "interrupt", return_value=decision) as mock_int,
-            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                claim_service_builder=lambda _session: mock_service,
+            ),
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(policy_id, pending_claim_draft_id=str(draft_id)),
@@ -313,8 +317,10 @@ class ClaimGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(claim_workflow, "interrupt", return_value={"action": "approve"}),
-            patch.object(claim_workflow, "AsyncSessionFactory", fake_session_factory),
-            patch.object(claim_workflow, "build_claim_service", return_value=mock_service),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                claim_service_builder=lambda _session: mock_service,
+            ),
         ):
             result = await claim_workflow.confirm_claim_node(
                 claim_state(), runtime(thread_id=uuid4())
@@ -455,6 +461,8 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("重新调用 query_product_clause", claim_agent.SYSTEM_PROMPT)
+        self.assertIn("resolve_product_by_name", claim_agent._CLAIM_TOOL_NAMES)
+        self.assertIn("resolve_product_by_name", claim_agent.SYSTEM_PROMPT)
         self.assertIn("严禁输出任何 [ref-xxx] 标记", claim_agent.SYSTEM_PROMPT)
         self.assertIn("UUID 格式 id", claim_agent.SYSTEM_PROMPT)
         self.assertIn("UUID 格式 id", save_claim_draft.description or "")
@@ -595,8 +603,10 @@ class ClaimAgentTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(claim_agent, "build_chat_model", return_value=PreambleModel()),
-            patch("app.agents.tools.AsyncSessionFactory"),
-            patch("app.agents.tools.build_policy_service", return_value=fake_policy_svc),
+            agent_deps_scope(
+                session_factory=fake_session_factory,
+                policy_service_builder=lambda _session: fake_policy_svc,
+            ),
         ):
             graph = claim_agent.init_claim_agent()
             result = await graph.ainvoke(

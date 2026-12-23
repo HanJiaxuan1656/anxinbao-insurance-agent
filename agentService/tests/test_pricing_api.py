@@ -90,7 +90,7 @@ class PricingApiTests(unittest.TestCase):
             )
 
             connection.exec_driver_sql(
-                "INSERT INTO users (id, username) VALUES (11, 'owner'), (22, 'other')"
+                "INSERT INTO users (id, username, email) VALUES (11, 'owner', 'owner@example.com'), (22, 'other', 'other@example.com')"
             )
             connection.exec_driver_sql("""
                 INSERT INTO products (id, name, clause_name, category, insurer, min_premium, max_premium, target_group, status)
@@ -529,9 +529,11 @@ class PricingAgentToolsTests(unittest.IsolatedAsyncioTestCase):
             state={}, context=InsuranceAgentContext(user_id=7), config={},
             stream_writer=lambda _: None, tool_call_id="quote-1", store=None,
         )
-        with (
-            patch("app.agents.tools.AsyncSessionFactory", session_factory),
-            patch("app.agents.tools.PricingService", return_value=fake_service),
+        from app.agents.dependencies import agent_deps_scope
+
+        with agent_deps_scope(
+            session_factory=session_factory,
+            pricing_service_builder=lambda _session: fake_service,
         ):
             schema_msg = await get_product_pricing_schema.ainvoke({
                 "type": "tool_call",
@@ -553,7 +555,11 @@ class PricingAgentToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Decimal(str(json.loads(quote_msg.content)["total_premium"])), Decimal("600.00"))
 
     async def test_invalid_product_id_triggers_recoverable_tool_error(self):
-        with patch("app.agents.tools.AsyncSessionFactory") as factory:
+        from unittest.mock import Mock
+        from app.agents.dependencies import agent_deps_scope
+
+        factory = Mock()
+        with agent_deps_scope(session_factory=factory):
             result = await get_product_pricing_schema.ainvoke({
                 "type": "tool_call",
                 "name": get_product_pricing_schema.name,

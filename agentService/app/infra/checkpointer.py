@@ -10,12 +10,17 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-# 0.创建checkpointer专用连接池
-def _new_pool():
+# 0.按需创建 checkpointer 专用连接池（避免模块导入期产生副作用）
+checkpoint_pool: AsyncConnectionPool | None = None
+
+
+def _new_pool() -> AsyncConnectionPool:
+    min_size = settings.db.checkpoint_pool_min_size
+    max_size = max(min_size, settings.db.checkpoint_pool_max_size)
     return AsyncConnectionPool(
         conninfo=settings.db.checkpoint_url,
-        min_size=1,  # 池最小连接数
-        max_size=5,  # 池最大连接数
+        min_size=min_size,  # 池最小连接数
+        max_size=max_size,  # 池最大连接数
         kwargs={
             "autocommit": True,  # 自动提交事务
             "prepare_threshold": 0,  # 不做预准备sql
@@ -25,21 +30,22 @@ def _new_pool():
     )
 
 
-checkpoint_pool = _new_pool()
+def _ensure_checkpoint_pool() -> AsyncConnectionPool:
+    global checkpoint_pool
+    if checkpoint_pool is None or getattr(checkpoint_pool, "closed", False):
+        checkpoint_pool = _new_pool()
+    return checkpoint_pool
 
 
 async def init_checkpointer() -> AsyncPostgresSaver:
     """初始化checkpointer"""
-
-    global checkpoint_pool
-    if checkpoint_pool.closed:
-        checkpoint_pool = _new_pool()
+    pool = _ensure_checkpoint_pool()
     # 1.初始化连接池
-    await checkpoint_pool.open()  # 初始化连接
-    await checkpoint_pool.wait()  # 等待连接池就绪
+    await pool.open()  # 初始化连接
+    await pool.wait()  # 等待连接池就绪
 
     # 2.创建checkpointer
-    checkpointer = AsyncPostgresSaver(checkpoint_pool)
+    checkpointer = AsyncPostgresSaver(pool)
     await checkpointer.setup()
     logger.info("Checkpointer初始化成功")
     return checkpointer
@@ -47,8 +53,11 @@ async def init_checkpointer() -> AsyncPostgresSaver:
 
 async def close_checkpointer() -> None:
     """关闭Checkpointer连接池"""
-    await checkpoint_pool.close()
-    logger.info("Checkpointer连接池已关闭")
+    global checkpoint_pool
+    pool, checkpoint_pool = checkpoint_pool, None
+    if pool is not None and not getattr(pool, "closed", False):
+        await pool.close()
+        logger.info("Checkpointer连接池已关闭")
 
 
 async def delete_thread_atomically(
@@ -61,7 +70,8 @@ async def delete_thread_atomically(
     调用方需持有 thread_operation，避免删除与该会话的 Agent 运行重叠。
     使用 Saver 自身的删除 API，避免在业务代码中复制其内部表结构。
     """
-    async with checkpoint_pool.connection() as connection:
+    pool = _ensure_checkpoint_pool()
+    async with pool.connection() as connection:
         async with connection.transaction():
             cursor = await connection.execute(
                 "SELECT id FROM chat_threads "

@@ -19,6 +19,9 @@ jobs:
           cache-dependency-path: agentService/requirements.txt
       - name: 安装依赖
         run: pip install -r agentService/requirements.txt
+      - name: 校验 ORM 与 SQLite 测试 DDL 漂移
+        working-directory: agentService
+        run: python scripts/check_schema_drift.py --sqlite
       - name: 后端 unittest 离线回归
         working-directory: agentService
         env:
@@ -89,6 +92,9 @@ jobs:
           PGPASSWORD: ci_password
           DASHSCOPE_API_KEY: ci-placeholder
         run: python deploy/postgres/check_upgrade.py
+      - name: 校验 ORM 与 PostgreSQL 初始化库结构漂移
+        working-directory: agentService
+        run: python scripts/check_schema_drift.py --pg-url postgresql+psycopg://insurance:ci_password@127.0.0.1:5432/insurance
       - name: 运行 PostgreSQL 迁移 SQL 回归脚本
         env:
           PGPASSWORD: ci_password
