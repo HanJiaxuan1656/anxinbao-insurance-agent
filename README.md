@@ -116,6 +116,8 @@ cd ../frontend
 npm test && npm run lint && npm run build
 ```
 
+后端单测在 `APP_DEBUG=false` 时需要 `JWT_SECRET_KEY`：首次运行前先在 `agentService` 目录执行 `cp .env.example .env`，或自行设置该环境变量。
+
 CI 流水线见 [.github/workflows/ci.yml](.github/workflows/ci.yml)；本地 PostgreSQL 并发集成与迁移验证见 [后端测试说明](agentService/tests/README.md)。
 
 ## 已知限制

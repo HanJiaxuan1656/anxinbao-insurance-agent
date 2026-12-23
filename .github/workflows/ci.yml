@@ -26,6 +26,7 @@ jobs:
         working-directory: agentService
         env:
           DASHSCOPE_API_KEY: ci-placeholder
+          JWT_SECRET_KEY: ci-test-only-jwt-secret
         run: python -B -m unittest discover -s tests
 
   frontend:
