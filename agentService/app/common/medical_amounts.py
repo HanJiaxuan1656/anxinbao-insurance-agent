@@ -7,9 +7,12 @@ from decimal import Decimal
 
 _BENEFIT = r"一般(?:住院)?医疗|一般住院保障|(?:重大疾病|重疾)(?:住院)?医疗|免赔额"
 _LIMIT = r"(?:保险金)?(?:项下的|的)?[:|]?(?:年度)?(?:给付限额|限额|保险金额|保额|保障额度|额度|上限)?"
-_MONEY = r"(?P<value>\d{1,14}(?:\.\d{1,2})?)(?P<unit>万元?|元)"
+_MONEY = r"(\d{1,14}(?:\.\d{1,2})?)(万元?|元)"
 _AMOUNT = re.compile(
-    rf"(?P<benefit>{_BENEFIT}){_LIMIT}[:|]?(?:年度)?(?:为|是|最高|为最高|最高为|最高可达)?[¥￥]?{_MONEY}"
+    rf"({_BENEFIT}){_LIMIT}[:|]?(?:年度)?(?:为|是|最高|为最高|最高为|最高可达)?[¥￥]?{_MONEY}"
+)
+_PAIRED = re.compile(
+    rf"({_BENEFIT}){_LIMIT}[、和与及,]({_BENEFIT}){_LIMIT}分别[为是:]?{_MONEY}[、和与及,]{_MONEY}"
 )
 _SECTION_AMOUNT = re.compile(rf"(?:年度给付限额|年度限额|保险金额)[:为]?{_MONEY}")
 _REF_GROUP = re.compile(r"(?:\[ref-\d+\]\s*)+")
@@ -26,12 +29,17 @@ def _field(label: str) -> str:
     return "一般医疗" if label.startswith("一般") else "重疾医疗"
 
 
-def _yuan(match: re.Match) -> Decimal:
-    return Decimal(match["value"]) * (10000 if match["unit"].startswith("万") else 1)
+def _yuan(value: str, unit: str) -> Decimal:
+    return Decimal(value) * (10000 if unit.startswith("万") else 1)
 
 
 def _pairs(text: str) -> set[tuple[str, Decimal]]:
-    return {(_field(m["benefit"]), _yuan(m)) for m in _AMOUNT.finditer(_compact(text))}
+    text = _compact(text)
+    pairs = {(_field(label), _yuan(value, unit)) for label, value, unit in _AMOUNT.findall(text)}
+    for left, right, a, unit_a, b, unit_b in _PAIRED.findall(text):
+        pairs.add((_field(left), _yuan(a, unit_a)))
+        pairs.add((_field(right), _yuan(b, unit_b)))
+    return pairs
 
 
 def _source_pairs(source: dict) -> set[tuple[str, Decimal]]:
@@ -43,7 +51,7 @@ def _source_pairs(source: dict) -> set[tuple[str, Decimal]]:
         labels = {_field(s) for s in re.findall(_BENEFIT, path[-1])} - {"免赔额"}
         if len(labels) == 1 and not any(field != "免赔额" for field, _ in pairs):
             label = labels.pop()
-            pairs.update((label, _yuan(m)) for m in _SECTION_AMOUNT.finditer(_compact(text)))
+            pairs.update((label, _yuan(v, u)) for v, u in _SECTION_AMOUNT.findall(_compact(text)))
     return pairs
 
 
