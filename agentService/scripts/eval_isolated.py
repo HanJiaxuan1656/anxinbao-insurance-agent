@@ -371,6 +371,7 @@ async def collect(groups):
         collected_at=datetime.now().astimezone().isoformat(),
         case_ids=[c["id"] for c in cases],
         rag_enable_rerank=bool(getattr(settings.rag, "enable_rerank", True)),
+        rag_clause_fast_path=settings.rag.clause_fast_path,
         schema_removed=False,
         transport="ASGITransport",
     )
@@ -406,9 +407,11 @@ def main():
     selected.add_argument("--batch", type=int, choices=range(1, 9))
     selected.add_argument("--groups", nargs="+")
     selected.add_argument("--regression", action="store_true", help="运行独立的知识与办理回归集")
+    selected.add_argument("--clause-regression", action="store_true", help="对照条款短链路、追问与依据不足场景")
     args = parser.parse_args()
-    if args.regression:
-        cases = ev.load_benchmark(ev.ROOT / "docs/evaluation/engineering-regression.jsonl")
+    if args.regression or args.clause_regression:
+        filename = "clause-regression.jsonl" if args.clause_regression else "engineering-regression.jsonl"
+        cases = ev.load_benchmark(ev.ROOT / "docs/evaluation" / filename)
         validate_evidence(cases)
         groups = select_groups(cases)
     else:

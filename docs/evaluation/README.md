@@ -95,7 +95,35 @@ python scripts/eval_e2e.py --score --run <运行目录名> --annotations <annota
 
 `--score` 默认选择最近一次有记录的运行。旧版归档的复核结果写入仓库根目录的 `output/evaluation/<运行名>/report.json` 和 `report.md`，保留当时的报告。v2 采集的报告写在各自的运行目录中。`--write-report` 另行更新本目录的[汇总报告](e2e-multiturn-report.md)。
 
-### v4 评分口径
+### 条款短链路对照
+
+[条款回归集](clause-regression.jsonl)共 10 个会话、12 轮，独立于原有 6 题工程集。8 个首轮问题覆盖缴费年限、等待期、保障金额、保险期间、免赔额和犹豫期。另有 2 轮上下文追问，以及 2 个只有部分依据的问题：指定医院是否能直接结算、某药是否在清单内。后两题要求引用已知规则并承认无法确认具体名单，不能只凭出现角标就判对。
+
+在 `agentService` 下运行，以下命令不调用远程模型：
+
+```powershell
+python -B scripts/eval_isolated.py --clause-regression
+python -B -m unittest tests.test_clause_fast_path tests.test_evidence tests.test_claim_flow
+```
+
+[对照测试](../../agentService/tests/test_clause_fast_path.py)读取部署目录中的产品名称，固定条款返回值和模型输出，在同一顾问子图分别开关短链路。8 个标准首轮问题中，普通路径按脚本依次选择名称工具、选择条款工具、生成答案（3 次顾问模型调用），短链路由程序调用相同工具、模型生成答案（1 次）。两边都保留相同引用。父图意图识别不在这个计数中。这里验证的是调用次数和引用持久化，不是线上时延、Token 降幅或回答正确率。
+
+需要实测时，在配置好独立测试库、Milvus 和模型的环境里运行以下对照。**两次都会调用外部服务，消耗模型额度。** 固定模型、知识库版本和重排配置，分别检查 `output/evaluation/isolated-*/` 下 `run.json` 的 `rag_clause_fast_path` 与 `records.jsonl` 的逐轮数据。按同一题号比较 `llm_calls`、`input_tokens`、`first_text_ms` 和 `latency_ms`，将 8 个首轮问题与 4 个对照轮分开，人工核对回答与引用。不要用小样本单次耗时当作稳定收益。
+
+```powershell
+$original = $env:RAG_CLAUSE_FAST_PATH
+try {
+    foreach ($enabled in 'false', 'true') {
+        $env:RAG_CLAUSE_FAST_PATH = $enabled
+        python -B scripts/eval_isolated.py --clause-regression --live
+        if ($LASTEXITCODE -ne 0) { throw '隔离评测未完成' }
+    }
+} finally { $env:RAG_CLAUSE_FAST_PATH = $original }
+```
+
+### v5 评分口径
+
+- **医疗金额与引用一致率**是 v5 新增的局部检查。只统计要求引用、角标有效且能解析出明确医疗金额的轮次。按后置角标组匹配一般医疗、重疾医疗和免赔额，统一元与万元。例：把一般医疗 300 万元和重疾医疗 600 万元对调，旧的数字覆盖仍是 2/2，但该项不通过，并否决相应的复核正确、阶段达标和引用支持。没有可解析声明时不计分。规则无法穷举中文表达，也不判断否定、适用条件或同一角标组内多产品的归属。线上和评分共用规则，不是独立语义裁判。此处以上的历史归档保留原评分版本。
 
 - **回答正确率与阶段达标率**分别来自 `answer_correct` 和 `task_success` 标注。只统计实际采集、存在对应标注的基准轮。`annotated_answer_accuracy` 和 `annotated_task_success_rate` 保留原分数。请求错误、缺少必需引用、确认阶段错误或动作文案冲突会使对应轮次无法通过复核。`issues` 给出题号和原因。无标注时主观分数为空。
 - **有效引用覆盖率**统计 `citation_required=true` 的轮次。正文须包含 `[ref-001]` 形式的角标。每个编号都须对应本轮唯一、非空的条款内容，并与题目指定的 `product_id`、`clause_name` 一致。引用蕴含支持率还要求已有语义标注为 `supported`，缺少语义标注或 `n/a` 的轮次不进入该项分母。

@@ -10,6 +10,7 @@ from app.agents.advisor_prompts import (
     RECOMMENDATION_AND_PRICING_TOOLS,
     build_advisor_system_prompt,
 )
+from app.agents.clause_fast_path import build_clause_fast_path
 from app.agents.middleware import (
     ADVISOR_TOOL_LIMIT_REPLY,
     MAX_ADVISOR_TOOL_ROUNDS,
@@ -38,8 +39,9 @@ def init_insurance_advisor(
     checkpointer: bool | object = False,
 ):
     """初始化保险顾问子图：集成首轮画像预取、统一横切中间件与方案护栏。"""
+    model = build_chat_model(settings.llm.advisor_provider)
     agent = build_workflow_agent(
-        model=build_chat_model(settings.llm.advisor_provider),
+        model=model,
         tools=ADVISOR_TOOLS,
         system_prompt=SYSTEM_PROMPT,
         max_tool_rounds=MAX_ADVISOR_TOOL_ROUNDS,
@@ -50,7 +52,7 @@ def init_insurance_advisor(
         strip_refs=True,
         log_label="保险顾问节点",
         name_prefix="Advisor",
-        before_middleware=(load_profile_on_first_turn,),
+        before_middleware=(build_clause_fast_path(model), load_profile_on_first_turn),
         after_middleware=(plan_guardrail_middleware,),
         resources=resources,
         checkpointer=checkpointer,

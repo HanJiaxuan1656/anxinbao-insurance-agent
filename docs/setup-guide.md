@@ -59,6 +59,7 @@ ssh -N -L 127.0.0.1:19530:127.0.0.1:19530 <ssh-user>@<server-ip>
 | RAG | `MINERU_TOKEN` | MinerU 解析 Token（仅首次解析未跳过优化的 PDF 时必填） | 空 |
 | RAG | `EMBEDDING_MODEL` / `RERANKER_MODEL` | 向量化 / 重排模型名 | `qwen3.7-text-embedding-flash` / `qwen3.7-text-rerank` |
 | RAG | `RAG_ENABLE_RERANK` | 是否启用远程语义重排；设为 `false` 时改用 Milvus 内置 RRF 融合以降低检索延迟 | `true` |
+| RAG | `RAG_CLAUSE_FAST_PATH` | 首轮、单产品全名、标准条款问题使用只读短链路；`false` 恢复普通顾问流程。修改后重启后端，Compose 需重新创建服务 | `true` |
 | RAG | `MILVUS_HOST` / `MILVUS_PORT` | 向量库地址 | `127.0.0.1` / `19530` |
 | RAG | `RAG_OPTIMIZED_DIR` / `RAG_PREFER_OPTIMIZED` | 优化后 Markdown 缓存目录与复用开关 | `data/optimized` / `false` |
 | RAG | `RAG_PARSE_TIMEOUT` / `RAG_OPTIMIZATION_MAX_TOKENS` | 条款解析超时秒数与整篇优化输出预算 | `900` / `65536` |

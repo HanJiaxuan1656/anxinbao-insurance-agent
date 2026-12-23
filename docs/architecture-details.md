@@ -92,12 +92,15 @@
 
 ### 5. 引用双通道与历史裁剪
 
+- **首轮条款问答**：意图路由不变。在顾问子图预取画像之前，[ClauseFastPath](../agentService/app/agents/clause_fast_path.py) 只接管白名单问句，且名称必须唯一匹配在售产品全名。程序调用原有名称解析、条款查询工具，未绑定工具的顾问模型仅生成一次回答。检索为空或失败时不进入生成。短链路不标记画像已读，后续普通咨询仍会预取画像。多轮、混合业务与内部重试保留原流程。
+- **金额检查**：两条路径共用 `guarded`。收到本轮条款原文后，SSE 暂缓后续正文，等引用和可识别的医疗金额通过检查再发送最终文本。原文仍可即时展示。该规则不能判断完整合同语义。
 - **实时通道**：工具内 `get_stream_writer()` → `astream(stream_mode=["messages","custom"], subgraphs=True)` → SSE `additional_info`。
 - **持久通道**：图内收尾中间件按本轮最终 `AIMessage.id` 写入 `State.additional_info`（`merge_additional_info` 受 `LLM_MAX_ADDITIONAL_INFO_ENTRIES` 默认 200 条上限保护）→ checkpointer 持久化。
 - **送模前裁剪**：`build_dialogue_context` 按完整用户轮次与字符预算（`LLM_MAX_HISTORY_TURNS` 默认 12、`LLM_MAX_HISTORY_CHARS` 默认 24000）从新到旧裁剪旧历史，始终保留当前轮次工具链与内部重试提示，同时**不删除检查点里的展示历史**。
 
 ### 6. 并发与一致性
 
+- **理赔恢复**：`(thread_id, draft_id)` 相同，先核验归属，再比较保单、出险说明、按分格式化的申请金额和 UTC 出险时间。相同申请返回原案件和实际审核状态，内容不同提示核对原记录。旧草稿没有指纹时比较原始字段，不能拿审核后的核定金额代替申请金额。唯一索引冲突后重查也执行相同校验。
 - 每个聊天请求持有 PostgreSQL session 级 `advisory lock`（独立连接池，上限由 `DB_COORDINATION_POOL_SIZE` 控制），取消时通过 `CancelScope(shield=True)` 保证连接关闭或丢弃脏连接。
 - checkpointer 使用独立懒创建连接池（`DB_CHECKPOINT_POOL_MIN_SIZE` / `DB_CHECKPOINT_POOL_MAX_SIZE`），删除会话在单事务内 `FOR UPDATE` + `adelete_thread` + 删除业务行原子完成。
 - 登录/注册/聊天限流器与 LLM 异常冷却开关当前位于进程内，默认单 worker（`--workers 1`）；扩容多实例前需外置共享存储并配置 `RATE_LIMIT_TRUSTED_PROXIES`。

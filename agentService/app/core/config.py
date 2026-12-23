@@ -186,6 +186,7 @@ class RAGSettings(EnvSettings):
         alias="RERANKER_MODEL", default="qwen3.7-text-rerank"
     )
     enable_rerank: bool = Field(alias="RAG_ENABLE_RERANK", default=True)
+    clause_fast_path: bool = Field(alias="RAG_CLAUSE_FAST_PATH", default=True)
     optimized_dir: Path = Field(
         alias="RAG_OPTIMIZED_DIR", default=APP_ROOT / "data" / "optimized"
     )

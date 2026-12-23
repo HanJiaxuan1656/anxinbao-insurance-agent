@@ -1071,6 +1071,52 @@ class RecommendationApprovalRoundTripTests(unittest.TestCase):
             return json.loads(data)
         raise AssertionError("SSE stream did not emit interrupt event")
 
+    def test_clause_fast_path_filters_stream_persists_sources_and_defers_profile(self):
+        from app.agents.dependencies import agent_deps_scope
+        from app.agents.evidence import capabilities
+        from app.core.config import settings
+
+        client = self._build_client([
+            [AIMessage("一般医疗600万元[ref-001]。")],
+            [AIMessage("请补充预算。")],
+        ], model_cls=_StreamingPlanModel)
+        product = SimpleNamespace(id=16, name="安心百万医疗险2026（家庭版）", insurer="安和财险",
+                                  clause_name="家庭版条款.md", category="medical", status="active")
+        clause = SimpleNamespace(product_id=16, clause_name=product.clause_name, section_path=[],
+                                 content="一般医疗保险金额为300万元。")
+        profile = AsyncMock(return_value={"has_profile": False})
+        catalog = SimpleNamespace(list_products=AsyncMock(return_value=[product]))
+        search = AsyncMock(return_value=[clause])
+        thread = str(self.thread_id)
+        with (
+            patch.object(settings.rag, "clause_fast_path", True),
+            patch.object(capabilities, "retrieval", True),
+            patch("app.rag.retriever", SimpleNamespace(retrieve=search)),
+            agent_deps_scope(
+                session_factory=_dummy_session,
+                insurance_plan_service_builder=lambda _: SimpleNamespace(find_personal_profile=profile),
+                product_service_builder=lambda _: catalog,
+            ),
+        ):
+            response = client.post("/api/v1/chat", json={"thread_id": thread, "message": f"{product.name}一般医疗额度是多少？"})
+            self.assertIn("event: done", response.text)
+            self.assertIn("无法核实", response.text)
+            self.assertNotIn("600万", response.text)
+            self.assertNotIn("event: replace", response.text)
+            profile.assert_not_awaited()
+            second = client.post("/api/v1/chat", json={"thread_id": thread, "message": "那帮我推荐一款"})
+            self.assertIn("event: done", second.text)
+            profile.assert_awaited_once_with(user_id=7)
+            search.assert_awaited_once()
+        service = ChatThreadService(self.sessions(), self.agent)
+        service.repository = SimpleNamespace(find_owned=AsyncMock(return_value=object()))
+        history = asyncio.run(service.get_history(self.thread_id, 7))
+        self.assertEqual([m.role for m in history.messages], ["user", "assistant", "user", "assistant"])
+        self.assertIn("无法核实", history.messages[1].content)
+        self.assertEqual(history.messages[1].additional_info["ref-001"]["product_id"], 16)
+        self.assertEqual(history.messages[-1].content, "请补充预算。")
+        self.assertFalse(history.messages[-1].additional_info)
+
     def test_degraded_advisor_does_not_stream_or_store_unsupported_claim(self):
         from app.agents.dependencies import agent_deps_scope
         from app.agents.evidence import UNAVAILABLE, capabilities

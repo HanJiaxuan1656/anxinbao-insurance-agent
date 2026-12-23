@@ -128,7 +128,7 @@ _PLAN_TRANSACTION = re.compile(
 _PLAN_NEGATION = re.compile(r"(?:不能|不等于|不代表|不可|不是|并非|不会|无需|不要|请勿|无法|不应|没有)(?:点击|选择|代你|代您)?$")
 
 
-def _misleading_plan_action(text: str) -> bool:
+def misleading_plan_action(text: str) -> bool:
     compact = re.sub(r"[\s*`“”‘’「」]+", "", text)
     for match in _PLAN_TRANSACTION.finditer(compact):
         prefix = compact[:match.start()]
@@ -156,7 +156,7 @@ def sanitize_plan_messages(
 ) -> list[BaseMessage]:
     """写入检查点前规范化推荐方案回复：合入保留前缀并拦截误导性交易表述。"""
     reply = latest_attempt_reply(messages)
-    if reply is not None and _misleading_plan_action(reply.text):
+    if reply is not None and misleading_plan_action(reply.text):
         return replace_latest_reply(
             messages,
             "请核对方案卡片里的产品和预算。点击「确认保存方案」只会保存这份推荐方案，不会投保、扣款或出单。",

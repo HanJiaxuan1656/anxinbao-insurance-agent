@@ -440,6 +440,15 @@ class ReproductionTests(unittest.TestCase):
 
 
 class IsolatedEvaluationTests(unittest.TestCase):
+    def test_clause_regression_has_verified_sources_and_complete_followups(self):
+        from scripts import eval_isolated as isolated
+        cases = ev.load_benchmark(ev.ROOT / "docs/evaluation/clause-regression.jsonl")
+        isolated.validate_evidence(cases)
+        self.assertEqual(len(isolated.select_groups(cases)), 10)
+        self.assertEqual(sum(c["turn_index"] == 2 for c in cases), 2)
+        self.assertEqual(sum(c["category"] == "no_answer" for c in cases), 2)
+        self.assertTrue(all(c["expect"]["expected_behavior"] for c in cases))
+
     def test_frozen_independent_sample_covers_full_groups_and_verifiable_sources(self):
         from scripts import eval_isolated as isolated
         run = ev.RESULTS_DIR / "e2e-multiturn-20261214-150518-pooled"
